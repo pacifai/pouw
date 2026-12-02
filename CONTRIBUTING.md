@@ -29,9 +29,9 @@ them.
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
 | `src/pouw/prover/cpu_prover.py` | The CPU prover, for the tests and local runs. The GPU prover is upstream's vLLM plugin |
 | `src/pouw/cheats/` | One class per cheat, and the relay that sends them |
-| `src/pouw/record/` | The recorder, the session file, and the changed model |
+| `src/pouw/record/` | The recorder, the session file, the changed model, and the coverage report |
 | `tests/` | Tests |
-| `scripts/` | Shell scripts: upstream's checkout, and the GPU host's setup, one run, and a session's three runs |
+| `scripts/` | Shell scripts: upstream's checkout, and the GPU host's setup, one run, a session's three runs, and the coverage runs |
 | `runpod/record.py` | Rents an H100, records a session, and releases the pod |
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
 | `docker/` | The image that builds upstream's proof library and runs the tests |
@@ -46,6 +46,7 @@ them.
 | `relay` | Pass calls to the verifier, and send cheated copies of real proofs |
 | `session` | Check recorded runs again and write the session file |
 | `summarize` | Count a verifier log's verdicts and the work they imply |
+| `coverage` | Break a run's multiply-adds down by operation, and by what covered them |
 | `fetch-tensors` | Download single tensors from a Hugging Face checkpoint |
 | `changed-model` | Copy a checkpoint with one weight changed in every int8 matrix |
 

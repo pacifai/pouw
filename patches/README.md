@@ -79,3 +79,19 @@ int7 GEMM work that earned proofs also needs the batches under `min_m` that
 used the plain multiply. The session file reads the log for each run's noisy
 share and proven share, and `runpod/record.py --shapes` turns it on. Leave it off for timing
 runs, since it adds a Python call and file writes per GEMM.
+
+## 0004-log-forward-steps.patch
+
+Lets the vLLM plugin log every forward pass. When `MINER_LOG_STEPS` names a
+file, the plugin wraps vLLM's GPU model runner and appends one JSON line per
+forward pass: the time, the tokens and padded tokens, the requests, the
+query-key pairs that attention computes, and the CUDA graph mode (`NONE`,
+`PIECEWISE`, or `FULL`). A CUDA graph is a recorded sequence of GPU kernels
+that vLLM replays without running Python. The line comes from vLLM's
+scheduler output, so it covers passes replayed from a graph, which
+`patches/0003` misses. Without the variable, it does nothing.
+
+`python -m pouw coverage` reads this log with 0003's to count every
+multiply-add by operation and by what kept it from earning proofs. The patch
+adds `vllm_miner/step_log.py` and three lines to `register.py`, and depends on
+vLLM's internal `GPUModelRunner` methods.

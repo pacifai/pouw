@@ -15,8 +15,12 @@
 #
 # RECORD=1 saves every job and proof for the session file, ATTRIBUTE=1
 # turns on GPU attribution on both sides, SHAPES=1 logs every int7 GEMM's
-# shape (patches/0003), and RATE sets requests per second (default: all at
-# once). RELAY=1 puts the cheat relay between the plugin and the verifier,
+# shape (patches/0003), STEPS=1 logs every forward pass and copies the model's
+# config.json (patches/0004), and RATE sets requests per second (default: all
+# at once). MAX_CONCURRENCY caps requests in flight, RANGE_RATIO varies prompt
+# and output lengths by up to that fraction, and IGNORE_EOS=1 makes every
+# output its full length. COMPILATION_CONFIG replaces --enforce-eager with
+# that vLLM compilation config, to run with CUDA graphs. RELAY=1 puts the cheat relay between the plugin and the verifier,
 # with RELAY_ARGS passed to it. MAX_AGE sets the oldest job a proof may use,
 # in seconds, for both the verifier and the relay. VERIFY_WEIGHTS sets the checkpoint the
 # verifier declares, if it differs from the one vLLM serves, and CHANGED_MODEL=1
@@ -39,6 +43,11 @@ RECORD="${RECORD:-0}"
 ATTRIBUTE="${ATTRIBUTE:-0}"
 SHAPES="${SHAPES:-0}"
 RATE="${RATE:-inf}"
+STEPS="${STEPS:-0}"
+MAX_CONCURRENCY="${MAX_CONCURRENCY:-}"
+RANGE_RATIO="${RANGE_RATIO:-0}"
+IGNORE_EOS="${IGNORE_EOS:-0}"
+COMPILATION_CONFIG="${COMPILATION_CONFIG:-}"
 RELAY="${RELAY:-0}"
 RELAY_ARGS="${RELAY_ARGS:-}"
 MAX_AGE="${MAX_AGE:-}"
@@ -111,12 +120,16 @@ if [ "$RELAY" = 1 ]; then
   grep -q "^listening" "$OUT/relay.out" || { echo "relay never started listening"; tail "$OUT/relay.out"; exit 1; }
 fi
 
-echo "== vLLM (MINER_NO_MINING=$NO_MINING)"
+[ "$STEPS" = 1 ] && cp "$MODEL/config.json" "$OUT/config.json"
+eager_args=(--enforce-eager)
+[ -n "$COMPILATION_CONFIG" ] && eager_args=(--compilation-config "$COMPILATION_CONFIG")
+echo "== vLLM (MINER_NO_MINING=$NO_MINING, ${eager_args[*]})"
 MINER_NO_MINING=$([ "$NO_MINING" = 1 ] && echo true || echo false) \
   MINER_SEND_GPU_ID=$([ "$ATTRIBUTE" = 1 ] && echo true || echo false) \
   MINER_LOG_GEMM_SHAPES=$([ "$SHAPES" = 1 ] && echo "$OUT/gemm_shapes.jsonl" || true) \
+  MINER_LOG_STEPS=$([ "$STEPS" = 1 ] && echo "$OUT/steps.jsonl" || true) \
   vllm serve "$MODEL" --port 8000 --max-model-len 8192 --gpu-memory-utilization 0.85 \
-  --enforce-eager > "$OUT/vllm.log" 2>&1 &
+  "${eager_args[@]}" > "$OUT/vllm.log" 2>&1 &
 pids+=($!)
 vllm_pid=$!
 for _ in $(seq 1 900); do
@@ -132,10 +145,13 @@ curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' \
   -d "{\"model\": \"$MODEL\", \"prompt\": \"The capital of France is\", \"max_tokens\": 12, \"temperature\": 0}" \
   | "$PY" -c 'import json,sys; print(repr(json.load(sys.stdin)["choices"][0]["text"]))'
 
-echo "== benchmark: $PROMPTS prompts at $RATE/s, $INPUT_LEN tokens in, $OUTPUT_LEN out"
+bench_args=(--random-range-ratio "$RANGE_RATIO")
+[ -n "$MAX_CONCURRENCY" ] && bench_args+=(--max-concurrency "$MAX_CONCURRENCY")
+[ "$IGNORE_EOS" = 1 ] && bench_args+=(--ignore-eos)
+echo "== benchmark: $PROMPTS prompts at $RATE/s, $INPUT_LEN tokens in, $OUTPUT_LEN out, ${bench_args[*]}"
 vllm bench serve --model "$MODEL" --dataset-name random --random-input-len "$INPUT_LEN" \
   --random-output-len "$OUTPUT_LEN" --num-prompts "$PROMPTS" --request-rate "$RATE" \
-  --save-result --result-dir "$OUT" > "$OUT/bench.log" 2>&1
+  "${bench_args[@]}" --save-result --result-dir "$OUT" > "$OUT/bench.log" 2>&1
 grep -E "Successful requests|Benchmark duration|throughput" "$OUT/bench.log" || tail -20 "$OUT/bench.log"
 
 # Let proofs from the last batches arrive and get checked: wait until the
