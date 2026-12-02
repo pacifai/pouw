@@ -7,8 +7,9 @@
 
 Copies this tree to the pod, builds upstream's vLLM plugin with this repo's
 patches, records the honest, relay, and changed-model runs, and writes the
-session file to results/sessions/ and the raw runs to runs/. Then it
-terminates the pod. The pod also stops itself after --max-hours, which ends GPU billing.
+session file to results/sessions/ and the raw runs to runs/. With --coverage,
+it records the coverage runs instead (scripts/record_coverage.sh) and saves
+only the raw runs. Then it terminates the pod. The pod also stops itself after --max-hours, which ends GPU billing.
 
 Reads RUNPOD_API_KEY and POUW_SSH_KEY from the shell or the repo's .env.
 Run with: uv run runpod/record.py
@@ -85,7 +86,7 @@ def confirm_price(args):
     if price is None:
         fail(f"no {args.cloud} price for {args.gpu}; not renting without one", 2)
     print(f"{args.gpu}, {args.cloud} cloud: ${price}/hr, stock {gpu.get('availability', '?')}")
-    print(f"A session takes about 1.5 hours. The pod stops itself after {args.max_hours} hours at most.")
+    print(f"A recording takes about 1.5 hours. The pod stops itself after {args.max_hours} hours at most.")
     if (
         not args.yes
         and input("\nRent it? It bills by the second until the recording ends. [y/N] ").strip().lower() != "y"
@@ -97,7 +98,7 @@ def confirm_price(args):
 def rent(args):
     """Creates the pod and returns its id. A pod created despite an error is found by name and terminated."""
     say("renting")
-    name = f"pouw-record-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
+    name = args.name or f"pouw-record-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
     try:
         return runpod.create_pod(
             name,
@@ -168,7 +169,7 @@ def commit_id():
     ).stdout.strip()
 
 
-def fetch(conn, stamp):
+def fetch(conn, stamp, with_session=True):
     """Downloads the raw runs and logs, then the session file. Returns the session file's path, or None."""
     runs = ROOT / "runs" / stamp
     runs.mkdir(parents=True, exist_ok=True)
@@ -177,6 +178,9 @@ def fetch(conn, stamp):
     with tarfile.open(runs / "runs.tar.gz") as tar:
         tar.extractall(runs, filter="data")
     (runs / "runs.tar.gz").unlink()
+    print(f"  {runs.relative_to(ROOT)}")
+    if not with_session:
+        return None
     SESSIONS.mkdir(parents=True, exist_ok=True)
     session = SESSIONS / f"{stamp}.json"
     try:
@@ -202,14 +206,19 @@ def record(args):
         if conn.run(f"bash {POD_REPO}/scripts/setup_pod.sh", warn=True, timeout=SETUP_TIMEOUT_S).exited != 0:
             fail("setup_pod.sh failed (see above)", 3)
         say("recording")
-        shapes = " --shapes" if args.shapes else ""
-        recorded = conn.run(
-            f"bash {POD_REPO}/scripts/record_session.sh {POD_SESSION}{shapes}", warn=True, timeout=RECORD_TIMEOUT_S
-        )
-        session = fetch(conn, stamp)
+        if args.coverage:
+            command = f"bash {POD_REPO}/scripts/record_coverage.sh"
+        else:
+            command = f"bash {POD_REPO}/scripts/record_session.sh {POD_SESSION}{' --shapes' if args.shapes else ''}"
+        recorded = conn.run(command, warn=True, timeout=RECORD_TIMEOUT_S)
+        session = fetch(conn, stamp, with_session=not args.coverage)
     finally:
         terminate(pod_id)
     say("recorded")
+    if args.coverage:
+        if recorded.exited != 0:
+            fail("a coverage run failed (see above)", 3)
+        return
     if session is None:
         fail("the session file is missing (see above)", 3)
     print(f"  {session.relative_to(ROOT)}")
@@ -242,6 +251,8 @@ def main():
     )
     p.add_argument("--max-hours", type=float, default=3, help="the pod stops itself this long after it starts")
     p.add_argument("--shapes", action="store_true", help="log GEMM shapes, for each run's noisy and proven shares")
+    p.add_argument("--coverage", action="store_true", help="record the coverage runs instead of a session")
+    p.add_argument("--name", help="pod name (default: pouw-record- and the time)")
     p.add_argument("--yes", "-y", action="store_true", help="rent without asking")
     args = p.parse_args()
 

@@ -66,7 +66,10 @@ proofs, and with a changed model. It saves a session file to
 `results/sessions/` and the raw runs to `runs/`, then terminates the pod. A
 session takes about 1.5 hours. Add `--shapes` to log the shape of every 7-bit
 multiplication, which the session file needs for each run's noisy and proven
-shares.
+shares. Add `--coverage` to record the coverage runs instead: several loads,
+each with every forward pass logged. `python -m pouw coverage runs/<time>/runs/*`
+then breaks each run's multiply-adds down by operation and by what kept them
+from earning proofs. Add `--name` to name the pod.
 
 ## How it works
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import signal
 import threading
 from pathlib import Path
@@ -14,6 +15,7 @@ from .json_rpc import DEFAULT_SOCKET, stop_server
 from .prover import cpu_prover
 from .record import changed_model as changed_copy
 from .record import session as session_file
+from .record.coverage import RunCoverage
 from .record.recorder import Recorder
 from .setup import checkpoint_download
 from .setup.declared_weights import DeclaredWeights
@@ -66,6 +68,13 @@ def session(args: argparse.Namespace) -> None:
 
 def summarize(args: argparse.Namespace) -> None:
     print(summary.summarize(args.log))
+
+
+def coverage(args: argparse.Namespace) -> None:
+    reports = [RunCoverage(run, args.config).report() for run in args.runs]
+    print("\n\n".join(RunCoverage.table(r) for r in reports))
+    if args.out:
+        _ready(args.out).write_text(json.dumps(reports, indent=2) + "\n")
 
 
 def fetch_tensors(args: argparse.Namespace) -> None:
@@ -160,6 +169,12 @@ def parser() -> argparse.ArgumentParser:
     c = commands.add_parser("summarize", help="count a verifier log's verdicts and the work they imply")
     c.set_defaults(run=summarize)
     c.add_argument("log", type=Path)
+
+    c = commands.add_parser("coverage", help="break a run's multiply-adds down by operation, and what covered them")
+    c.set_defaults(run=coverage)
+    c.add_argument("runs", nargs="+", type=Path, help="run directories from scripts/run_e2e.sh with STEPS=1 SHAPES=1")
+    c.add_argument("--config", type=Path, help="the model's config.json, if not in the run directory")
+    c.add_argument("--out", type=Path, help="write the reports as JSON")
 
     c = commands.add_parser("fetch-tensors", help="download single tensors from a Hugging Face checkpoint")
     c.set_defaults(run=fetch_tensors)
