@@ -1,0 +1,170 @@
+"""The checks every proof must pass, and the work an accepted proof stands for.
+
+Each check is one method, run in order. Two checks take two steps: the
+proof's matrix shape, part of declared_weights, is checked as soon as the
+proof decodes, before upstream's verify, which allocates memory for a proof's
+claimed dimensions before checking them.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass
+
+from ..setup.declared_weights import DeclaredWeights
+from ..upstream import GPU_TILE, JobMessage, Proof
+from .jobs import MAX_GPU_ID_LEN, Job, JobIssuer
+
+CHECKS = {
+    "issued_job": "The proof's job was issued by this verifier, with its target and version unchanged",
+    "on_time": "The job is no older than the maximum age",
+    "valid_proof": "The proof uses the GPU prover's tile and noise rank, and upstream's verify finds the tile wins",
+    "declared_weights": "The weight matrix's shape and Merkle root match one of the declared model's matrices",
+    "new_tile": "Nobody submitted this tile before",
+}
+
+
+@dataclass
+class Verdict:
+    accepted: bool
+    reason: str
+    check: str | None = None
+    job_id: str | None = None
+    weight: str | None = None
+    m: int | None = None
+    n: int | None = None
+    k: int | None = None
+    a_rows: list[int] | None = None
+    b_cols: list[int] | None = None
+    win_probability: float | None = None
+    # Multiply-adds the proof stands for: the tile's work divided by its chance to win.
+    work: float = 0.0
+    job_age_s: float | None = None
+    gpu_id: str | None = None
+
+    def reject(self, check: str, reason: str) -> Verdict:
+        self.check, self.reason = check, reason
+        return self
+
+
+class Rejection(Exception):
+    def __init__(self, check: str, reason: str):
+        super().__init__(reason)
+        self.check, self.reason = check, reason
+
+
+@dataclass
+class Submission:
+    """One proof submission as the checks take it apart: its verdict so far, and what they parsed."""
+
+    verdict: Verdict
+    now: float
+    job: Job | None = None
+    proof: Proof | None = None
+
+
+class Verifier:
+    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, attribute_gpus: bool = False):
+        self.issuer = issuer
+        self.weights = weights
+        self.attribute_gpus = attribute_gpus
+        # IDs of the tiles submitted under each job the issuer still knows.
+        self._seen_tiles: dict[bytes, set[bytes]] = {}
+        self._lock = threading.Lock()
+        issuer.on_forget = self._forget_tiles
+
+    def issue(self, params: object = None, now: float | None = None) -> Job:
+        """The job for a job request: the requesting GPU's own, or the shared one."""
+        return self.issuer.current(now, self._gpu_id(params))
+
+    def _gpu_id(self, params: object) -> str | None:
+        if not self.attribute_gpus or not isinstance(params, dict):
+            return None
+        gpu_id = params.get("gpu_id")
+        if gpu_id is not None and not (isinstance(gpu_id, str) and 0 < len(gpu_id) <= MAX_GPU_ID_LEN):
+            raise ValueError(f"gpu_id must be a string of 1 to {MAX_GPU_ID_LEN} characters")
+        return gpu_id
+
+    def check_submission(self, params: object, now: float | None = None) -> Verdict:
+        """The verdict on a proof submission's params, whatever their shape."""
+        if not isinstance(params, dict):
+            return Verdict(False, "").reject("issued_job", "malformed request: params is not an object")
+        return self.check(params.get("plain_proof"), params.get("mining_job"), now)
+
+    def check(self, encoded_proof: object, job_message: object, now: float | None = None) -> Verdict:
+        s = Submission(Verdict(False, ""), time.time() if now is None else now)
+        try:
+            self._check_issued_job(s, job_message)
+            self._check_on_time(s)
+            self._check_proof_decodes(s, encoded_proof)
+            self._check_declared_shape(s)
+            self._check_tile_wins(s)
+            self._check_declared_matrix(s)
+            self._check_new_tile(s)
+        except Rejection as r:
+            return s.verdict.reject(r.check, r.reason)
+        s.verdict.win_probability = s.job.target.win_probability(s.verdict.k)
+        s.verdict.work = GPU_TILE.outputs * s.verdict.k / s.verdict.win_probability
+        s.verdict.accepted, s.verdict.reason = True, "ok"
+        return s.verdict
+
+    def _check_issued_job(self, s: Submission, job_message: object) -> None:
+        message = JobMessage.from_dict(job_message)
+        if message is None:
+            raise Rejection("issued_job", "malformed job: no base64 incomplete_header_bytes")
+        s.job = self.issuer.lookup(message.header)
+        if s.job is None:
+            raise Rejection("issued_job", "unknown job: not issued by this verifier")
+        v = s.verdict
+        v.job_id, v.job_age_s, v.gpu_id = s.job.job_id, s.now - s.job.issued_at, s.job.gpu_id
+        if message.target != s.job.target.value or message.proof_format_version != s.job.proof_format_version:
+            raise Rejection("issued_job", "job fields differ from what was issued")
+
+    def _check_on_time(self, s: Submission) -> None:
+        if s.verdict.job_age_s > self.issuer.max_age_s:
+            raise Rejection("on_time", f"stale job: issued {s.verdict.job_age_s:.1f}s ago")
+
+    def _check_proof_decodes(self, s: Submission, encoded_proof: object) -> None:
+        if not isinstance(encoded_proof, str):
+            raise Rejection("valid_proof", "malformed proof: plain_proof is not a string")
+        try:
+            s.proof = Proof.decode(encoded_proof)
+        except ValueError as e:
+            raise Rejection("valid_proof", f"malformed proof: {e}") from e
+        if s.proof.is_moe:
+            raise Rejection("valid_proof", "MoE proofs are not supported")
+        v = s.verdict
+        v.m, v.n, v.k = s.proof.shape
+        v.a_rows, v.b_cols = s.proof.rows, s.proof.cols
+
+    def _check_declared_shape(self, s: Submission) -> None:
+        """Runs before upstream's verify, which allocates memory for a proof's claimed dimensions."""
+        if not self.weights.has_shape(s.verdict.n, s.verdict.k):
+            raise Rejection("declared_weights", f"no declared matrix has shape {s.verdict.n} x {s.verdict.k}")
+
+    def _check_tile_wins(self, s: Submission) -> None:
+        if not s.proof.has_tile(GPU_TILE):
+            raise Rejection("valid_proof", "tile pattern or noise rank differs from the GPU prover's")
+        ok, message = s.proof.wins(s.job.header)
+        if not ok:
+            raise Rejection("valid_proof", f"proof verification failed: {message}")
+
+    def _check_declared_matrix(self, s: Submission) -> None:
+        v = s.verdict
+        v.weight = self.weights.match(GPU_TILE.merkle_key(s.job.header, v.k), v.n, v.k, s.proof.weight_root)
+        if v.weight is None:
+            raise Rejection("declared_weights", "weight matrix is not one of the declared model's matrices")
+
+    def _check_new_tile(self, s: Submission) -> None:
+        tile = s.proof.tile_id()
+        with self._lock:
+            seen = self._seen_tiles.setdefault(s.job.header.raw, set())
+            if tile in seen:
+                raise Rejection("new_tile", "duplicate: this tile was already submitted")
+            seen.add(tile)
+
+    def _forget_tiles(self, headers: list[bytes]) -> None:
+        with self._lock:
+            for header in headers:
+                self._seen_tiles.pop(header, None)

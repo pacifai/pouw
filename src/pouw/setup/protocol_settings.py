@@ -1,0 +1,42 @@
+"""The settings the verifier fixes before the prover starts serving.
+
+The verifier and the relay read them from the same TOML file, so the relay's
+late cheat waits for the maximum age the verifier enforces. Keys left out of
+the file keep their defaults.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, fields
+from pathlib import Path
+
+from ..upstream import Target
+
+JOB_INTERVAL_S = 5.0
+MAX_JOB_AGE_S = 15.0
+
+
+@dataclass(frozen=True)
+class ProtocolSettings:
+    # Chance that one of the GPU prover's tiles wins, at inner dimension target_k.
+    win_probability: float = 1e-4
+    target_k: int = 4096
+    job_interval_s: float = JOB_INTERVAL_S
+    max_job_age_s: float = MAX_JOB_AGE_S
+    # Give each self-reported GPU ID its own jobs.
+    attribute_gpus: bool = False
+
+    @classmethod
+    def load(cls, path: Path | None) -> ProtocolSettings:
+        if path is None:
+            return cls()
+        values = tomllib.loads(path.read_text())
+        known = [f.name for f in fields(cls)]
+        unknown = sorted(set(values) - set(known))
+        if unknown:
+            raise ValueError(f"{path}: unknown settings {', '.join(unknown)}; known: {', '.join(known)}")
+        return cls(**values)
+
+    def target(self) -> Target:
+        return Target.for_win_probability(self.win_probability, self.target_k)
