@@ -18,6 +18,7 @@ from typing import Callable
 
 import numpy as np
 
+from ..hash_tree import HashTree
 from ..json_rpc import RpcClient
 from ..setup.declared_weights import DeclaredWeights
 from ..upstream import (
@@ -31,6 +32,7 @@ from ..upstream import (
     ProofFormat,
     WeightsKey,
 )
+from ..verifier.commitments import HASH_BYTES, NO_HASH, CommitmentCall, ProductClaim
 
 MAX_TILES = 100_000
 
@@ -93,6 +95,47 @@ def prove(
     return search(header, weights_keys, A, B, wanted, max_tiles, seed, format=format, key_age=key_age)
 
 
+class TileCommitter:
+    """Commits to every tile's hash of a multiplication, then proves the tiles the verifier picks."""
+
+    def __init__(self, client: RpcClient, job: dict):
+        self.client = client
+        self.job = job
+        self.message = JobMessage.from_dict(job)
+
+    def prove(self, A: EncodedMatrix, B: EncodedMatrix) -> dict:
+        """Commits to every tile of A·Bᵀ and proves each pick. Returns the counts and the bytes held meanwhile."""
+        header = self.message.header
+        product = CommittedProduct(header, self.message.listed_weights_keys(), A, B)
+        proofs = [product.proof(row, col) for row, col in product.tile_corners()]
+        tree = HashTree([proof.tile_hash(header)[0] or NO_HASH for proof in proofs])
+        sample = proofs[0]
+        claim = ProductClaim(*sample.shape, sample.activation_roots, sample.weight_roots, sample.weights_key)
+        assert [claim.corner(i) for i in range(claim.tiles)] == product.tile_corners()
+        commit = {"mining_job": self.job, "root": tree.root.hex(), "products": [claim.to_dict()]}
+        answer = self.client.call(CommitmentCall.COMMIT, commit)
+        results = [
+            self.client.call(
+                CommitmentCall.REVEAL,
+                {
+                    "commitment": answer["commitment"],
+                    "index": index,
+                    "plain_proof": proofs[index].encode(),
+                    "path": [sibling.hex() for sibling in tree.path(index)],
+                },
+            )
+            for index in answer.get("picks") or []
+        ]
+        return {
+            "committed": answer["accepted"],
+            "reason": answer["reason"],
+            "tiles": len(proofs),
+            "picks": len(results),
+            "proven": sum(r["accepted"] for r in results),
+            "held_bytes": len(proofs) * HASH_BYTES + A.codes.nbytes + A.scales.nbytes,
+        }
+
+
 def run(
     weights: list[Path],
     matrix: str,
@@ -101,8 +144,13 @@ def run(
     gpu_id: str | None = None,
     socket_path: str | None = None,
     tcp: tuple[str, int] | None = None,
+    commit_tiles: bool = False,
 ) -> None:
-    """Asks the verifier for jobs, and sends it one proof per job, with random activations."""
+    """Asks the verifier for jobs, and sends it one proof per job, with random activations.
+
+    With commit_tiles, it commits to every tile of one multiplication per job
+    and proves the verifier's picks.
+    """
     B = DeclaredWeights.from_safetensors(weights).matrices[matrix]
     client = RpcClient(socket_path, tcp)
     try:
@@ -111,6 +159,9 @@ def run(
             message = JobMessage.from_dict(job)
             started = time.time()
             A = random_activations(m, B.shape[1])
+            if commit_tiles:
+                print(json.dumps({"multiplication": i, **TileCommitter(client, job).prove(A, B)}))
+                continue
             proof, tried = prove(message.header, message.listed_weights_keys(), A, B)
             if proof is None:
                 print(json.dumps({"proof": i, "result": "no winning tile", "tiles_tried": tried}))

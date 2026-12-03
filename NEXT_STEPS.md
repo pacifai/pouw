@@ -35,15 +35,13 @@ record the result in the README or a decision record.
   the witness, declaring the stacked expert matrix, and crediting each
   expert.
 
-- [ ] **Commit to every tile, and let the verifier pick.** Today a tile gets a
-  proof when its own hash falls below the target, so inputs crafted to make
-  tiles win more often would earn more credit than their work. In the
-  protocol's other mode, the prover stores every tile's hash and the inputs
-  behind them, sends one Merkle root of the hashes per job, and proves the
-  tiles the verifier picks with its own random bits afterward. That needs a
-  Merkle tree over every tile's hash at serving speed, on the GPU, and storage
-  for each job's inputs until the verifier picks. How much storage, and for
-  how long, is unmeasured.
+- [ ] **Commit to every tile on the GPU.** The verifier takes commitments to
+  every tile's hash and picks the tiles to prove, and the CPU prover commits
+  (`committed_tiles`, ADR 0009). Upstream's kernels report only winning
+  tiles. Can they write every tile's hash, or a Merkle root per launch, at
+  serving speed? How much storage do the hashes and the activations behind
+  them take until the picks arrive? Arithmetic says about 1.3 MB per token
+  for Llama 3.1 8B. What period or prover should one unproven pick void?
 
 - [ ] **Let more noisy calls wait at once.** The plugin starts a noisy call
   only while fewer than eight earlier ones wait for their results, which
