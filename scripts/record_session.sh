@@ -5,7 +5,7 @@
 # compiles the kernels first, and its results are discarded. Then the three runs:
 #   honest         the plugin and the verifier, nothing in between
 #   relay          the cheat relay sends a cheated copy after every eighth honest proof
-#   changed-model  vLLM serves a copy of the model with one weight changed per int8 matrix,
+#   changed-model  vLLM serves a copy of the model with one weight changed per declared matrix,
 #                  against a verifier that declares the original
 # Prompts are 2,048 tokens, sent at 3 per second: 540 in the first two runs
 # and 180 in the changed-model run. GPU attribution is on, and each tile has a
@@ -44,7 +44,7 @@ run relay RELAY=1 RELAY_ARGS="--every 8 --start-after 4" \
   DESCRIPTION="A relay between the prover and the verifier sends cheated copies of real proofs"
 [ -d /root/model-changed ] || $POUW changed-model /root/model /root/model-changed
 run changed-model MODEL=/root/model-changed VERIFY_WEIGHTS=/root/model CHANGED_MODEL=1 PROMPTS=180 \
-  DESCRIPTION="vLLM serves a copy of the model with one weight changed in every int8 matrix"
+  DESCRIPTION="vLLM serves a copy of the model with one weight changed in every declared matrix"
 
 echo "== $(date +%T) session file"
 GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
