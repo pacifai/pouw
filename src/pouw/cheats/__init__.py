@@ -140,8 +140,9 @@ class OtherGpuJob(Cheat):
         self.other_gpu_id = other_gpu_id
 
     def apply(self, submission, ctx):
+        own = ctx.verifier.call(PluginCall.GET_JOB, ctx.job_params)
         other = ctx.verifier.call(PluginCall.GET_JOB, {"gpu_id": self.other_gpu_id})
-        if _attributed_gpu(other) == _attributed_gpu(submission["mining_job"]):
+        if other in (own, ctx.verifier.call(PluginCall.GET_JOB, ctx.job_params)):
             raise Skipped("the verifier returned a job for the prover's own GPU ID, so GPU attribution is off")
         change = Change("job", "the prover's job", f"{self.other_gpu_id}'s job")
         return {**submission, "mining_job": other}, [change]
@@ -161,10 +162,6 @@ class LateSubmission(Cheat):
         time.sleep(max(0.0, send_at - time.time()))
         delay = f"{self.max_age_s + self.margin_s:.0f} s after the job was issued"
         return submission, [Change("submitted", "right after the win", delay)]
-
-
-def _attributed_gpu(job: dict) -> bytes:
-    return JobMessage.from_dict(job).header.attributed_gpu
 
 
 def _int8(byte: int) -> int:

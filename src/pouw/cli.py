@@ -39,7 +39,7 @@ def verify(args: argparse.Namespace) -> None:
     if not weights.tensors:
         raise SystemExit("the --weights files hold no weight matrices the verifier can declare")
     target = settings.target()
-    issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s)
+    issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
     service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
     if args.record:
         Recorder(_ready(args.record)).attach(service, settings.win_probability)

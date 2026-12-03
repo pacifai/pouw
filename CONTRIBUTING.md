@@ -17,11 +17,11 @@ them.
 | `src/pouw/cli.py` | The single entry point, `python -m pouw <command>` |
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |
 | `src/pouw/upstream/calls.py` | The plugin's two calls, and a job as it travels over the socket |
-| `src/pouw/upstream/job_header.py` | A job as upstream reads it: a header that carries the random value |
+| `src/pouw/upstream/job_header.py` | A job as upstream reads it: a header that carries the random value, and the headers that key the weight side |
 | `src/pouw/upstream/target.py` | The target, its compact encoding, and a tile's chance to win |
 | `src/pouw/upstream/proofs.py` | The GPU prover's tile, a proof's decoding and verdict, and the Merkle trees |
 | `src/pouw/setup/declared_weights.py` | The declared weights, fused as vLLM holds them, and their Merkle roots |
-| `src/pouw/setup/protocol_settings.py` | The win probability, the job interval, the maximum job age, and GPU attribution |
+| `src/pouw/setup/protocol_settings.py` | The win probability, the job and weights-key intervals, the maximum job age, and GPU attribution |
 | `src/pouw/setup/checkpoint_download.py` | Downloads single tensors from a checkpoint on Hugging Face |
 | `src/pouw/verifier/jobs.py` | Jobs and the issuer that hands them out |
 | `src/pouw/verifier/checks.py` | The five checks, and the work an accepted proof stands for |
@@ -34,7 +34,7 @@ them.
 | `scripts/` | Shell scripts: upstream's checkout, and the GPU host's setup, one run, a session's three runs, and the coverage runs |
 | `runpod/record.py` | Rents an H100, records a session, and releases the pod |
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
-| `docker/` | The image that builds upstream's proof library and runs the tests |
+| `docker/` | The image that builds upstream's proof library and Python packages, and runs the tests |
 | `docs/decisions/` | Architecture decision records |
 | `.github/` | The CI workflow, which builds the test image and runs the tests and the linter, and the code owners |
 
@@ -62,6 +62,7 @@ enforces. A key left out keeps its default:
 | `target_k` | `4096` | Inner dimension the target is set for |
 | `job_interval_s` | `5.0` | Seconds between new jobs |
 | `max_job_age_s` | `15.0` | Oldest job a proof may use, in seconds |
+| `weights_key_interval_s` | `300.0` | Seconds between new weights keys, which seed the weight side's noise |
 | `attribute_gpus` | `false` | Give each self-reported GPU ID its own jobs |
 
 ## Build and test
