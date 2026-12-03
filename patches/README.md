@@ -79,3 +79,11 @@ The patch adds `vllm_miner/step_log.py` and a few lines to `plugin.py`. It
 wraps internals of the model runner that vLLM 0.28 uses by default
 (`vllm.v1.worker.gpu.model_runner`), so a vLLM upgrade can break it;
 `scripts/record_coverage.sh` stops if the log stays empty.
+
+## 0005-return-tile-hash.patch
+
+Adds `tile_hash_v4` to the proof library's Python module. It runs every step
+of upstream's verify function except the comparison with the target, and
+returns the tile's hash, or nothing for a tile that upstream's acceptance
+rule rejects. The verify function itself is unchanged. A verifier that picks
+the tiles to prove needs the hash, to compare with the one a prover committed.
