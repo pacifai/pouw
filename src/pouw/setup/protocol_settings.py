@@ -22,8 +22,9 @@ TOML_TYPES = {"float": (float, int), "int": (int,), "bool": (bool,)}
 
 @dataclass(frozen=True)
 class ProtocolSettings:
-    # Chance that one of the GPU prover's tiles wins, at inner dimension target_k.
-    win_probability: float = 1e-4
+    # Chance that one of the GPU prover's tiles wins, at inner dimension target_k. At the
+    # default, a fully loaded H100 wins about once in four seconds.
+    win_probability: float = 1e-9
     target_k: int = 4096
     job_interval_s: float = JOB_INTERVAL_S
     max_job_age_s: float = MAX_JOB_AGE_S
