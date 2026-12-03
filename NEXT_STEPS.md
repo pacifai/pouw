@@ -5,10 +5,14 @@ record the result in the README or a decision record.
 
 - [ ] **Make proofs cheaper for the GPU.** Each proof costs about 0.4 s of
   serving on an H100, so the default win probability keeps proofs rare, and a
-  work estimate needs an hour to settle within about 3%. The plugin builds
-  and checks each proof inside vLLM's engine process. With the 7-bit plugin,
-  building proof trees outside Python's global interpreter lock cut the cost
-  by a third.
+  work estimate needs an hour to settle within about 3%. Skipping the
+  plugin's own check of each proof (`patches/0005`) halves that. For the
+  0.2 s left, the plugin took 0.02 s to build a proof and 0.18 s to send it
+  and wait for the verifier's answer, on a side thread, with the verifier on
+  the same pod. What slows serving during that wait is unmeasured: the
+  candidates are Python's global interpreter lock while the proof is encoded,
+  and the verifier's use of the pod's CPU. With the 7-bit plugin, building
+  proof trees outside the lock cut the cost by a third.
 
 - [ ] **Does the prover hold the whole declared model?** A proof binds one
   matrix, any declared matrix earns the same credit, and tensors the plugin
