@@ -201,6 +201,16 @@ def test_job_from_before_a_backward_clock_step_is_replaced_and_rejected(verifier
     assert verdict.check == "on_time"
 
 
+def test_job_that_was_not_recorded_is_not_issued(verifier):
+    def disk_full(job):
+        raise OSError("disk full")
+
+    verifier.issuer.on_new_job = disk_full
+    with pytest.raises(OSError):
+        verifier.issuer.current()
+    assert not verifier.issuer._issued and not verifier.issuer._current
+
+
 def test_easier_target_than_issued_is_rejected(verifier, checkpoint):
     job, job_dict = _job(verifier)
     proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
