@@ -191,6 +191,16 @@ def test_stale_job_is_rejected(verifier, checkpoint):
     assert verdict.check == "on_time"
 
 
+def test_job_from_before_a_backward_clock_step_is_replaced_and_rejected(verifier, checkpoint):
+    issuer = verifier.issuer
+    job = issuer.current(now=3600)
+    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    assert issuer.current(now=0) != job
+    verdict = verifier.check(proof, job.message().to_dict(), now=1800)
+    assert not verdict.accepted
+    assert verdict.check == "on_time"
+
+
 def test_easier_target_than_issued_is_rejected(verifier, checkpoint):
     job, job_dict = _job(verifier)
     proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()

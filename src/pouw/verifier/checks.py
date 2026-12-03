@@ -122,7 +122,7 @@ class Verifier:
             raise Rejection("issued_job", "job fields differ from what was issued")
 
     def _check_on_time(self, s: Submission) -> None:
-        if s.verdict.job_age_s > self.issuer.max_age_s:
+        if not 0 <= s.verdict.job_age_s <= self.issuer.max_age_s:
             raise Rejection("on_time", f"stale job: issued {s.verdict.job_age_s:.1f}s ago")
 
     def _check_proof_decodes(self, s: Submission, encoded_proof: object) -> None:
