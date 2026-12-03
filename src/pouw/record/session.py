@@ -144,7 +144,7 @@ class CheatLabels:
 
 @dataclass
 class GemmWork:
-    """Int7 multiply-adds after serving started, from patches/0003's log of every int7 GEMM."""
+    """Linear layers' multiply-adds after serving started, from patches/0003's log of every linear call."""
 
     total: int
     noisy: int
@@ -159,7 +159,7 @@ class GemmWork:
             if gemm["time"] >= since:
                 macs = gemm["m"] * gemm["n"] * gemm["k"]
                 work.total += macs
-                work.noisy += macs if gemm["noisy"] else 0
+                work.noisy += macs if gemm["outcome"] == "noisy" else 0
         return work if work.total else None
 
     def noisy_share(self) -> float:

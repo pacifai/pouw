@@ -1,0 +1,112 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/plugin.py b/miner/vllm-miner/src/vllm_miner/plugin.py
+index aa4ce6b..25c1679 100644
+--- a/miner/vllm-miner/src/vllm_miner/plugin.py
++++ b/miner/vllm-miner/src/vllm_miner/plugin.py
+@@ -1,6 +1,7 @@
+ """CUDA-free vLLM plugin registration and deferred post-init_device worker hook."""
+ 
+ import functools
++import os
+ import threading
+ from collections.abc import Callable
+ 
+@@ -28,6 +29,11 @@ def _init_runtime_if_cuda(wrapper: object) -> None:
+     device_config = getattr(vllm_config, "device_config", None)
+     if getattr(device_config, "device_type", None) != "cuda":
+         return
++    # Set MINER_LOG_STEPS to a file path to log every forward pass.
++    if os.environ.get("MINER_LOG_STEPS"):
++        from .step_log import install
++
++        install(os.environ["MINER_LOG_STEPS"])
+     # Lazy import so non-CUDA/API processes never initialize the CUDA runtime.
+     from .runtime import (
+         disable_mining_after_runtime_failure,
+diff --git a/miner/vllm-miner/src/vllm_miner/step_log.py b/miner/vllm-miner/src/vllm_miner/step_log.py
+new file mode 100644
+index 0000000..c5167cb
+--- /dev/null
++++ b/miner/vllm-miner/src/vllm_miner/step_log.py
+@@ -0,0 +1,82 @@
++"""Logs one JSON line per forward pass: its tokens, requests, attention size, and CUDA graph mode."""
++
++import atexit
++import json
++import time
++
++_FLUSH_EVERY_S = 2.0
++
++
++class _StepLog:
++    def __init__(self, path: str) -> None:
++        self.path = path
++        self.rows: list[dict] = []
++        # vLLM's engine is killed at shutdown, so the first line is written at once.
++        self.flushed = float("-inf")
++        atexit.register(self.flush)
++
++    def add(self, batch, shape) -> None:
++        computed = {r.req_id: r.num_computed_tokens for r in batch.scheduled_new_reqs}
++        cached = batch.scheduled_cached_reqs
++        computed.update(zip(cached.req_ids, cached.num_computed_tokens))
++        pairs = 0
++        decodes = 0
++        for req_id, q in batch.num_scheduled_tokens.items():
++            pairs += q * computed.get(req_id, 0) + q * (q + 1) // 2
++            decodes += q == 1
++        self.rows.append(
++            {
++                "time": time.time(),
++                "tokens": batch.total_num_scheduled_tokens,
++                "padded": shape.num_tokens,
++                "reqs": len(batch.num_scheduled_tokens),
++                "decode_reqs": decodes,
++                "pairs": pairs,
++                "graph": shape.cg_mode.name,
++            }
++        )
++        if time.monotonic() - self.flushed >= _FLUSH_EVERY_S:
++            self.flush()
++
++    def flush(self) -> None:
++        self.flushed = time.monotonic()
++        if not self.rows:
++            return
++        rows, self.rows = self.rows, []
++        with open(self.path, "a") as f:
++            f.writelines(json.dumps(row) + "\n" for row in rows)
++
++
++def install(path: str) -> None:
++    """Wraps vLLM's GPU model runner so each forward pass appends a line to path.
++
++    The runner decides a pass's padded size and CUDA graph mode inside
++    execute_model, in one call whose result is caught here.
++    """
++    from vllm.v1.worker.gpu import model_runner
++
++    if getattr(model_runner, "_step_log", None) is not None:
++        return
++    model_runner._step_log = log = _StepLog(path)
++    dispatch = model_runner.dispatch_cg_and_sync_dp
++    execute_model = model_runner.GPUModelRunner.execute_model
++    shape = []
++
++    def caught_dispatch(*args, **kwargs):
++        result = dispatch(*args, **kwargs)
++        shape[:] = [result[0]]
++        return result
++
++    def logged_execute_model(
++        self, scheduler_output, intermediate_tensors=None, dummy_run=False, *args, **kwargs
++    ):
++        shape.clear()
++        output = execute_model(
++            self, scheduler_output, intermediate_tensors, dummy_run, *args, **kwargs
++        )
++        if shape and shape[0].num_tokens and not dummy_run:
++            log.add(scheduler_output, shape[0])
++        return output
++
++    model_runner.dispatch_cg_and_sync_dp = caught_dispatch
++    model_runner.GPUModelRunner.execute_model = logged_execute_model

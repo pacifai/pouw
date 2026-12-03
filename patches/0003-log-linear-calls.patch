@@ -1,0 +1,177 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/linear_op.py b/miner/vllm-miner/src/vllm_miner/linear_op.py
+index bd1f881..f132179 100644
+--- a/miner/vllm-miner/src/vllm_miner/linear_op.py
++++ b/miner/vllm-miner/src/vllm_miner/linear_op.py
+@@ -1,5 +1,9 @@
+ """Opaque ``pearl::apply_linear`` torch custom op and eager MoE mining entry point."""
+ 
++import atexit
++import json
++import os
++import time
+ from collections.abc import Callable
+ from typing import TYPE_CHECKING
+ 
+@@ -21,14 +25,66 @@ if TYPE_CHECKING:
+ _LOGGER = get_logger(__name__)
+ 
+ 
++class _LinearLog:
++    """Buffers one line per linear call: its shape, and that it mined or why it didn't."""
++
++    def __init__(self, path: str) -> None:
++        self.path = path
++        self.rows: list[tuple] = []
++        self.outcome = "noisy"
++        self.padded_rows = 0
++        atexit.register(self.flush)
++
++    def skip(self, reason: str) -> None:
++        self.outcome = reason
++
++    def add(self, m: int, n: int, k: int, mined: bool) -> None:
++        outcome = "noisy" if mined else self.outcome
++        self.rows.append((time.time(), m, self.padded_rows if mined else m, n, k, outcome))
++        self.outcome = "launch_declined"
++        if len(self.rows) >= 4096:
++            self.flush()
++
++    def flush(self) -> None:
++        if not self.rows:
++            return
++        rows, self.rows = self.rows, []
++        with open(self.path, "a") as f:
++            for t, m, padded, n, k, outcome in rows:
++                f.write(
++                    json.dumps(
++                        {"time": t, "m": m, "rows": padded, "n": n, "k": k, "outcome": outcome}
++                    )
++                    + "\n"
++                )
++
++
++# Set MINER_LOG_GEMM_SHAPES to a file path to log every linear call.
++_linear_log = (
++    _LinearLog(os.environ["MINER_LOG_GEMM_SHAPES"])
++    if os.environ.get("MINER_LOG_GEMM_SHAPES")
++    else None
++)
++
++
++def _skip(reason: str) -> None:
++    if _linear_log is not None:
++        _linear_log.skip(reason)
++
++
+ def _eager_mining_blocked(state: LayerState, m_tokens: int) -> bool:
+-    return (
+-        not state.mineable
+-        or miner_settings().no_mining
+-        or m_tokens < runtime_settings().min_mining_tokens
+-        or in_graph_setup_no_mining()
+-        or mining_launches_suspended()
++    reasons = (
++        (not state.mineable, "layer_not_mineable"),
++        (miner_settings().no_mining, "mining_off"),
++        (m_tokens < runtime_settings().min_mining_tokens, "small_batch"),
++        (in_graph_setup_no_mining(), "graph_setup"),
++        (mining_launches_suspended(), "launches_suspended"),
+     )
++    for blocked, reason in reasons:
++        if blocked:
++            _skip(reason)
++            return True
++    return False
+ 
+ 
+ def _eager_bucket(state: LayerState, m_tokens: int) -> int | None:
+@@ -41,9 +97,13 @@ def _eager_bucket(state: LayerState, m_tokens: int) -> int | None:
+             f"{m_tokens} tokens exceeds the largest PEARL_M_BUCKETS entry "
+             f"({settings.m_buckets[-1]}); such forwards serve without mining.",
+         )
++        _skip("large_batch")
+         return None
+     if settings.warmup_compile and not variant_ready(bucket, state):
++        _skip("kernel_not_ready")
+         return None
++    if _linear_log is not None:
++        _linear_log.padded_rows = bucket
+     return bucket
+ 
+ 
+@@ -51,6 +111,7 @@ def _try_mine(
+     state: LayerState, x2d: torch.Tensor, bias: torch.Tensor | None
+ ) -> torch.Tensor | None:
+     if torch.cuda.is_current_stream_capturing():
++        _skip("graph_capture")
+         return None
+     from .pipeline import run_mining_forward
+ 
+@@ -103,12 +164,15 @@ def _mine_eager[T](
+     try:
+         with gpu_mining_producer() as admitted:
+             if not admitted:
++                _skip("admission_closed")
+                 return None
+             with mining_attempt(state.weight.device) as attempt:
+                 if not attempt:
++                    _skip("device_cooldown")
+                     return None
+                 ctx = current_context(state, current_job())
+                 if ctx is None:
++                    _skip("no_job")
+                     return None
+                 out = launch(ctx, bucket)
+                 attempt.mark_success(out is not None)
+@@ -118,9 +182,11 @@ def _mine_eager[T](
+             f"mining OOM on {state.weight.device}; suspending device mining for "
+             f"{runtime_settings().oom_cooldown_s}s while serving uses fallback",
+         )
++        _skip("out_of_memory")
+         return None
+     except Exception as exc:
+         state.disable_mining(f"deterministic forward failure ({type(exc).__name__})")
++        _skip("launch_failed")
+         return None
+ 
+ 
+@@ -149,6 +215,8 @@ def _apply_linear_impl(
+         )
+ 
+     out = _try_mine(state, x2d, bias)
++    if _linear_log is not None:
++        _linear_log.add(x2d.shape[0], state.n, state.k, out is not None)
+     if out is None:
+         if state.w_fp8 is None or state.w_fp8_scale is None:
+             raise ValueError(f"pearl::apply_linear does not serve MoE layer {state.layer_name}")
+diff --git a/miner/vllm-miner/src/vllm_miner/pipeline.py b/miner/vllm-miner/src/vllm_miner/pipeline.py
+index 06f7a75..8156325 100644
+--- a/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ b/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -630,12 +630,16 @@ def _acquire_leases(
+         from .winners import WinnerCheckCallback
+ 
+         winner_callback_factory = WinnerCheckCallback
++    from .linear_op import _skip
++
+     if not _COMPLETION_LEASES.try_acquire(runtime_settings().completion_inflight_limit):
++        _skip("completions_in_flight")
+         return None
+     if decision.retain_winner and not WINNER_LEASES.try_acquire(
+         runtime_settings().winner_check_inflight_limit
+     ):
+         _COMPLETION_LEASES.release()
++        _skip("winner_checks_in_flight")
+         return None
+     return decision.retain_winner, winner_callback_factory
+ 
+@@ -798,6 +802,9 @@ def _mine_launch(
+     manager = get_async_manager()
+     with manager.mining_launch_admission(ctx.job) as decision:
+         if not decision.launch:
++            from .linear_op import _skip
++
++            _skip("job_changed")
+             return None
+         return _mine_admitted_launch(
+             manager,
