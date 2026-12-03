@@ -84,7 +84,7 @@ def fetch_tensors(args: argparse.Namespace) -> None:
 
 
 def changed_model(args: argparse.Namespace) -> None:
-    print(f"changed one weight in each of {changed_copy.write(args.src, args.dst)} int8 matrices")
+    print(f"changed one weight in each of {changed_copy.write(args.src, args.dst)} declared matrices")
 
 
 def _ready(path: Path | None) -> Path | None:
@@ -184,7 +184,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("names", nargs="+")
     c.add_argument("--repo", default=checkpoint_download.MODEL_REPO)
 
-    c = commands.add_parser("changed-model", help="copy a checkpoint with one weight changed in every int8 matrix")
+    c = commands.add_parser("changed-model", help="copy a checkpoint with one weight changed in every declared matrix")
     c.set_defaults(run=changed_model)
     c.add_argument("src", type=Path)
     c.add_argument("dst", type=Path)
