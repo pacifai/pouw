@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import BinaryIO, Callable
 
 DEFAULT_SOCKET = "/tmp/pearlgw.sock"
-# Upstream's gateway allows 1 MiB. A proof opens 66 rows of k bytes, so a down_proj
-# proof with k = 14336 takes about 1.3 MB of base64.
+# Upstream's gateway allows 1 MiB. A proof opens 68 rows of 1.25 k bytes, so a down_proj
+# proof with k = 14336 takes about 1.6 MB of base64.
 MAX_REQUEST_BYTES = 4 << 20
 
 Dispatch = Callable[[str, dict], object]

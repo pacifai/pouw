@@ -5,13 +5,15 @@ compact encoding: one byte for the length in bytes, then a three-byte
 mantissa. The verifier has to issue the target in that form, since upstream's
 verify and the plugin read it from the header. The encoding stays in this
 module.
+
+A tile wins when its hash is at most the target times the tile's
+multiply-adds, so a winning tile stands for the same amount of work whatever
+its size.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from pearl_mining import penalized_target_bound
 
 from .proofs import GPU_TILE
 
@@ -35,10 +37,7 @@ class Target:
         """The target that gives each of the GPU prover's tiles about a p chance to win, at inner dimension k."""
         if not 0 < p < 1:
             raise ValueError(f"win probability must be between 0 and 1, got {p}")
-        factor = penalized_target_bound(1, GPU_TILE.config(k))
-        if factor is None:
-            raise ValueError(f"no usable target for k={k}")
-        return cls.from_bits(cls(int(p * HASH_SPACE) // factor).bits)
+        return cls.from_bits(cls(int(p * HASH_SPACE) // (GPU_TILE.outputs * k)).bits)
 
     @property
     def bits(self) -> int:
@@ -56,8 +55,5 @@ class Target:
         return Target.from_bits(Target(self.value * factor).bits)
 
     def win_probability(self, k: int) -> float:
-        """Chance that one of the GPU prover's tiles wins, against the target adjusted for the noise rank."""
-        bound = penalized_target_bound(self.value, GPU_TILE.config(k))
-        if bound is None:
-            raise ValueError("target is unusable for this configuration")
-        return bound / HASH_SPACE
+        """Chance that one of the GPU prover's tiles wins, at inner dimension k."""
+        return min(HASH_SPACE, self.value * GPU_TILE.outputs * k) / HASH_SPACE

@@ -13,21 +13,23 @@ and a tile's chance to win.
 from .calls import JobMessage, PluginCall
 from .encoding import EncodedMatrix
 from .job_header import WEIGHTS_KEYS_PER_JOB, JobHeader, WeightsKey
-from .proofs import GPU_TILE, PROOF_FORMAT_VERSION, CommittedProduct, Proof, TileShape, matrix_root
+from .proofs import GPU_FORMAT, GPU_TILE, PROOF_FORMAT_VERSION, CommittedProduct, GpuType, Proof, ProofFormat, TileShape
 from .target import Target
 
 __all__ = [
+    "GPU_FORMAT",
     "GPU_TILE",
     "PROOF_FORMAT_VERSION",
     "WEIGHTS_KEYS_PER_JOB",
     "CommittedProduct",
     "EncodedMatrix",
+    "GpuType",
     "JobHeader",
     "JobMessage",
     "PluginCall",
     "Proof",
+    "ProofFormat",
     "Target",
     "TileShape",
     "WeightsKey",
-    "matrix_root",
 ]

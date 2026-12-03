@@ -11,15 +11,14 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
 from safetensors import safe_open
 
 from ..json_rpc import RpcClient
 from ..prover.cpu_prover import random_activations, search
 from ..setup.protocol_settings import MAX_JOB_AGE_S
-from ..upstream import JobMessage, PluginCall, Proof, Target
+from ..upstream import EncodedMatrix, JobMessage, PluginCall, Proof, Target
 
-FORGED_BYTE = Proof.A_FIRST_ROW_OFFSET + 100
+FORGED_CODE = 100
 OTHER_GPU_ID = "GPU-B (relay)"
 EASIER_FACTOR = 100_000
 # A new job is at most one 5 s interval old, so a proof found within this
@@ -72,14 +71,14 @@ class EasierTarget(Cheat):
     The relay plays a prover that lowers its own target: the CPU prover tries
     tiles under the prover's current job until one wins against a target
     `factor` times easier than the job's, but not against the job's own. The
-    proof is genuine in every other way: the job, the tile pattern, the noise
-    rank, and the declared weights.
+    proof is genuine in every other way: the job, the format, and the declared
+    weights.
     """
 
     key = "difficulty"
     description = f"Sends a tile that wins only against a target {EASIER_FACTOR:,} times easier than the job's"
 
-    def __init__(self, matrix: np.ndarray | None = None, factor: int = EASIER_FACTOR, search_s: float = SEARCH_S):
+    def __init__(self, matrix: EncodedMatrix | None = None, factor: int = EASIER_FACTOR, search_s: float = SEARCH_S):
         self.matrix = matrix
         self.factor = factor
         self.search_s = search_s
@@ -88,7 +87,8 @@ class EasierTarget(Cheat):
         if self.matrix is None:
             raise Skipped("no declared matrix to prove with: the relay needs --weights")
         job = ctx.verifier.call(PluginCall.GET_JOB, ctx.job_params)
-        header = JobMessage.from_dict(job).header
+        message = JobMessage.from_dict(job)
+        header, keys = message.header, message.listed_weights_keys()
         easier = Target(job["target"]).easier(self.factor)
 
         def wins_only_easier(proof: Proof) -> bool:
@@ -96,7 +96,7 @@ class EasierTarget(Cheat):
 
         A = random_activations(SEARCH_ROWS, self.matrix.shape[1])
         started = time.monotonic()
-        proof, tried = search(header, A, self.matrix, wins_only_easier, deadline=started + self.search_s)
+        proof, tried = search(header, keys, A, self.matrix, wins_only_easier, deadline=started + self.search_s)
         if proof is None:
             raise Skipped(f"no tile won against the easier target in {tried} tiles and {self.search_s:.0f} s")
         changes = [
@@ -122,13 +122,14 @@ class EditedTarget(Cheat):
 
 class ForgedActivation(Cheat):
     key = "forged"
-    description = "Changes one activation in the proof's first opened row by one"
+    description = "Changes one activation's 8-bit code in the proof by one"
 
     def apply(self, submission, ctx):
         raw = bytearray(base64.b64decode(submission["plain_proof"]))
-        before = _int8(raw[FORGED_BYTE])
-        raw[FORGED_BYTE] = (raw[FORGED_BYTE] + 1) % 256
-        change = Change("activation in the first opened row of A", str(before), str(_int8(raw[FORGED_BYTE])))
+        at = Proof.a_leaf_offset(raw) + FORGED_CODE
+        before = _int8(raw[at])
+        raw[at] = (raw[at] + 1) % 256
+        change = Change("activation code in the first opened leaf of A", str(before), str(_int8(raw[at])))
         return {**submission, "plain_proof": base64.b64encode(bytes(raw)).decode("ascii")}, [change]
 
 
@@ -168,22 +169,19 @@ def _int8(byte: int) -> int:
     return byte - 256 if byte > 127 else byte
 
 
-def load_matrix(paths: list[Path], name: str) -> np.ndarray:
-    """One int8 matrix from a checkpoint's safetensors files, by its name in the checkpoint."""
+def load_matrix(paths: list[Path], name: str) -> EncodedMatrix:
+    """One weight matrix from a checkpoint's safetensors files, by its name in the checkpoint."""
     for path in paths:
-        with safe_open(str(path), framework="np") as f:
+        with safe_open(str(path), framework="pt") as f:
             if name in f.keys():
-                matrix = f.get_tensor(name)
-                if matrix.dtype != np.int8 or matrix.ndim != 2:
-                    raise ValueError(f"{name} is not an int8 matrix")
-                return np.ascontiguousarray(matrix)
+                return EncodedMatrix.encode(f.get_tensor(name))
     raise ValueError(f"no tensor named {name} in {', '.join(map(str, paths))}")
 
 
 def all_cheats(
     max_age_s: float = MAX_JOB_AGE_S,
     other_gpu_id: str = OTHER_GPU_ID,
-    matrix: np.ndarray | None = None,
+    matrix: EncodedMatrix | None = None,
     easier_factor: int = EASIER_FACTOR,
 ) -> list[Cheat]:
     return [

@@ -2,34 +2,32 @@ import threading
 
 import numpy as np
 import pytest
-from safetensors.numpy import save_file
 
-from pouw.cli import main
-from pouw.setup import declared_weights as weights
 from pouw.setup.declared_weights import DeclaredWeights
+from pouw.upstream import EncodedMatrix, WeightsKey
 
 THREADS = 8
 
 
 def test_concurrent_misses_hash_each_matrix_once(monkeypatch):
     rng = np.random.default_rng(0)
-    declared = DeclaredWeights({f"m{i}": rng.integers(-63, 64, size=(64, 32), dtype=np.int8) for i in range(3)})
+    declared = DeclaredWeights.encode({f"m{i}": rng.standard_normal((64, 32), dtype=np.float32) for i in range(3)})
     calls = []
-    real = weights.matrix_root
+    real = EncodedMatrix.roots
     start = threading.Barrier(THREADS)
 
     def counted(matrix, key):
         calls.append(key)
         return real(matrix, key)
 
-    monkeypatch.setattr(weights, "matrix_root", counted)
-    key = bytes(32)
-    root = real(declared.tensors["m1"], key)
+    key = WeightsKey.new(None, target_bits=0x1D00FFFF, issued_at=0)
+    roots = declared.matrices["m1"].roots(key)
+    monkeypatch.setattr(EncodedMatrix, "roots", counted)
     results = []
 
     def check():
         start.wait()
-        results.append(declared.match(key, 64, 32, root))
+        results.append(declared.match(key, 64, 32, roots))
 
     threads = [threading.Thread(target=check) for _ in range(THREADS)]
     for thread in threads:
@@ -41,7 +39,31 @@ def test_concurrent_misses_hash_each_matrix_once(monkeypatch):
     assert len(calls) == 3
 
 
+def test_only_bf16_layer_matrices_are_declared(tmp_path):
+    import torch
+    from safetensors.torch import save_file
+
+    layer = "model.layers.0.self_attn.o_proj"
+    tensors = {
+        f"{layer}.weight": torch.zeros(8, 16, dtype=torch.bfloat16),
+        f"{layer}.bias": torch.zeros(8, dtype=torch.bfloat16),
+        "model.embed_tokens.weight": torch.zeros(8, 16, dtype=torch.bfloat16),
+    }
+    save_file(tensors, str(tmp_path / "model.safetensors"))
+    assert list(DeclaredWeights.from_safetensors([tmp_path / "model.safetensors"]).matrices) == [f"{layer}.weight"]
+
+    tensors[f"{layer}.weight"] = tensors[f"{layer}.weight"].to(torch.float32)
+    save_file(tensors, str(tmp_path / "float32.safetensors"))
+    with pytest.raises(ValueError, match="only a bf16 checkpoint"):
+        DeclaredWeights.from_safetensors([tmp_path / "float32.safetensors"])
+
+
 def test_verifier_refuses_to_start_with_nothing_declared(tmp_path):
-    save_file({"model.embed_tokens.weight": np.zeros((8, 16), dtype=np.float32)}, str(tmp_path / "m.safetensors"))
-    with pytest.raises(SystemExit, match="no weight matrices"):
+    import torch
+    from safetensors.torch import save_file
+
+    from pouw.cli import main
+
+    save_file({"model.embed_tokens.weight": torch.zeros(8, 16, dtype=torch.bfloat16)}, str(tmp_path / "m.safetensors"))
+    with pytest.raises(SystemExit, match="no transformer layer matrices"):
         main(["verify", "--weights", str(tmp_path / "m.safetensors")])
