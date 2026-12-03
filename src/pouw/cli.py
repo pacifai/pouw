@@ -36,6 +36,8 @@ def verify(args: argparse.Namespace) -> None:
         raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
     settings = ProtocolSettings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights)
+    if not weights.tensors:
+        raise SystemExit("the --weights files hold no weight matrices the verifier can declare")
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s)
     service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
