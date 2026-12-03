@@ -59,7 +59,7 @@ enforces. A key left out keeps its default:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `win_probability` | `1e-4` | Chance that one of the GPU prover's tiles wins |
+| `win_probability` | `1e-9` | Chance that one of the GPU prover's tiles wins. Each accepted proof then stands for about 10¹⁵ multiply-adds |
 | `target_k` | `4096` | Inner dimension the target is set for |
 | `job_interval_s` | `5.0` | Seconds between new jobs |
 | `max_job_age_s` | `15.0` | Oldest job a proof may use, in seconds |
