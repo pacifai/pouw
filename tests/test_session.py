@@ -175,6 +175,7 @@ def test_run_json_without_changed_model_is_an_error(tmp_path):
 
 def test_missing_declared_weights_are_an_error(tmp_path):
     run = _run_dir(tmp_path / "honest", "/root/model", "/root/model", "Downloaded from a pod")
+    (run / "recording.jsonl").write_text(json.dumps({"type": "settings", "tensor_parallel": 1}))
     with pytest.raises(ValueError, match="--weights"):
         build([run], gpu="CPU")
 

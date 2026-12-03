@@ -35,14 +35,14 @@ def verify(args: argparse.Namespace) -> None:
     if args.tcp and not args.allow_remote and not _is_loopback(args.tcp[0]):
         raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
     settings = ProtocolSettings.load(args.settings)
-    weights = DeclaredWeights.from_safetensors(args.weights)
+    weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
     service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
     if args.record:
-        Recorder(_ready(args.record)).attach(service, settings.win_probability)
+        Recorder(_ready(args.record)).attach(service, settings.win_probability, settings.tensor_parallel)
     attribution = "on" if settings.attribute_gpus else "off"
     print(
         f"declared matrices: {len(weights.matrices)}; target bits {target.bits:#010x}; GPU attribution {attribution}",
