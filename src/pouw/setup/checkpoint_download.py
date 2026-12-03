@@ -5,15 +5,20 @@ from __future__ import annotations
 import json
 import struct
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
-from safetensors.numpy import save_file
-
-MODEL_REPO = "pearl-ai/Llama-3.1-8B-Instruct-pearl"
+MODEL_REPO = "unsloth/Meta-Llama-3.1-8B-Instruct"
 HEADER_LEN_BYTES = 8
-# NumPy has no bf16 or fp8, so those keep their raw bytes.
-DTYPES = {"I8": np.int8, "BF16": np.uint16, "F8_E4M3": np.uint8}
+
+
+@dataclass(frozen=True)
+class Tensor:
+    """A tensor as a safetensors file stores it, so a bf16 tensor keeps its type."""
+
+    dtype: str
+    shape: list[int]
+    data: bytes
 
 
 def _get(url: str, start: int, end: int) -> bytes:
@@ -22,7 +27,7 @@ def _get(url: str, start: int, end: int) -> bytes:
         return r.read()
 
 
-def fetch(repo: str, names: list[str]) -> dict[str, np.ndarray]:
+def fetch(repo: str, names: list[str]) -> dict[str, Tensor]:
     base = f"https://huggingface.co/{repo}/resolve/main/"
     with urllib.request.urlopen(base + "model.safetensors.index.json") as r:
         shard_of = json.load(r)["weight_map"]
@@ -33,12 +38,22 @@ def fetch(repo: str, names: list[str]) -> dict[str, np.ndarray]:
         data_start = HEADER_LEN_BYTES + header_len
         info = json.loads(_get(url, HEADER_LEN_BYTES, data_start - 1))[name]
         start, end = info["data_offsets"]
-        data = _get(url, data_start + start, data_start + end - 1)
-        out[name] = np.frombuffer(data, dtype=DTYPES[info["dtype"]]).reshape(info["shape"]).copy()
+        out[name] = Tensor(info["dtype"], info["shape"], _get(url, data_start + start, data_start + end - 1))
         print(f"{name}: {info['dtype']} {info['shape']}")
     return out
 
 
 def save(out: Path, names: list[str], repo: str = MODEL_REPO) -> None:
+    """Writes the tensors to one safetensors file: a length, a JSON header, then each tensor's bytes."""
+    tensors = fetch(repo, names)
+    header, offset = {}, 0
+    for name, t in tensors.items():
+        header[name] = {"dtype": t.dtype, "shape": t.shape, "data_offsets": [offset, offset + len(t.data)]}
+        offset += len(t.data)
+    encoded = json.dumps(header, separators=(",", ":")).encode()
+    encoded += b" " * (-len(encoded) % HEADER_LEN_BYTES)
     out.parent.mkdir(parents=True, exist_ok=True)
-    save_file(fetch(repo, names), str(out))
+    with out.open("wb") as f:
+        f.write(struct.pack("<Q", len(encoded)) + encoded)
+        for t in tensors.values():
+            f.write(t.data)
