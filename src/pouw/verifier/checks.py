@@ -22,6 +22,7 @@ CHECKS = {
     "valid_proof": "The proof has the GPU prover's format, and upstream's verify finds the tile wins",
     "declared_weights": "The weight matrix's shape and Merkle roots match one of the declared model's matrices",
     "new_tile": "Nobody submitted this tile before",
+    "committed_tiles": "With committed tiles: the tile is one the commitment picks, and its hash is the committed one",
 }
 # Upstream's verify can quote a proof's own contents in its message.
 MAX_REASON_CHARS = 300
@@ -45,6 +46,13 @@ class Verdict:
     work: float = 0.0
     job_age_s: float | None = None
     gpu_id: str | None = None
+    # With committed tiles: the commitment a picked tile's opening answers, and whether the tile has a hash.
+    commitment: str | None = None
+    tile: int | None = None
+    hashed: bool | None = None
+    # How many of the commitment's draws picked the tile, and whether it was the last one left to open.
+    draws: int | None = None
+    completes: bool | None = None
 
     def reject(self, check: str, reason: str) -> Verdict:
         self.check, self.reason = check, reason[:MAX_REASON_CHARS]

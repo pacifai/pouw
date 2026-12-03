@@ -13,7 +13,7 @@ from pathlib import Path
 
 from safetensors import safe_open
 
-from ..upstream import EncodedMatrix, WeightsKey
+from ..upstream import WEIGHTS_KEYS_PER_JOB, EncodedMatrix, WeightsKey, WeightTree
 
 # Projections vLLM fuses into one tensor, with the parts' rows stacked in this order.
 FUSED = {
@@ -41,6 +41,9 @@ class DeclaredWeights:
         self.matrices = matrices
         self._shapes = {m.shape for m in matrices.values()}
         self._roots: dict[tuple[WeightsKey, int, int], Future[dict[tuple[bytes, bytes], str]]] = {}
+        # Each matrix's Merkle trees under the newest weights keys, built when first opened. A tree
+        # holds hashes only, one sixteenth of its matrix's bytes.
+        self._trees: dict[WeightsKey, dict[str, Future[WeightTree]]] = {}
         self._lock = threading.Lock()
 
     @classmethod
@@ -119,6 +122,28 @@ class DeclaredWeights:
                 names.set_exception(e)
                 raise
         return names.result().get(roots)
+
+    def tree(self, key: WeightsKey, name: str) -> WeightTree:
+        """The Merkle trees of the declared matrix called name under key, kept for the keys that live jobs list."""
+        with self._lock:
+            trees = self._trees.setdefault(key, {})
+            # Jobs issued before and after a new key list one key more between them than either does.
+            while len(self._trees) > WEIGHTS_KEYS_PER_JOB + 1:
+                del self._trees[next(iter(self._trees))]
+            tree = trees.get(name)
+            first = tree is None
+            if first:
+                tree = trees[name] = Future()
+        if first:
+            try:
+                tree.set_result(WeightTree(self.matrices[name], key))
+            except BaseException as e:
+                with self._lock:
+                    if trees.get(name) is tree:
+                        del trees[name]
+                tree.set_exception(e)
+                raise
+        return tree.result()
 
     def _forget_old_keys(self) -> None:
         while len(self._roots) > CACHED_WEIGHTS_KEYS * len(self._shapes):
