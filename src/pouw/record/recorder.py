@@ -25,14 +25,14 @@ class Recorder:
         self.path = path
         self._lock = threading.Lock()
 
-    def attach(self, service: VerifierService, win_probability: float) -> None:
+    def attach(self, service: VerifierService, win_probability: float, tensor_parallel: int = 1) -> None:
         """Records the service's settings now, and its jobs and submissions from now on."""
         issuer = service.verifier.issuer
-        self.settings(issuer, service.verifier.attribute_gpus, win_probability)
+        self.settings(issuer, service.verifier.attribute_gpus, win_probability, tensor_parallel)
         issuer.on_new_job = self.job
         service.on_submission = self.submission
 
-    def settings(self, issuer: JobIssuer, attribute_gpus: bool, win_probability: float) -> None:
+    def settings(self, issuer: JobIssuer, attribute_gpus: bool, win_probability: float, tensor_parallel: int) -> None:
         self._write(
             {
                 "type": "settings",
@@ -42,6 +42,7 @@ class Recorder:
                 "weights_key_interval_s": issuer.weights_key_interval_s,
                 "attribute_gpus": attribute_gpus,
                 "win_probability": win_probability,
+                "tensor_parallel": tensor_parallel,
             }
         )
 
