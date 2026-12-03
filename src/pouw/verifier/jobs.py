@@ -74,7 +74,7 @@ class JobIssuer:
         return KEEP_MAX_AGES * self.max_age_s
 
     def current(self, now: float | None = None, gpu_id: str | None = None) -> Job:
-        """The GPU's current job, issued now if it has none or it's older than interval_s.
+        """The GPU's current job, issued now if it has none, it's older than interval_s, or the clock ran backward.
 
         Raises ValueError for a new GPU ID when max_gpu_ids IDs already hold live jobs.
         """
@@ -83,16 +83,16 @@ class JobIssuer:
         try:
             with self._lock:
                 job = self._current.get(gpu_id)
-                if job is None or now - job.issued_at >= self.interval_s:
+                if job is None or not 0 <= now - job.issued_at < self.interval_s:
                     if self.forget_old:
                         forgotten = self._forget_before(now - self.keep_s)
                     if gpu_id is not None and gpu_id not in self._current and self._gpu_ids() >= self.max_gpu_ids:
                         raise ValueError(f"too many GPU IDs: at most {self.max_gpu_ids} may hold live jobs")
                     job = Job(JobHeader.new(self.target.bits, now, gpu_id), self.target, now, gpu_id=gpu_id)
-                    self._current[gpu_id] = job
-                    self._issued[job.header.raw] = job
                     if self.on_new_job is not None:
                         self.on_new_job(job)
+                    self._current[gpu_id] = job
+                    self._issued[job.header.raw] = job
                 return job
         finally:
             if forgotten and self.on_forget is not None:

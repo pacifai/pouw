@@ -105,8 +105,8 @@ def _proof(t: float, v: Verdict, cheat: str | None, mark: dict | None) -> dict:
         "m": v.m,
         "n": v.n,
         "k": v.k,
-        "row": v.a_rows[0] if v.a_rows else None,
-        "col": v.b_cols[0] if v.b_cols else None,
+        "row": v.row,
+        "col": v.col,
         "gpu_id": v.gpu_id,
         "work": round(v.work),
     }
