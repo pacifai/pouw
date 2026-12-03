@@ -1,6 +1,6 @@
 # 0003: Merkle root check on every declared weight matrix
 
-**Status:** accepted
+**Status:** accepted, amended by [ADR 0007](0007-fp8-proofs.md)
 
 ## Context
 

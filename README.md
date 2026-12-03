@@ -11,9 +11,10 @@ The proof scheme is from
 The GPU side, a [vLLM](https://github.com/vllm-project/vllm) plugin with its
 kernels and proof library, is Pearl Research Labs'
 [implementation](https://github.com/pearl-research-labs/pearl), called
-*upstream* in this repository. pouw adds the verifier. The
-[demo](https://demo.pacif.ai/useful-work/) replays a session recorded on an
-H100.
+*upstream* in this repository. pouw adds the verifier. It checks upstream's
+8-bit floating-point (fp8) proofs, which a GPU makes while serving an ordinary
+bf16 checkpoint. The [demo](https://demo.pacif.ai/useful-work/) replays a
+session recorded on an H100 with upstream's earlier 7-bit integer proofs.
 
 ## Motivation
 
@@ -26,8 +27,8 @@ pouw is a research prototype. [NEXT_STEPS.md](NEXT_STEPS.md) lists open work.
 
 ## Installation
 
-The upstream proof library has no published package, so the Docker image
-builds it from a pinned upstream commit.
+Upstream's proof library and Python packages have no published builds, so the
+Docker image builds them from a pinned upstream commit.
 
 ```bash
 docker build -t pouw-local -f docker/Dockerfile .
@@ -35,7 +36,8 @@ docker build -t pouw-local -f docker/Dockerfile .
 
 ## How to run
 
-Run the tests on four real weight matrices from the checkpoint (about 40 MB):
+Run the tests on four real weight matrices from a Llama 3.1 8B checkpoint
+(about 80 MB):
 
 ```bash
 docker run --rm -v "$PWD":/work pouw-local sh -c "
@@ -64,12 +66,8 @@ The command shows the hourly price and waits for approval. It rents an NVIDIA
 H100, builds upstream's plugin, and records three runs: honest, with cheated
 proofs, and with a changed model. It saves a session file to
 `results/sessions/` and the raw runs to `runs/`, then terminates the pod. A
-session takes about 1.5 hours. Add `--shapes` to log the shape of every 7-bit
-multiplication, which the session file needs for each run's noisy and proven
-shares. Add `--coverage` to record the coverage runs instead: several loads,
-each with every forward pass logged. `python -m pouw coverage runs/<time>/runs/*`
-then breaks each run's multiply-adds down by operation and by what kept them
-from earning proofs. Add `--name` to name the pod.
+session takes about an hour, half of it building upstream and downloading
+the model. Add `--name` to name the pod.
 
 ## How it works
 
@@ -77,18 +75,22 @@ Each transformer layer multiplies a batch of activations `A` by a weight
 matrix `B`. With upstream's plugin, the GPU computes each large product in
 three steps:
 
-1. Add noise to `A` and `B`, derived from the verifier's current job. Each
-   result then depends on the job, so the work can't be done in advance or
-   reused.
+1. Round `A` and `B` to 8-bit floating point after adding noise. The noise
+   for `A` depends on the verifier's current job, so the work can't be done
+   in advance or reused. The noise for `B` depends on a weights key the
+   verifier replaces every five minutes, so the GPU prepares its noisy
+   weights once for many jobs.
 2. Multiply in small blocks of the output, called tiles, and hash each tile's
    running sums.
 3. Remove the noise. Inference continues with the exact product.
 
-A tile whose hash falls below the job's target is a **win**: about 1 in 50
-million tiles in the recorded runs. For each win, the GPU sends a proof with
-the tile's rows of `A`, its columns of `B`, and Merkle proofs that bind them
+A tile is 4 rows of `A` times 64 rows of `B`. A tile whose hash falls below
+a bound set by the job's target is a **win**. For each win, the GPU sends a
+proof with the tile's rows of `A` and of `B`, and Merkle proofs that bind them
 to the full matrices. A Merkle root is a single hash that commits to every
-byte of a matrix. Wins are random, so their count estimates the total work.
+byte of a matrix. Wins are random, so their count estimates the total work:
+each accepted proof stands for the same number of multiply-adds, the size of
+the hash space divided by the target.
 
 The verifier replaces upstream's gateway, the process the plugin asks for
 jobs and sends proofs to. A proof is accepted only if it passes five checks:
@@ -97,56 +99,78 @@ jobs and sends proofs to. A proof is accepted only if it passes five checks:
 |---|---|
 | Issued job: this verifier issued the job, unchanged | Made-up jobs and edited job fields |
 | On time: the job is at most 15 seconds old | Work done in advance, and old proofs |
-| Valid proof: the proof uses the GPU's 2 × 64 tile and noise rank, and upstream's verify function recomputes the tile and finds it wins | Forged, losing, or smaller tiles, and proofs moved to another job |
-| Declared weights: `B`'s shape and Merkle root match a declared matrix | Other weights, including an edited copy |
+| Valid proof: the proof has the format the plugin produces on an H100 and uses a weights key its job lists, and upstream's verify function recomputes the tile and finds it wins | Forged and losing tiles, tiles computed as another GPU type computes them, expired weights keys, and proofs moved to another job |
+| Declared weights: `B`'s shape and its two Merkle roots match a declared matrix | Other weights, including an edited copy |
 | New tile: the tile wasn't submitted before | The same tile counted twice |
 
 The [decision records](docs/decisions/) give the reasoning behind each check.
 
 ## Supported models
 
-The recorded sessions serve Llama 3.1 8B from
-[`pearl-ai/Llama-3.1-8B-Instruct-pearl`](https://huggingface.co/pearl-ai/Llama-3.1-8B-Instruct-pearl),
-the checkpoint upstream publishes with 7-bit integer layers. Nothing in the
-verifier is tuned to Llama's sizes, but another model needs:
+The tests use Llama 3.1 8B from
+[`unsloth/Meta-Llama-3.1-8B-Instruct`](https://huggingface.co/unsloth/Meta-Llama-3.1-8B-Instruct),
+a copy of Meta's
+[`meta-llama/Llama-3.1-8B-Instruct`](https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct)
+that downloads with no account. Meta's repository asks for a Hugging Face
+account, its license accepted, and an access token.
+Qwen 2.5 7B and Mistral 7B v0.3 also ran on an H100 with no change. Nothing
+in the verifier is tuned to Llama's sizes, but another model needs:
 
-- Layers stored as 7-bit integers. Upstream's plugin runs the noisy
-  multiplication only on those, and upstream publishes no other such
-  checkpoint.
+- A bf16 checkpoint. The plugin encodes each weight matrix as 8-bit codes with
+  one bf16 scale per eight values, and the verifier encodes the declared
+  checkpoint the same way. The declared model is therefore the encoded one.
+- Weight matrices named `model.layers.<n>.<name>.weight`. The verifier
+  declares those and no others.
 - Dense layers. The verifier rejects proofs from mixture-of-experts layers.
 - vLLM's fused projections listed in `FUSED` in
   `src/pouw/setup/declared_weights.py`. It holds Llama's two: `qkv_proj` from
   the query, key, and value projections, and `gate_up_proj` from the gate and
   up projections. A model whose vLLM code fuses other groups needs its own
   entries, or its proofs fail the declared-weights check.
-- An inner dimension `k` of at least 2,048, 16 times the noise rank, which
-  upstream's proof format requires.
+- Shapes the plugin proves: an inner dimension `k` that is a multiple of 512
+  between 1,024 and 42,496, and a number of outputs that is a multiple of 64.
+  The plugin serves other layers without proofs.
 
-The relay's easier-target cheat proves with a Llama matrix by default. Pass
+The relay proves two of its cheats with a Llama matrix by default. Pass
 another name with `--matrix`.
 
 ## Cheats
 
 The cheat relay (`python -m pouw relay`) sits between the GPU and the
-verifier and sends cheated copies of real proofs. For the easier target, it
-searches for a tile with the CPU prover, which takes about a second. The changed model is a copy
-of the checkpoint with one weight changed in every matrix the plugin proves.
+verifier and sends cheated copies of real proofs. For two cheats it proves a
+tile itself with the CPU prover. The changed model is a copy of the checkpoint
+with one weight changed in every declared matrix.
+
+The tests run every cheat on a CPU. The H100 column is from the session of
+2026-12-03. The relay's CPU can't find a tile for the two cheats it proves
+itself before the job expires at a GPU's target, so only the tests cover
+them.
 
 | Cheat | Prover's action | Rejected by | H100 run |
 |---|---|---|---|
-| Changed model | Serves a copy of the model with one weight changed per matrix | Declared weights | 72 of 72 |
-| Edited proof | Changes one activation in a real proof by one | Valid proof | 5 of 5 |
-| Easier target | Sends a tile, proven under a real job with the declared weights, that wins only against a target 100,000 times easier | Valid proof | Not yet recorded |
-| Edited target | Rewrites the target sent back with a real proof to one 256 times easier | Issued job | 5 of 5 |
-| Another GPU's job | Submits a real proof under a job issued to another GPU | Valid proof | 5 of 5 |
-| Replay | Sends a proof a second time | New tile, or on time | 6 of 6 |
-| Late proof | Holds a proof until its job expires | On time | 5 of 5 |
+| Changed model | Serves a copy of the model with one weight changed per matrix | Declared weights | 47 of 47 |
+| Edited proof | Changes one activation's 8-bit code in a real proof by one | Valid proof | 3 of 3 |
+| Easier target | Sends a tile, proven under a real job with the declared weights, that wins only against a target 100,000 times easier | Valid proof | Tests only |
+| Another GPU type | Sends a winning tile, proven under a real job with the declared weights, computed as a B200 computes it | Valid proof | Tests only |
+| Edited target | Rewrites the target sent back with a real proof to one 256 times easier | Issued job | 3 of 3 |
+| Another GPU's job | Submits a real proof under a job issued to another GPU | Valid proof | 3 of 3 |
+| Replay | Sends a proof a second time | New tile | 4 of 4 |
+| Late proof | Holds a proof until its job expires | On time | 3 of 3 |
 
-Two cheats pass. Both are known limits:
+Four cheats pass. All are known limits:
 
 - Made-up inputs. A proof shows that a multiplication used the declared
   weights, not that its activations came from real requests. The work is
   still done, which is enough for counting compute.
+- Changes outside the proven matrices. A proof binds the one weight matrix it
+  names. Embeddings, normalization weights, biases, adapters added at serving
+  time, and any layer the prover configures the plugin to skip never appear
+  in a proof, so a model that differs only there earns the same proofs.
+- Work on a few matrices. Any declared matrix earns the same credit per
+  multiply-add, so a prover that multiplies by one declared matrix, and holds
+  none of the others, earns full credit. An honest GPU's proofs spread over
+  the matrices in proportion to their sizes, which a verifier log shows but
+  nothing checks yet.
 - A fake GPU ID. With `attribute_gpus = true` in the settings file, each GPU
   gets its own jobs, so a proof counts for one GPU. The GPU reports its own
   ID, and nothing signs it, so attribution is a proof of concept until the ID
@@ -161,9 +185,60 @@ used.
 
 ## Results
 
-Measured on rented NVIDIA H100 SXM GPUs serving
-`pearl-ai/Llama-3.1-8B-Instruct-pearl`, a Llama 3.1 8B checkpoint with 7-bit
-integer weights. Times are comparable only within one session.
+Measured on rented NVIDIA H100s on 2026-12-03, in two sessions, serving
+`unsloth/Meta-Llama-3.1-8B-Instruct` with upstream's fp8 plugin unless a row
+names another model. Times are comparable only within one session.
+
+Verdicts, with prompts of 2,048 tokens sent at 3 per second and a
+`win_probability` of 2e-8:
+
+| Run | Proofs | Accepted |
+|---|---:|---:|
+| Honest | 172 | 172 |
+| Changed model, one weight changed in each of 224 matrices | 47 | 0 |
+| Relay, honest proofs | 177 | 177 |
+| Relay, cheated copies | 16 | 0 |
+| Honest, a new weights key every 45 s, six keys in the run | 194 | 194 |
+| Honest, Qwen 2.5 7B | 103 | 103 |
+| Honest, Mistral 7B v0.3 | 114 | 114 |
+| Honest, 16,000-token prompts | 26 | 26 |
+| Honest, recorded chat conversations (ShareGPT) | 56 | 56 |
+
+The honest run's proofs spread over the projections as their sizes do: 53%
+from `gate_up_proj`, 27% from `down_proj`, 13% from `qkv_proj`, and 7% from
+`o_proj`, against 54%, 27%, 12%, and 8% of the multiply-adds. Their work sums
+to 9.0 × 10¹⁵ multiply-adds, where the prompts' tokens through the proven
+layers come to 7.7 × 10¹⁵. The two are not the same quantity: the plugin
+pads each batch to a fixed number of rows and proves the padding, and it
+doesn't run the noisy multiplication on every batch.
+
+Cost, for 200 prompts of 2,048 tokens sent at once:
+
+| Setup | Time |
+|---|---:|
+| vLLM alone, bf16 weights | 12.0 s |
+| The plugin's fp8 weights, plain multiplication | 9.0 s |
+| Noisy multiplication, no proofs sent | 10.1 s |
+| Proofs on, 4 proofs | 12.4 s |
+| Proofs on, 15 proofs | 16.6 s |
+| Proofs on, 40 proofs | 28.2 s |
+| Proofs on, 88 proofs | 44.2 s |
+
+Each proof costs the GPU about 0.4 s of serving, and the verifier about 0.2 s
+of upstream's verify function. The default `win_probability` of 1e-9 keeps a
+fully loaded H100 to at most about one proof in four seconds, a tenth of its
+time. At that rate an hour of full load gives about 900 proofs, and a work
+estimate with a spread of about 3%.
+
+Upstream's acceptance rule dropped 7 of 521 winning tiles before they were
+sent, so the work estimate runs about 1% low.
+
+### 7-bit proofs, v0.1.0
+
+Every number below was measured with upstream's 7-bit proofs, at
+[v0.1.0](https://github.com/pacifai/pouw/tree/v0.1.0), on rented NVIDIA H100
+SXM GPUs serving `pearl-ai/Llama-3.1-8B-Instruct-pearl`, a Llama 3.1 8B
+checkpoint with 7-bit integer weights.
 
 Cost, for 200 prompts of 2,048 tokens sent at once (median of four runs, in
 the session of 2026-11-10):
@@ -172,7 +247,7 @@ the session of 2026-11-10):
 |---|---:|
 | Plain inference | 9.2 s |
 | Noisy multiplication, no proofs sent | 12.3 s |
-| Proofs on, with [`patches/0001`](patches/README.md) | 21.5 s |
+| Proofs on, with proof trees built outside Python's global interpreter lock | 21.5 s |
 | Proofs on, upstream unchanged | 32.4 s |
 
 Work estimate: in the 2026-10-11 session's honest run, 197 accepted proofs
@@ -193,10 +268,10 @@ verifier, with the check that rejected it and the cheat behind it. The
 `python -m pouw session` writes one from recorded runs. For runs downloaded
 from a pod, pass the declared model's safetensors files with `--weights`.
 
-Runs recorded with `--shapes` also hold two shares of the 7-bit multiply-adds
-done after vLLM started serving:
+Runs recorded with a log of every multiplication's shape also hold two shares
+of the logged multiply-adds done after vLLM started serving:
 
-| Field | Share of the 7-bit multiply-adds |
+| Field | Share of the logged multiply-adds |
 |---|---|
 | `noisy_share` | That ran the noisy multiplication, as the plugin logged it |
 | `proven_share` | That accepted proofs stand for: the sum of their estimated work. It is a statistical estimate, with a relative spread of about one over the square root of the number of accepted proofs |
