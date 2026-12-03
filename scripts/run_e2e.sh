@@ -12,12 +12,13 @@
 #   bash scripts/run_e2e.sh                    # noisy multiply, proofs on
 #   NO_MINING=1 bash scripts/run_e2e.sh        # the plugin's fp8 weights, plain multiply
 #   QUANTIZATION= bash scripts/run_e2e.sh      # vLLM alone, on the bf16 weights
+#   MINER_SKIP_PROOF_SELF_CHECK=true bash scripts/run_e2e.sh   # proofs sent unchecked (patches/0005)
 #   WIN=1e-8 PROMPTS=400 bash scripts/run_e2e.sh
 #   RECORD=1 ATTRIBUTE=1 SHAPES=1 RATE=3 bash scripts/run_e2e.sh
 #
 # RECORD=1 saves every job and proof for the session file, ATTRIBUTE=1
-# turns on GPU attribution on both sides, SHAPES=1 logs every int7 GEMM's
-# shape (patches/0003), STEPS=1 logs every forward pass and copies the model's
+# turns on GPU attribution on both sides, SHAPES=1 logs every linear call's
+# shape and outcome (patches/0003), STEPS=1 logs every forward pass and copies the model's
 # config.json (patches/0004), and RATE sets requests per second (default: all
 # at once). MAX_CONCURRENCY caps requests in flight, RANGE_RATIO varies prompt
 # and output lengths by up to that fraction, and IGNORE_EOS=1 makes every
@@ -30,7 +31,8 @@
 # checkpoints, CHANGED_MODEL, and the versions of the code and the declared
 # model go into run.json, which the session file reads. RUNS sets the folder
 # that holds the run's folder. KEY_INTERVAL sets the seconds between new
-# weights keys, MAX_MODEL_LEN the longest context vLLM accepts, and DATASET a
+# weights keys, TENSOR_PARALLEL the number of GPUs vLLM splits the model
+# across, MAX_MODEL_LEN the longest context vLLM accepts, and DATASET a
 # ShareGPT file to send in place of random prompts.
 set -euo pipefail
 
@@ -57,6 +59,7 @@ RELAY="${RELAY:-0}"
 RELAY_ARGS="${RELAY_ARGS:-}"
 MAX_AGE="${MAX_AGE:-}"
 KEY_INTERVAL="${KEY_INTERVAL:-}"
+TENSOR_PARALLEL="${TENSOR_PARALLEL:-1}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 DATASET="${DATASET:-}"
 VERIFY_WEIGHTS="${VERIFY_WEIGHTS:-$MODEL}"
@@ -101,6 +104,7 @@ echo "win_probability = $WIN" > "$OUT/settings.toml"
 if [ -n "$MAX_AGE" ]; then echo "max_job_age_s = $MAX_AGE" >> "$OUT/settings.toml"; fi
 if [ "$ATTRIBUTE" = 1 ]; then echo "attribute_gpus = true" >> "$OUT/settings.toml"; fi
 if [ -n "$KEY_INTERVAL" ]; then echo "weights_key_interval_s = $KEY_INTERVAL" >> "$OUT/settings.toml"; fi
+echo "tensor_parallel = $TENSOR_PARALLEL" >> "$OUT/settings.toml"
 verifier_args=()
 [ "$RECORD" = 1 ] && verifier_args+=(--record "$OUT/recording.jsonl")
 $POUW verify --socket "$VERIFIER_SOCKET" --weights "$VERIFY_WEIGHTS"/*.safetensors --settings "$OUT/settings.toml" \
@@ -139,6 +143,7 @@ MINER_NO_MINING=$([ "$NO_MINING" = 1 ] && echo true || echo false) \
   MINER_LOG_GEMM_SHAPES=$([ "$SHAPES" = 1 ] && echo "$OUT/gemm_shapes.jsonl" || true) \
   MINER_LOG_STEPS=$([ "$STEPS" = 1 ] && echo "$OUT/steps.jsonl" || true) \
   vllm serve "$MODEL" --port 8000 --max-model-len "$MAX_MODEL_LEN" --gpu-memory-utilization 0.85 \
+  --tensor-parallel-size "$TENSOR_PARALLEL" \
   "${eager_args[@]}" > "$OUT/vllm.log" 2>&1 &
 pids+=($!)
 vllm_pid=$!

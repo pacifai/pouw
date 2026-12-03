@@ -291,6 +291,23 @@ def test_first_opened_leaf_of_a_is_found_in_the_proof_bytes(verifier, declared):
         assert raw[at : at + K] == A.codes[proof.rows[0]].tobytes()
 
 
+def test_proof_from_a_tensor_parallel_shard_names_it(checkpoint, declared):
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=KEY_S)
+    verifier = Verifier(issuer, DeclaredWeights.encode(checkpoint, tensor_parallel=2))
+    job, job_dict = _job(verifier)
+
+    name = "model.layers.0.mlp.gate_up_proj.weight"
+    gate, up = (checkpoint[f"model.layers.0.mlp.{p}_proj.weight"] for p in ("gate", "up"))
+    held = EncodedMatrix.encode(np.concatenate([gate[64:], up[64:]]))
+    verdict = verifier.check(_prove(job, held).encode(), job_dict)
+    assert verdict.accepted, verdict.reason
+    assert verdict.weight == f"{name}, shard 2 of 2"
+
+    verdict = verifier.check(_prove(job, declared.matrices[name]).encode(), job_dict)
+    assert not verdict.accepted
+    assert verdict.check == "declared_weights"
+
+
 def test_replayed_proof_is_rejected_before_verify(verifier, declared, upstream_verify_calls):
     job, job_dict = _job(verifier)
     proof = _prove(job, declared.matrices[O_PROJ])

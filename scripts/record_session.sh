@@ -12,7 +12,7 @@
 # 1 in 50 million chance to win.
 #
 # Usage: bash scripts/record_session.sh OUT [--shapes]
-# --shapes logs every int7 GEMM's shape (patches/0003), and the session file
+# --shapes logs every linear call's shape (patches/0003), and the session file
 # then holds each run's noisy and proven shares.
 # Exit: 0 every run recorded, 1 a run failed.
 set -uo pipefail
