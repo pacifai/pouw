@@ -146,10 +146,10 @@ def test_changed_model_differs_from_the_declared_one_in_every_matrix(tmp_path):
 def test_shares_count_only_work_after_serving_started(tmp_path):
     shapes = tmp_path / "gemm_shapes.jsonl"
     rows = [
-        {"time": 1.0, "m": 4096, "n": 10, "k": 10, "noisy": True},
-        {"time": 3.0, "m": 2048, "n": 10, "k": 10, "noisy": True},
-        {"time": 4.0, "m": 512, "n": 10, "k": 10, "noisy": False},
-        {"time": 5.0, "m": 1536, "n": 10, "k": 10, "noisy": False},
+        {"time": 1.0, "m": 4096, "n": 10, "k": 10, "outcome": "noisy"},
+        {"time": 3.0, "m": 2048, "n": 10, "k": 10, "outcome": "noisy"},
+        {"time": 4.0, "m": 512, "n": 10, "k": 10, "outcome": "small_batch"},
+        {"time": 5.0, "m": 1536, "n": 10, "k": 10, "outcome": "small_batch"},
     ]
     shapes.write_text("\n".join(json.dumps(r) for r in rows))
     work = GemmWork.read(shapes, since=2.0)
