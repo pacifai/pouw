@@ -9,7 +9,8 @@ import json
 
 import numpy as np
 import pytest
-from safetensors.numpy import save_file
+import torch
+from safetensors.torch import save_file
 
 from pouw.cli import _tcp, main
 from pouw.json_rpc import RpcClient, stop_server
@@ -20,9 +21,9 @@ from pouw.verifier.checks import Verifier
 from pouw.verifier.jobs import KEEP_MAX_AGES, JobIssuer
 from pouw.verifier.service import VerifierService
 
-K = 2048
-M = 128
-WIN = 1 / 50
+K = 1024
+M = 64
+WIN = 1 / 4
 GPU_A = "GPU-aaaaaaaa-0000-0000-0000-000000000000"
 GPU_B = "GPU-bbbbbbbb-0000-0000-0000-000000000000"
 MATRIX = "model.layers.0.self_attn.o_proj.weight"
@@ -30,12 +31,12 @@ MATRIX = "model.layers.0.self_attn.o_proj.weight"
 
 @pytest.fixture(scope="module")
 def checkpoint():
-    return {MATRIX: np.random.default_rng(1).integers(-63, 64, size=(512, K), dtype=np.int8)}
+    return {MATRIX: np.random.default_rng(1).standard_normal((256, K), dtype=np.float32) * 0.02}
 
 
 def _verifier(checkpoint, attribute_gpus):
     issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
-    return Verifier(issuer, DeclaredWeights(dict(checkpoint)), attribute_gpus=attribute_gpus)
+    return Verifier(issuer, DeclaredWeights.encode(checkpoint), attribute_gpus=attribute_gpus)
 
 
 @pytest.fixture
@@ -44,7 +45,8 @@ def verifier(checkpoint):
 
 
 def _prove(job, checkpoint):
-    proof, _ = prove(job.header, random_activations(M, K, seed=7), checkpoint[MATRIX], seed=11)
+    B = DeclaredWeights.encode(checkpoint).matrices[MATRIX]
+    proof, _ = prove(job.header, job.weights_keys, random_activations(M, K, seed=7), B, seed=11)
     assert proof is not None
     return proof.encode()
 
@@ -143,11 +145,12 @@ def test_verifier_refuses_remote_tcp_without_the_flag(tmp_path):
 
 def test_cpu_prover_gpu_id_over_the_socket(verifier, checkpoint, tmp_path):
     weights = tmp_path / "w.safetensors"
-    save_file(dict(checkpoint), str(weights))
+    save_file({MATRIX: torch.from_numpy(checkpoint[MATRIX]).to(torch.bfloat16)}, str(weights))
     sock, log = str(tmp_path / "gw.sock"), tmp_path / "log.jsonl"
     server = VerifierService(verifier, log).start(sock)
     try:
         prove_args = ["prove", "--weights", str(weights), "--matrix", MATRIX, "--socket", sock, "--proofs", "1"]
+        prove_args += ["--m", str(M)]
         main([*prove_args, "--gpu-id", GPU_A])
         main(prove_args)
 

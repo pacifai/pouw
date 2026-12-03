@@ -36,8 +36,8 @@ def verify(args: argparse.Namespace) -> None:
         raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
     settings = ProtocolSettings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights)
-    if not weights.tensors:
-        raise SystemExit("the --weights files hold no weight matrices the verifier can declare")
+    if not weights.matrices:
+        raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
     service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
@@ -45,7 +45,7 @@ def verify(args: argparse.Namespace) -> None:
         Recorder(_ready(args.record)).attach(service, settings.win_probability)
     attribution = "on" if settings.attribute_gpus else "off"
     print(
-        f"declared matrices: {len(weights.tensors)}; target bits {target.bits:#010x}; GPU attribution {attribution}",
+        f"declared matrices: {len(weights.matrices)}; target bits {target.bits:#010x}; GPU attribution {attribution}",
         flush=True,
     )
     _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)

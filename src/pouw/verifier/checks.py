@@ -1,9 +1,8 @@
 """The checks every proof must pass, and the work an accepted proof stands for.
 
-Each check is one method, run in order. Two checks take two steps: the
-proof's matrix shape, part of declared_weights, is checked as soon as the
-proof decodes, before upstream's verify, which allocates memory for a proof's
-claimed dimensions before checking them.
+Each check is one method, run in order. Two checks take two steps, so that
+upstream's verify, the costly step, runs only on a proof in the GPU prover's
+format whose weight matrix has a declared shape.
 """
 
 from __future__ import annotations
@@ -14,14 +13,14 @@ import time
 from dataclasses import dataclass
 
 from ..setup.declared_weights import DeclaredWeights
-from ..upstream import GPU_TILE, JobMessage, Proof
+from ..upstream import GPU_FORMAT, GPU_TILE, JobMessage, Proof
 from .jobs import MAX_GPU_ID_LEN, Job, JobIssuer
 
 CHECKS = {
     "issued_job": "The proof's job was issued by this verifier, and came back unchanged",
     "on_time": "The job is no older than the maximum age",
-    "valid_proof": "The proof uses the GPU prover's tile and noise rank, and upstream's verify finds the tile wins",
-    "declared_weights": "The weight matrix's shape and Merkle root match one of the declared model's matrices",
+    "valid_proof": "The proof has the GPU prover's format, and upstream's verify finds the tile wins",
+    "declared_weights": "The weight matrix's shape and Merkle roots match one of the declared model's matrices",
     "new_tile": "Nobody submitted this tile before",
 }
 # Upstream's verify can quote a proof's own contents in its message.
@@ -38,7 +37,7 @@ class Verdict:
     m: int | None = None
     n: int | None = None
     k: int | None = None
-    # The first row of A and the first column of B that the proof opens.
+    # The first row of A and of B that the proof opens.
     row: int | None = None
     col: int | None = None
     win_probability: float | None = None
@@ -103,6 +102,8 @@ class Verifier:
             self._check_issued_job(s, job_message)
             self._check_on_time(s)
             self._check_proof_decodes(s, encoded_proof)
+            self._check_gpu_format(s)
+            self._check_listed_weights_key(s)
             self._check_declared_shape(s)
             self._check_new_tile(s)
             self._check_tile_wins(s)
@@ -144,21 +145,29 @@ class Verifier:
         v.m, v.n, v.k = s.proof.shape
         v.row, v.col = s.proof.corner
 
+    def _check_gpu_format(self, s: Submission) -> None:
+        """The prover writes the format, and upstream's verify would follow it, so the verifier fixes it."""
+        differences = s.proof.format.differences(GPU_FORMAT)
+        if differences:
+            raise Rejection("valid_proof", f"format differs from the GPU prover's: {', '.join(differences)}")
+
+    def _check_listed_weights_key(self, s: Submission) -> None:
+        """Upstream's verify accepts any key the job's header leads back to, which a key can outlast its listing by."""
+        if s.proof.weights_key not in s.job.weights_keys:
+            raise Rejection("valid_proof", "weights key is not one the job lists")
+
     def _check_declared_shape(self, s: Submission) -> None:
-        """Runs before upstream's verify, which allocates memory for a proof's claimed dimensions."""
         if not self.weights.has_shape(s.verdict.n, s.verdict.k):
             raise Rejection("declared_weights", f"no declared matrix has shape {s.verdict.n} x {s.verdict.k}")
 
     def _check_tile_wins(self, s: Submission) -> None:
-        if not s.proof.has_tile(GPU_TILE):
-            raise Rejection("valid_proof", "tile pattern or noise rank differs from the GPU prover's")
         ok, message = s.proof.wins(s.job.header)
         if not ok:
             raise Rejection("valid_proof", f"proof verification failed: {message}")
 
     def _check_declared_matrix(self, s: Submission) -> None:
         v = s.verdict
-        v.weight = self.weights.match(GPU_TILE.merkle_key(s.job.header, v.k), v.n, v.k, s.proof.weight_root)
+        v.weight = self.weights.match(s.proof.weights_key, v.n, v.k, s.proof.weight_roots)
         if v.weight is None:
             raise Rejection("declared_weights", "weight matrix is not one of the declared model's matrices")
 

@@ -1,6 +1,5 @@
 """A recorded session replays to the same verdicts, off the original verifier."""
 
-import base64
 import time
 
 import numpy as np
@@ -10,18 +9,24 @@ from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
 from pouw.record.recorder import Recorder, load, replay
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import JobHeader, PluginCall, Target
+from pouw.upstream import JobMessage, PluginCall, Target
 from pouw.verifier.checks import Verifier
 from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.service import VerifierService
 
-K = 2048
-WIN = 1 / 50
+K = 1024
+M = 64
+WIN = 1 / 4
+NAME = "model.layers.0.self_attn.o_proj.weight"
+
+
+def _declared():
+    weights = np.random.default_rng(1).standard_normal((256, K), dtype=np.float32) * 0.02
+    return DeclaredWeights.encode({NAME: weights})
 
 
 def test_recorded_session_replays_to_the_same_verdicts(tmp_path):
-    Bt = np.random.default_rng(1).integers(-63, 64, size=(256, K), dtype=np.int8)
-    weights = DeclaredWeights({"model.layers.0.self_attn.o_proj.weight": Bt})
+    weights = _declared()
     record = tmp_path / "session.jsonl"
     issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     service = VerifierService(Verifier(issuer, weights))
@@ -31,8 +36,9 @@ def test_recorded_session_replays_to_the_same_verdicts(tmp_path):
     try:
         client = RpcClient(sock)
         job = client.call(PluginCall.GET_JOB)
-        header = base64.b64decode(job["incomplete_header_bytes"])
-        proof, _ = prove(JobHeader(header), random_activations(128, K, seed=3), Bt, seed=5)
+        message = JobMessage.from_dict(job)
+        A, B = random_activations(M, K, seed=3), weights.matrices[NAME]
+        proof, _ = prove(message.header, message.listed_weights_keys(), A, B, seed=5)
         params = {"plain_proof": proof.encode(), "mining_job": job}
         live = [client.call(PluginCall.SUBMIT_PROOF, params) for _ in range(2)]  # the second is a replay
         client.close()
@@ -49,15 +55,15 @@ def test_recorded_session_replays_to_the_same_verdicts(tmp_path):
 def test_replay_matches_live_verdicts_at_the_age_limit_and_after_jobs_are_forgotten(tmp_path, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
-    Bt = np.random.default_rng(1).integers(-63, 64, size=(256, K), dtype=np.int8)
-    weights = DeclaredWeights({"model.layers.0.self_attn.o_proj.weight": Bt})
+    weights = _declared()
     issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=5, max_age_s=15, weights_key_interval_s=300)
     service = VerifierService(Verifier(issuer, weights))
     Recorder(tmp_path / "session.jsonl").attach(service, WIN)
 
     job = service.dispatch(PluginCall.GET_JOB, {})
-    header = base64.b64decode(job["incomplete_header_bytes"])
-    proofs = [prove(JobHeader(header), random_activations(128, K, seed=s), Bt, seed=s)[0] for s in range(4)]
+    message, B = JobMessage.from_dict(job), weights.matrices[NAME]
+    keys = message.listed_weights_keys()
+    proofs = [prove(message.header, keys, random_activations(M, K, seed=s), B, seed=s)[0] for s in range(4)]
     live = []
     # At the limit, just past it, later but still remembered, and after a new job made the issuer forget it.
     for proof, at in zip(proofs, [1015.0, 1015.000001, 1030.0, 1061.5]):
