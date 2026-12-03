@@ -31,6 +31,8 @@ class ProtocolSettings:
     attribute_gpus: bool = False
     # GPUs that vLLM splits each weight matrix across.
     tensor_parallel: int = 1
+    # Who picks the tiles to prove: each tile's own hash, or the verifier after the prover commits to every tile.
+    committed_tiles: bool = False
 
     @classmethod
     def load(cls, path: Path | None) -> ProtocolSettings:
