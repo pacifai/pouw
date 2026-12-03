@@ -36,6 +36,7 @@ them.
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
 | `docker/` | The image that builds upstream's proof library and runs the tests |
 | `docs/decisions/` | Architecture decision records |
+| `.github/` | The CI workflow, which builds the test image and runs the tests and the linter, and the code owners |
 
 ## Commands
 

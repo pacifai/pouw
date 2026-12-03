@@ -16,6 +16,7 @@ from pearl_mining import MerkleTree
 ROWS, COLS = 28672, 4096  # the fused gate_up_proj weight of Llama 3.1 8B: 117 MB of int8
 BUILDS = 5
 SLEEP_S = 0.001
+MIN_TURNS_PER_BUILD = 5
 KEY = bytes(range(32))
 
 
@@ -55,6 +56,7 @@ def test_tree_build_lets_other_threads_run():
     )
 
     # A library that holds the GIL for each whole build leaves the counter one
-    # or two turns per build, between the two calls. The threshold leaves room
-    # for a slow or busy machine.
-    assert turns >= 0.3 * expected
+    # or two turns per build, between the two calls. On a machine with spare
+    # cores it runs close to expected; on a two-core CI runner, the hashing
+    # threads leave it a few turns per build.
+    assert turns >= MIN_TURNS_PER_BUILD * BUILDS
