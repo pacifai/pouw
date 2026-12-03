@@ -11,6 +11,7 @@ from safetensors.torch import save_file
 
 from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, OtherGpuType, Skipped, all_cheats
 from pouw.cheats.relay import Relay
+from pouw.cli import main
 from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
 from pouw.record.recorder import Recorder
@@ -103,6 +104,7 @@ def test_session_marks_every_cheat_with_the_check_that_caught_it(tmp_path):
 
     session = build([relay, changed_model], gpu="CPU")
     assert session["format"] == FORMAT
+    assert session["proof_format"] == {"gpu_type": "H100", "tile": [4, 64], "noise_rank": 32}
     relay_run, changed_run = session["runs"]
     assert session["recorded_utc"] == relay_run["started_utc"] <= changed_run["started_utc"]
     assert relay_run["versions"]["pouw_commit"] == "0123abc" and relay_run["versions"]["upstream_commit"] is None
@@ -120,6 +122,25 @@ def test_session_marks_every_cheat_with_the_check_that_caught_it(tmp_path):
         p["cheat"] == "changed_model" and p["check"] == "declared_weights" for p in changed_run["proofs"]
     )
     assert relay_run["noisy_share"] is None and relay_run["proven_share"] is None
+
+
+def test_changed_model_differs_from_the_declared_one_in_every_matrix(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    layer = "model.layers.0"
+    tensors = {f"{layer}.{p}.weight": torch.from_numpy(_weights(i)).to(torch.bfloat16) for i, p in enumerate("abc")}
+    tensors[f"{layer}.c.weight"][0] = 0
+    tensors["model.embed_tokens.weight"] = torch.ones(4, 8, dtype=torch.bfloat16)
+    save_file(tensors, str(src / "model.safetensors"))
+    (src / "config.json").write_text("{}")
+    main(["changed-model", str(src), str(dst)])
+
+    declared = DeclaredWeights.from_safetensors([src / "model.safetensors"]).matrices
+    changed = DeclaredWeights.from_safetensors([dst / "model.safetensors"]).matrices
+    assert len(declared) == 3 and (dst / "config.json").exists()
+    for name in declared:
+        differing = np.argwhere(declared[name].codes != changed[name].codes)
+        assert len(differing) == 1 and differing[0][0] == 0, name
 
 
 def test_shares_count_only_work_after_serving_started(tmp_path):
