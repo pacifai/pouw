@@ -18,6 +18,7 @@ them.
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |
 | `src/pouw/upstream/calls.py` | The plugin's two calls, and a job as it travels over the socket |
 | `src/pouw/upstream/job_header.py` | A job as upstream reads it: a header that carries the random value, and the headers that key the weight side |
+| `src/pouw/upstream/encoding.py` | Weights as the fp8 plugin commits them: 8-bit codes, a scale per 8 values, and their Merkle roots |
 | `src/pouw/upstream/target.py` | The target, its compact encoding, and a tile's chance to win |
 | `src/pouw/upstream/proofs.py` | The GPU prover's tile, a proof's decoding and verdict, and the Merkle trees |
 | `src/pouw/setup/declared_weights.py` | The declared weights, fused as vLLM holds them, and their Merkle roots |
