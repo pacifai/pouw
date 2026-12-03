@@ -1,4 +1,6 @@
-"""Upstream's proof library, pearl_mining, in the protocol's terms. Only this package imports it.
+"""Upstream's proof library, pearl_mining, and its Python packages, in the protocol's terms.
+
+Only this package imports them.
 
 Upstream built its proofs for a blockchain, so its names come from mining. A
 job is a block header, the job request and the proof submission are mining
@@ -9,6 +11,7 @@ and a tile's chance to win.
 """
 
 from .calls import JobMessage, PluginCall
+from .encoding import EncodedMatrix
 from .job_header import WEIGHTS_KEYS_PER_JOB, JobHeader, WeightsKey
 from .proofs import GPU_TILE, PROOF_FORMAT_VERSION, CommittedProduct, Proof, TileShape, matrix_root
 from .target import Target
@@ -18,6 +21,7 @@ __all__ = [
     "PROOF_FORMAT_VERSION",
     "WEIGHTS_KEYS_PER_JOB",
     "CommittedProduct",
+    "EncodedMatrix",
     "JobHeader",
     "JobMessage",
     "PluginCall",
