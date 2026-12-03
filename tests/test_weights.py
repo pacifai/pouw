@@ -1,7 +1,10 @@
 import threading
 
 import numpy as np
+import pytest
+from safetensors.numpy import save_file
 
+from pouw.cli import main
 from pouw.setup import declared_weights as weights
 from pouw.setup.declared_weights import DeclaredWeights
 
@@ -36,3 +39,9 @@ def test_concurrent_misses_hash_each_matrix_once(monkeypatch):
 
     assert results == ["m1"] * THREADS
     assert len(calls) == 3
+
+
+def test_verifier_refuses_to_start_with_nothing_declared(tmp_path):
+    save_file({"model.embed_tokens.weight": np.zeros((8, 16), dtype=np.float32)}, str(tmp_path / "m.safetensors"))
+    with pytest.raises(SystemExit, match="no weight matrices"):
+        main(["verify", "--weights", str(tmp_path / "m.safetensors")])
