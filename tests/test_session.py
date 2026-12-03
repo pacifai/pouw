@@ -49,7 +49,7 @@ def _run_dir(path, model, declared, description, changed_model=False):
 
 def _record(run_dir, Bt_declared, Bt_served, relay_every=None):
     weights = DeclaredWeights({NAME: Bt_declared})
-    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=1, max_age_s=2)
+    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=1, max_age_s=2, weights_key_interval_s=300)
     service = VerifierService(Verifier(issuer, weights, attribute_gpus=True))
     Recorder(run_dir / "recording.jsonl").attach(service, 1 / 50)
     vsock, rsock = str(run_dir / "v.sock"), str(run_dir / "r.sock")
@@ -150,7 +150,7 @@ def test_missing_declared_weights_are_an_error(tmp_path):
 
 def test_easier_target_proof_is_genuine_except_for_the_win():
     Bt = np.random.default_rng(1).integers(-63, 64, size=(512, K), dtype=np.int8)
-    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=60, max_age_s=60)
+    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     verifier = Verifier(issuer, DeclaredWeights({NAME: Bt}), attribute_gpus=True)
 
     class Client:
@@ -178,7 +178,7 @@ def test_easier_target_without_a_matrix_is_skipped():
 
 @pytest.mark.parametrize("attribute_gpus", [False, True])
 def test_theft_is_skipped_when_every_gpu_gets_the_shared_job(attribute_gpus):
-    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=60, max_age_s=60)
+    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     verifier = Verifier(issuer, DeclaredWeights({}), attribute_gpus=attribute_gpus)
 
     class Client:
