@@ -8,6 +8,7 @@ claimed dimensions before checking them.
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from dataclasses import dataclass
@@ -65,6 +66,7 @@ class Submission:
     now: float
     job: Job | None = None
     proof: Proof | None = None
+    proof_digest: bytes | None = None
 
 
 class Verifier:
@@ -72,8 +74,8 @@ class Verifier:
         self.issuer = issuer
         self.weights = weights
         self.attribute_gpus = attribute_gpus
-        # IDs of the tiles submitted under each job the issuer still knows.
-        self._seen_tiles: dict[bytes, set[bytes]] = {}
+        # A digest of each tile's accepted proof, by the tile's ID, under each job the issuer still knows.
+        self._seen_tiles: dict[bytes, dict[bytes, bytes]] = {}
         self._lock = threading.Lock()
         issuer.on_forget = self._forget_tiles
 
@@ -102,9 +104,10 @@ class Verifier:
             self._check_on_time(s)
             self._check_proof_decodes(s, encoded_proof)
             self._check_declared_shape(s)
+            self._check_new_tile(s)
             self._check_tile_wins(s)
             self._check_declared_matrix(s)
-            self._check_new_tile(s)
+            self._claim_tile(s)
         except Rejection as r:
             return s.verdict.reject(r.check, r.reason)
         s.verdict.win_probability = s.job.target.win_probability(s.verdict.k)
@@ -132,7 +135,7 @@ class Verifier:
         if not isinstance(encoded_proof, str):
             raise Rejection("valid_proof", "malformed proof: plain_proof is not a string")
         try:
-            s.proof = Proof.decode(encoded_proof)
+            s.proof, s.proof_digest = Proof.decode(encoded_proof), hashlib.blake2b(encoded_proof.encode()).digest()
         except ValueError as e:
             raise Rejection("valid_proof", f"malformed proof: {e}") from e
         if s.proof.is_moe:
@@ -160,12 +163,21 @@ class Verifier:
             raise Rejection("declared_weights", "weight matrix is not one of the declared model's matrices")
 
     def _check_new_tile(self, s: Submission) -> None:
+        """Turns an accepted proof sent again away before upstream's verify, the costly step."""
+        with self._lock:
+            if self._seen_tiles.get(s.job.header.raw, {}).get(s.proof.tile_id()) == s.proof_digest:
+                raise Rejection("new_tile", "duplicate: this tile was already submitted")
+
+    def _claim_tile(self, s: Submission) -> None:
+        """Records the tile of a proof that passed every check, so that of two copies arriving together one passes."""
         tile = s.proof.tile_id()
         with self._lock:
-            seen = self._seen_tiles.setdefault(s.job.header.raw, set())
+            if self.issuer.lookup(s.job.header) is None:
+                raise Rejection("issued_job", "unknown job: forgotten while its proof was checked")
+            seen = self._seen_tiles.setdefault(s.job.header.raw, {})
             if tile in seen:
                 raise Rejection("new_tile", "duplicate: this tile was already submitted")
-            seen.add(tile)
+            seen[tile] = s.proof_digest
 
     def _forget_tiles(self, headers: list[bytes]) -> None:
         with self._lock:
