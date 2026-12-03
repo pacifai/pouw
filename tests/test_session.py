@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, Skipped, all_cheats
+from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, OtherGpuType, Skipped, all_cheats
 from pouw.cheats.relay import Relay
 from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
@@ -28,6 +28,7 @@ NAME = "model.layers.0.self_attn.o_proj.weight"
 EXPECTED = {
     "replay": "new_tile",
     "difficulty": "valid_proof",
+    "gpu_type": "valid_proof",
     "forged": "valid_proof",
     "theft": "valid_proof",
     "precompute": "on_time",
@@ -177,6 +178,24 @@ def test_easier_target_proof_is_genuine_except_for_the_win():
     header = JobHeader(base64.b64decode(cheated["mining_job"]["incomplete_header_bytes"]))
     easier = Target(cheated["mining_job"]["target"]).easier(EASIER_FACTOR)
     assert Proof.decode(cheated["plain_proof"]).wins(header, easier.bits)[0]
+    assert changes
+
+
+def test_other_gpu_type_proof_is_one_upstream_accepts():
+    Bt = EncodedMatrix.encode(_weights())
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
+    verifier = Verifier(issuer, DeclaredWeights({NAME: Bt}))
+
+    class Client:
+        def call(self, method, params):
+            return verifier.issue(params).message().to_dict()
+
+    cheated, changes = OtherGpuType(Bt).apply({}, Context(Client(), 0.0))
+    header = JobMessage.from_dict(cheated["mining_job"]).header
+    assert Proof.decode(cheated["plain_proof"]).wins(header)[0]
+    verdict = verifier.check(cheated["plain_proof"], cheated["mining_job"])
+    assert not verdict.accepted and verdict.check == "valid_proof", verdict
+    assert verdict.reason == "format differs from the GPU prover's: gpu_type"
     assert changes
 
 

@@ -16,7 +16,7 @@ from safetensors import safe_open
 from ..json_rpc import RpcClient
 from ..prover.cpu_prover import random_activations, search
 from ..setup.protocol_settings import MAX_JOB_AGE_S
-from ..upstream import EncodedMatrix, JobMessage, PluginCall, Proof, Target
+from ..upstream import GPU_FORMAT, EncodedMatrix, GpuType, JobMessage, PluginCall, Proof, ProofFormat, Target
 
 FORGED_CODE = 100
 OTHER_GPU_ID = "GPU-B (relay)"
@@ -65,47 +65,76 @@ class Replay(Cheat):
         return submission, [Change("submitted", "once", "again, unchanged")]
 
 
-class EasierTarget(Cheat):
-    """Proves a tile of a declared matrix under a real job, where the tile wins only against an easier target.
+class ProvenCheat(Cheat):
+    """A cheat the relay proves itself: a tile of a declared matrix, under the prover's current job.
 
-    The relay plays a prover that lowers its own target: the CPU prover tries
-    tiles under the prover's current job until one wins against a target
-    `factor` times easier than the job's, but not against the job's own. The
-    proof is genuine in every other way: the job, the format, and the declared
-    weights.
+    The CPU prover tries tiles until one fits the cheat or search_s passes, so
+    the proof is genuine except for what the cheat changes.
     """
 
-    key = "difficulty"
-    description = f"Sends a tile that wins only against a target {EASIER_FACTOR:,} times easier than the job's"
-
-    def __init__(self, matrix: EncodedMatrix | None = None, factor: int = EASIER_FACTOR, search_s: float = SEARCH_S):
+    def __init__(self, matrix: EncodedMatrix | None = None, search_s: float = SEARCH_S):
         self.matrix = matrix
-        self.factor = factor
         self.search_s = search_s
 
-    def apply(self, submission, ctx):
+    def prove(self, ctx: Context, wanted, format: ProofFormat = GPU_FORMAT) -> tuple[dict, list[Change], dict]:
+        """A submission whose proof satisfies wanted(proof, header, job), the search's change line, and the job."""
         if self.matrix is None:
             raise Skipped("no declared matrix to prove with: the relay needs --weights")
         job = ctx.verifier.call(PluginCall.GET_JOB, ctx.job_params)
         message = JobMessage.from_dict(job)
         header, keys = message.header, message.listed_weights_keys()
-        easier = Target(job["target"]).easier(self.factor)
-
-        def wins_only_easier(proof: Proof) -> bool:
-            return proof.wins(header, easier.bits)[0] and not proof.wins(header)[0]
-
         A = random_activations(SEARCH_ROWS, self.matrix.shape[1])
         started = time.monotonic()
-        proof, tried = search(header, keys, A, self.matrix, wins_only_easier, deadline=started + self.search_s)
+        proof, tried = search(
+            header,
+            keys,
+            A,
+            self.matrix,
+            lambda p: wanted(p, header, job),
+            deadline=started + self.search_s,
+            format=format,
+        )
         if proof is None:
-            raise Skipped(f"no tile won against the easier target in {tried} tiles and {self.search_s:.0f} s")
-        changes = [
-            Change(
-                "target the tile wins", f"{job['target']:.3e}", f"{easier.value:.3e} ({self.factor:,} times easier)"
-            ),
-            Change("search", "a winning tile from the GPU", f"{tried} tiles in {time.monotonic() - started:.1f} s"),
-        ]
-        return {"plain_proof": proof.encode(), "mining_job": job}, changes
+            raise Skipped(f"no tile fit the cheat in {tried} tiles and {self.search_s:.0f} s")
+        searched = Change(
+            "search", "a winning tile from the GPU", f"{tried} tiles in {time.monotonic() - started:.1f} s"
+        )
+        return {"plain_proof": proof.encode(), "mining_job": job}, [searched], job
+
+
+class EasierTarget(ProvenCheat):
+    """Sends a tile that wins against a target `factor` times easier than the job's, but not against the job's own."""
+
+    key = "difficulty"
+    description = f"Sends a tile that wins only against a target {EASIER_FACTOR:,} times easier than the job's"
+
+    def __init__(self, matrix: EncodedMatrix | None = None, factor: int = EASIER_FACTOR, search_s: float = SEARCH_S):
+        super().__init__(matrix, search_s)
+        self.factor = factor
+
+    def apply(self, submission, ctx):
+        def wins_only_easier(proof: Proof, header, job: dict) -> bool:
+            easier = Target(job["target"]).easier(self.factor)
+            return proof.wins(header, easier.bits)[0] and not proof.wins(header)[0]
+
+        cheated, changes, job = self.prove(ctx, wins_only_easier)
+        easier = Target(job["target"]).easier(self.factor)
+        target = Change(
+            "target the tile wins", f"{job['target']:.3e}", f"{easier.value:.3e} ({self.factor:,} times easier)"
+        )
+        return cheated, [target, *changes]
+
+
+class OtherGpuType(ProvenCheat):
+    """Sends a winning tile computed with another GPU type's arithmetic, which upstream's verify accepts as such."""
+
+    key = "gpu_type"
+    description = f"Sends a winning tile computed as a {GpuType.B200} computes it"
+    format = ProofFormat(**{**vars(GPU_FORMAT), "gpu_type": GpuType.B200})
+
+    def apply(self, submission, ctx):
+        cheated, changes, _ = self.prove(ctx, lambda proof, header, job: proof.wins(header)[0], self.format)
+        return cheated, [Change("GPU type", GPU_FORMAT.gpu_type, self.format.gpu_type), *changes]
 
 
 class EditedTarget(Cheat):
@@ -187,6 +216,7 @@ def all_cheats(
     return [
         Replay(),
         EasierTarget(matrix, easier_factor),
+        OtherGpuType(matrix),
         ForgedActivation(),
         OtherGpuJob(other_gpu_id),
         LateSubmission(max_age_s),
