@@ -56,13 +56,11 @@ record the result in the README or a decision record.
   cuts the hashing by 4.5 to 11 times on the recorded runs. In the fp8 scheme,
   the weights' key changes only every few jobs.
 
-- [ ] **Make proofs cheaper for the GPU.** `patches/0001`, proposed upstream
-  as pearl-research-labs/pearl#473, builds proof trees with Python's global
-  interpreter lock released, which cut inference with proofs from 3.5 to 2.3
-  times plain inference. The noisy multiplication alone costs 1.3 times. The
-  rest comes from building each proof inside vLLM's engine process. The fp8
-  plugin builds proofs differently, so measure it again after the move before
-  choosing a fix.
+- [ ] **Make proofs cheaper for the GPU.** On the 7-bit plugin, inference
+  with proofs took 3.5 times plain inference, and 2.3 times with proof trees
+  built outside Python's global interpreter lock, a patch the fp8 plugin made
+  obsolete by building proofs differently. The noisy multiplication alone
+  cost 1.3 times. Measure the fp8 plugin before choosing a fix.
 
 - [ ] **Sign the GPU's ID.** The GPU reports its own ID, so per-GPU
   attribution holds only against an honest host. In confidential computing

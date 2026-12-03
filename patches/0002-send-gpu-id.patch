@@ -1,97 +1,88 @@
 diff --git a/miner/miner-base/src/miner_base/async_loop_manager.py b/miner/miner-base/src/miner_base/async_loop_manager.py
+index 15b3bf7..e878157 100644
 --- a/miner/miner-base/src/miner_base/async_loop_manager.py
 +++ b/miner/miner-base/src/miner_base/async_loop_manager.py
-@@ -40,6 +40,11 @@
-     callback: Callable[[], None]
+@@ -45,14 +45,22 @@ def _make_client(
+     config: MinerRpcConfig,
+     *,
+     stop_event: threading.Event | None = None,
++    gpu_id: str | None = None,
+ ) -> MiningClient:
+     return (
+         DummyMiningClient()
+         if miner_settings.no_gateway
+-        else MiningClient(config, stop_event=stop_event)
++        else MiningClient(config, stop_event=stop_event, gpu_id=gpu_id)
+     )
  
  
 +def _current_gpu_uuid() -> str:
-+    """UUID of the current CUDA device, in the form nvidia-smi prints: GPU-<uuid>."""
++    """UUID of the calling thread's current CUDA device, as nvidia-smi prints it."""
++    import torch
++
 +    return f"GPU-{torch.cuda.get_device_properties(torch.cuda.current_device()).uuid}"
 +
 +
- def _make_client(miner_settings: MinerSettings, config: MinerRpcConfig) -> MiningClient:
-     if miner_settings.no_gateway:
-         return DummyMiningClient()
-@@ -72,6 +77,10 @@
-         # Counter for submitted blocks
-         self.blocks_submitted = 0
+ class AsyncLoopManager:
+     def __init__(
+         self,
+@@ -64,6 +72,8 @@ class AsyncLoopManager:
+         self._conf = miner_settings if miner_settings is not None else MinerSettings()
+         self._client_config = miner_rpc_config
+         self._startup_fail_open = startup_fail_open
++        # Read here, on the thread that bound the worker's device: the polling thread's current device is 0.
++        self._gpu_id = _current_gpu_uuid() if self._conf.send_gpu_id else None
  
-+        # GPU UUID sent in getMiningInfo when `send_gpu_id` is set. Unknown until
-+        # the first call to get_mining_job(); see there.
-+        self._gpu_id: str | None = None
-+
-         # Tracks CUDA events that have been scheduled but not yet fully processed
-         # (i.e. the callback hasn't fired yet). Used by wait_until_done_submitting_blocks
-         # to avoid returning before in-flight events have a chance to call handle_submit_block.
-@@ -112,6 +121,16 @@
-             self._client = None
+         self._lifecycle_cond = threading.Condition(threading.Lock())
+         self._stop_event = threading.Event()
+@@ -149,7 +159,9 @@ class AsyncLoopManager:
  
-     def get_mining_job(self) -> MiningJob:
-+        if self._conf.send_gpu_id and self._gpu_id is None:
-+            # Read the UUID here, on the GEMM's thread, not in start(): start()
-+            # runs when vLLM loads this plugin, which can be before the worker
-+            # sets its device, and the current CUDA device is per thread, so the
-+            # update thread would see device 0. The GEMM code already assumes the
-+            # current device is the one its tensors are on. The next update,
-+            # within a second, fetches this GPU's own job. Until then, the GEMMs
-+            # use the shared job.
-+            self._gpu_id = _current_gpu_uuid()
-+            _LOGGER.info(f"Sending GPU ID {self._gpu_id} in getMiningInfo")
-         return self._mining_job  # Simple read is atomic for Python objects
+     def _get_initial_job(self, stop_event: threading.Event) -> tuple[bool, MiningJob | None]:
+         try:
+-            connected = _make_client(self._conf, self._client_config, stop_event=stop_event)
++            connected = _make_client(
++                self._conf, self._client_config, stop_event=stop_event, gpu_id=self._gpu_id
++            )
+             with self._lifecycle_cond:
+                 if self._stopping:
+                     publish = False
+@@ -623,7 +635,9 @@ class AsyncLoopManager:
+             if self._client is not None:
+                 return self._client
  
-     def done_submitting_blocks(self) -> bool:
-@@ -208,7 +227,7 @@
-                 _LOGGER.exception("Failed to reap async results.")
- 
-             try:
--                new_mining_job = await asyncio.to_thread(self._client.get_mining_info)
-+                new_mining_job = await asyncio.to_thread(self._client.get_mining_info, self._gpu_id)
-                 if new_mining_job != self._mining_job:
-                     if self._conf.print_header_hash:
-                         _LOGGER.info(
+-        connected = _make_client(self._conf, self._client_config, stop_event=stop_event)
++        connected = _make_client(
++            self._conf, self._client_config, stop_event=stop_event, gpu_id=self._gpu_id
++        )
+         with self._lifecycle_cond:
+             if self._stopping:
+                 published = None
 diff --git a/miner/miner-base/src/miner_base/gateway_client.py b/miner/miner-base/src/miner_base/gateway_client.py
+index e29a659..280b497 100644
 --- a/miner/miner-base/src/miner_base/gateway_client.py
 +++ b/miner/miner-base/src/miner_base/gateway_client.py
-@@ -20,12 +20,16 @@
-     def __init__(self, miner_rpc_config: MinerRpcConfig) -> None:
-         self.client = JSONRPCClient(miner_rpc_config)
+@@ -153,11 +153,13 @@ class MiningClient(AbstractContextManager):
+         miner_rpc_config: MinerRpcConfig,
+         *,
+         stop_event: threading.Event | None = None,
++        gpu_id: str | None = None,
+     ) -> None:
+         self.client = JSONRPCClient(miner_rpc_config, stop_event=stop_event)
++        self._job_params = None if gpu_id is None else {"gpu_id": gpu_id}
  
--    def get_mining_info(self) -> MiningJob:
-+    def get_mining_info(self, gpu_id: str | None = None) -> MiningJob:
-         """
-         Send a getMiningInfo request to the Pearl Gateway.
-         Returns a MiningJob object containing the mining information.
-+
-+        If gpu_id is given, send it as {"gpu_id": ...} so the gateway can issue
-+        this GPU its own job. Without it, the request carries no params.
-         """
--        result = self.client.call("getMiningInfo")
-+        params = {"gpu_id": gpu_id} if gpu_id is not None else None
-+        result = self.client.call("getMiningInfo", params)
-         return MiningJob.from_dict(result)
+     def get_mining_info(self) -> MiningJob:
+-        return MiningJob.from_dict(self.client.call("getMiningInfo"))
++        return MiningJob.from_dict(self.client.call("getMiningInfo", self._job_params))
  
-     def submit_plain_proof(self, plain_proof: PlainProof, mining_job: MiningJob) -> None:
-@@ -67,5 +71,5 @@
-     def __init__(self) -> None:
-         self.client = DummyRPCClient()
- 
--    def get_mining_info(self) -> MiningJob:
-+    def get_mining_info(self, gpu_id: str | None = None) -> MiningJob:
-         return MiningJob(b"\xde\xad\xba\xbe" * 8, 1, cert_version=CertificateVersion.ZK_MOE)
+     def submit_plain_proof(self, plain_proof: PlainProofV4, mining_job: MiningJob) -> None:
+         self.client.call(
 diff --git a/miner/miner-base/src/miner_base/settings.py b/miner/miner-base/src/miner_base/settings.py
+index 5c36e6c..2957c06 100644
 --- a/miner/miner-base/src/miner_base/settings.py
 +++ b/miner/miner-base/src/miner_base/settings.py
-@@ -35,6 +35,12 @@
-     skip_block_submission: bool = False
-     no_vllm_plugin: bool = False
- 
-+    # Send this process's GPU UUID in getMiningInfo (env MINER_SEND_GPU_ID).
-+    # Off by default. Only a gateway that accepts a gpu_id param can use it:
-+    # the upstream gateway's schema rejects one. The UUID is what the driver
-+    # reports, unsigned, so the gateway can't check it.
+@@ -11,3 +11,5 @@ class MinerSettings(BaseSettings):
+     # Bound proof construction plus gateway RPC work accepted from GPU owners.
+     submission_inflight_limit: int = Field(default=8, ge=1)
+     register_quantization: bool = True
++    # Send this process's GPU UUID with each job request. Upstream's gateway rejects the parameter.
 +    send_gpu_id: bool = False
-+
-     enable_async_cuda_event_processing: bool = True
- 
-     @field_validator("noise_rank")
