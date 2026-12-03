@@ -14,6 +14,7 @@ from typing import Callable, TypeVar
 import numpy as np
 from blake3 import blake3
 from pearl_mining import (
+    MERKLE_LEAF_SIZE,
     MatrixMerkleProof,
     MerkleTree,
     MiningConfiguration,
@@ -72,9 +73,17 @@ GPU_TILE = TileShape(
 )
 
 
+class MatrixTree:
+    @staticmethod
+    def build(matrix: np.ndarray, key: bytes) -> MerkleTree:
+        """The keyed Merkle tree over an int8 matrix, rows laid end to end and zero-padded to whole leaves."""
+        data = matrix.tobytes()
+        return MerkleTree(data + bytes(-len(data) % MERKLE_LEAF_SIZE), key)
+
+
 def matrix_root(matrix: np.ndarray, key: bytes) -> bytes:
-    """The Merkle root a proof uses for an int8 matrix, rows laid end to end."""
-    return bytes(MerkleTree.from_buffer(np.ascontiguousarray(matrix), key).root)
+    """The Merkle root a proof uses for an int8 matrix."""
+    return bytes(MatrixTree.build(matrix, key).root)
 
 
 @dataclass(frozen=True)
@@ -172,8 +181,8 @@ class CommittedProduct:
         self.tile = tile
         self.a_shape, self.bt_shape = A.shape, Bt.shape
         key = tile.merkle_key(header, A.shape[1])
-        self._tree_a = MerkleTree.from_buffer(np.ascontiguousarray(A), key)
-        self._tree_b = MerkleTree.from_buffer(np.ascontiguousarray(Bt), key)
+        self._tree_a = MatrixTree.build(A, key)
+        self._tree_b = MatrixTree.build(Bt, key)
 
     def tile_corners(self) -> list[tuple[int, int]]:
         m, n = self.a_shape[0], self.bt_shape[0]
