@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from miner_base.protocol import LABEL_KEY_B, hash_labelled
 from pearl_mining import BlockHeader, IncompleteBlockHeader
 
 HEADER_VERSION = 1
@@ -60,6 +61,11 @@ class WeightsKey:
     @property
     def issued_at(self) -> int:
         return BlockHeader.from_bytes(self.raw).incomplete.timestamp
+
+    @property
+    def merkle_key(self) -> bytes:
+        """The key of the weight side's Merkle trees."""
+        return hash_labelled(self.raw, LABEL_KEY_B)
 
 
 @dataclass(frozen=True)
