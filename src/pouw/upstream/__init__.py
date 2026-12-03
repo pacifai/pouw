@@ -1,26 +1,35 @@
-"""Upstream's proof library, pearl_mining, in the protocol's terms. Only this package imports it.
+"""Upstream's proof library, pearl_mining, and its Python packages, in the protocol's terms.
+
+Only this package imports them.
 
 Upstream built its proofs for a blockchain, so its names come from mining. A
 job is a block header, the job request and the proof submission are mining
-calls, a proof's format is a certificate version, and the target sits in the
-header's nbits field. The rest of pouw sees a job, a proof, a target, and a
-tile's chance to win.
+calls, a proof's format is a certificate version, the target sits in the
+header's nbits field, and the headers that key the weight side are a job's
+ancestors. The rest of pouw sees a job, its weights keys, a proof, a target,
+and a tile's chance to win.
 """
 
 from .calls import JobMessage, PluginCall
-from .job_header import JobHeader
-from .proofs import GPU_TILE, PROOF_FORMAT_VERSION, CommittedProduct, Proof, TileShape, matrix_root
+from .encoding import EncodedMatrix
+from .job_header import WEIGHTS_KEYS_PER_JOB, JobHeader, WeightsKey
+from .proofs import GPU_FORMAT, GPU_TILE, PROOF_FORMAT_VERSION, CommittedProduct, GpuType, Proof, ProofFormat, TileShape
 from .target import Target
 
 __all__ = [
+    "GPU_FORMAT",
     "GPU_TILE",
     "PROOF_FORMAT_VERSION",
+    "WEIGHTS_KEYS_PER_JOB",
     "CommittedProduct",
+    "EncodedMatrix",
+    "GpuType",
     "JobHeader",
     "JobMessage",
     "PluginCall",
     "Proof",
+    "ProofFormat",
     "Target",
     "TileShape",
-    "matrix_root",
+    "WeightsKey",
 ]

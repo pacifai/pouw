@@ -36,16 +36,16 @@ def verify(args: argparse.Namespace) -> None:
         raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
     settings = ProtocolSettings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights)
-    if not weights.tensors:
-        raise SystemExit("the --weights files hold no weight matrices the verifier can declare")
+    if not weights.matrices:
+        raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
-    issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s)
+    issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
     service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
     if args.record:
         Recorder(_ready(args.record)).attach(service, settings.win_probability)
     attribution = "on" if settings.attribute_gpus else "off"
     print(
-        f"declared matrices: {len(weights.tensors)}; target bits {target.bits:#010x}; GPU attribution {attribution}",
+        f"declared matrices: {len(weights.matrices)}; target bits {target.bits:#010x}; GPU attribution {attribution}",
         flush=True,
     )
     _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
@@ -84,7 +84,7 @@ def fetch_tensors(args: argparse.Namespace) -> None:
 
 
 def changed_model(args: argparse.Namespace) -> None:
-    print(f"changed one weight in each of {changed_copy.write(args.src, args.dst)} int8 matrices")
+    print(f"changed one weight in each of {changed_copy.write(args.src, args.dst)} declared matrices")
 
 
 def _ready(path: Path | None) -> Path | None:
@@ -184,7 +184,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("names", nargs="+")
     c.add_argument("--repo", default=checkpoint_download.MODEL_REPO)
 
-    c = commands.add_parser("changed-model", help="copy a checkpoint with one weight changed in every int8 matrix")
+    c = commands.add_parser("changed-model", help="copy a checkpoint with one weight changed in every declared matrix")
     c.set_defaults(run=changed_model)
     c.add_argument("src", type=Path)
     c.add_argument("dst", type=Path)

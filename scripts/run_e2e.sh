@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Serve the int7 Llama with the upstream plugin, connected to this repo's
-# verifier, and drive it with vLLM's benchmark.
+# Serve a bf16 checkpoint with the upstream fp8 plugin, connected to this
+# repo's verifier, and drive it with vLLM's benchmark.
 #
 # Runs on the pod after setup_pod.sh. It starts the verifier on the socket the
-# plugin connects to, starts vLLM, sends long prompts (the plugin only runs
-# the noisy multiply on batches of at least 1,024 tokens), and then stops both.
+# plugin connects to, starts vLLM with the plugin's quantization method, sends
+# long prompts (the plugin only runs the noisy multiply on batches of at least
+# 1,024 tokens), and then stops both.
 # Logs go to $RUNS/<label>/, by default /root/pouw/runs/<label>/.
 #
 # Usage:
 #   bash scripts/run_e2e.sh                    # noisy multiply, proofs on
-#   NO_MINING=1 bash scripts/run_e2e.sh        # plain multiply, for comparison
+#   NO_MINING=1 bash scripts/run_e2e.sh        # the plugin's fp8 weights, plain multiply
+#   QUANTIZATION= bash scripts/run_e2e.sh      # vLLM alone, on the bf16 weights
 #   WIN=1e-8 PROMPTS=400 bash scripts/run_e2e.sh
 #   RECORD=1 ATTRIBUTE=1 SHAPES=1 RATE=3 bash scripts/run_e2e.sh
 #
@@ -27,7 +29,9 @@
 # marks vLLM's checkpoint as a changed copy of it. DESCRIPTION, both
 # checkpoints, CHANGED_MODEL, and the versions of the code and the declared
 # model go into run.json, which the session file reads. RUNS sets the folder
-# that holds the run's folder.
+# that holds the run's folder. KEY_INTERVAL sets the seconds between new
+# weights keys, MAX_MODEL_LEN the longest context vLLM accepts, and DATASET a
+# ShareGPT file to send in place of random prompts.
 set -euo pipefail
 
 MODEL="${MODEL:-/root/model}"
@@ -39,6 +43,7 @@ PROMPTS="${PROMPTS:-200}"
 INPUT_LEN="${INPUT_LEN:-2048}"
 OUTPUT_LEN="${OUTPUT_LEN:-64}"
 NO_MINING="${NO_MINING:-0}"
+QUANTIZATION="${QUANTIZATION-pearl}"
 RECORD="${RECORD:-0}"
 ATTRIBUTE="${ATTRIBUTE:-0}"
 SHAPES="${SHAPES:-0}"
@@ -51,6 +56,9 @@ COMPILATION_CONFIG="${COMPILATION_CONFIG:-}"
 RELAY="${RELAY:-0}"
 RELAY_ARGS="${RELAY_ARGS:-}"
 MAX_AGE="${MAX_AGE:-}"
+KEY_INTERVAL="${KEY_INTERVAL:-}"
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
+DATASET="${DATASET:-}"
 VERIFY_WEIGHTS="${VERIFY_WEIGHTS:-$MODEL}"
 CHANGED_MODEL="${CHANGED_MODEL:-0}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -92,6 +100,7 @@ rm -f "$SOCKET" /tmp/verifier.sock  # a socket file left by an earlier run would
 echo "win_probability = $WIN" > "$OUT/settings.toml"
 if [ -n "$MAX_AGE" ]; then echo "max_job_age_s = $MAX_AGE" >> "$OUT/settings.toml"; fi
 if [ "$ATTRIBUTE" = 1 ]; then echo "attribute_gpus = true" >> "$OUT/settings.toml"; fi
+if [ -n "$KEY_INTERVAL" ]; then echo "weights_key_interval_s = $KEY_INTERVAL" >> "$OUT/settings.toml"; fi
 verifier_args=()
 [ "$RECORD" = 1 ] && verifier_args+=(--record "$OUT/recording.jsonl")
 $POUW verify --socket "$VERIFIER_SOCKET" --weights "$VERIFY_WEIGHTS"/*.safetensors --settings "$OUT/settings.toml" \
@@ -123,12 +132,13 @@ fi
 [ "$STEPS" = 1 ] && cp "$MODEL/config.json" "$OUT/config.json"
 eager_args=(--enforce-eager)
 [ -n "$COMPILATION_CONFIG" ] && eager_args=(--compilation-config "$COMPILATION_CONFIG")
+[ -n "$QUANTIZATION" ] && eager_args+=(--quantization "$QUANTIZATION")
 echo "== vLLM (MINER_NO_MINING=$NO_MINING, ${eager_args[*]})"
 MINER_NO_MINING=$([ "$NO_MINING" = 1 ] && echo true || echo false) \
   MINER_SEND_GPU_ID=$([ "$ATTRIBUTE" = 1 ] && echo true || echo false) \
   MINER_LOG_GEMM_SHAPES=$([ "$SHAPES" = 1 ] && echo "$OUT/gemm_shapes.jsonl" || true) \
   MINER_LOG_STEPS=$([ "$STEPS" = 1 ] && echo "$OUT/steps.jsonl" || true) \
-  vllm serve "$MODEL" --port 8000 --max-model-len 8192 --gpu-memory-utilization 0.85 \
+  vllm serve "$MODEL" --port 8000 --max-model-len "$MAX_MODEL_LEN" --gpu-memory-utilization 0.85 \
   "${eager_args[@]}" > "$OUT/vllm.log" 2>&1 &
 pids+=($!)
 vllm_pid=$!
@@ -145,12 +155,17 @@ curl -s localhost:8000/v1/completions -H 'Content-Type: application/json' \
   -d "{\"model\": \"$MODEL\", \"prompt\": \"The capital of France is\", \"max_tokens\": 12, \"temperature\": 0}" \
   | "$PY" -c 'import json,sys; print(repr(json.load(sys.stdin)["choices"][0]["text"]))'
 
-bench_args=(--random-range-ratio "$RANGE_RATIO")
+bench_args=()
+[ -z "$DATASET" ] && bench_args+=(--random-range-ratio "$RANGE_RATIO")
 [ -n "$MAX_CONCURRENCY" ] && bench_args+=(--max-concurrency "$MAX_CONCURRENCY")
 [ "$IGNORE_EOS" = 1 ] && bench_args+=(--ignore-eos)
 echo "== benchmark: $PROMPTS prompts at $RATE/s, $INPUT_LEN tokens in, $OUTPUT_LEN out, ${bench_args[*]}"
-vllm bench serve --model "$MODEL" --dataset-name random --random-input-len "$INPUT_LEN" \
-  --random-output-len "$OUTPUT_LEN" --num-prompts "$PROMPTS" --request-rate "$RATE" \
+if [ -n "$DATASET" ]; then
+  dataset_args=(--dataset-name sharegpt --dataset-path "$DATASET" --sharegpt-output-len "$OUTPUT_LEN")
+else
+  dataset_args=(--dataset-name random --random-input-len "$INPUT_LEN" --random-output-len "$OUTPUT_LEN")
+fi
+vllm bench serve --model "$MODEL" "${dataset_args[@]}" --num-prompts "$PROMPTS" --request-rate "$RATE" \
   "${bench_args[@]}" --save-result --result-dir "$OUT" > "$OUT/bench.log" 2>&1
 grep -E "Successful requests|Benchmark duration|throughput" "$OUT/bench.log" || tail -20 "$OUT/bench.log"
 
