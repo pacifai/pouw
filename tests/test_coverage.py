@@ -11,21 +11,13 @@ CONFIG = {
     "hidden_size": 64,
     "intermediate_size": 128,
     "vocab_size": 100,
-    "quantization_config": {
-        "config_groups": {
-            "fp8": {"weights": {"num_bits": 8, "type": "float"}, "targets": ["re:.*down_proj$"]},
-            "int7": {
-                "weights": {"num_bits": 7, "type": "int"},
-                "targets": ["re:.*o_proj$", "re:.*gate_proj$", r"re:model\.layers\.1\.self_attn\.[qkv]_proj$"],
-            },
-        }
-    },
 }
 
 
-def write_run(tmp_path, steps, gemms, verdicts):
+def write_run(tmp_path, steps, gemms, verdicts, vllm_log=""):
     (tmp_path / "config.json").write_text(json.dumps(CONFIG))
     (tmp_path / "serving_since").write_text("100")
+    (tmp_path / "vllm.log").write_text(vllm_log)
     for name, rows in [("steps", steps), ("gemm_shapes", gemms), ("verifier", verdicts)]:
         (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     return tmp_path
@@ -43,48 +35,61 @@ def step(t, tokens, reqs=1, pairs=0, graph="NONE"):
     }
 
 
-def test_model_reads_which_layers_are_int7(tmp_path):
+def call(t, m, n, outcome="noisy", rows=None):
+    return {"time": t, "m": m, "rows": rows or m, "n": n, "k": 64, "outcome": outcome}
+
+
+def test_model_counts_every_layer_of_each_linear_op(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps(CONFIG))
     model = Model.from_config(tmp_path / "config.json")
-    assert model.int7 == {
-        "qkv_proj": {1},
-        "o_proj": {0, 1},
-        "gate_up_proj": {0, 1},
-        "down_proj": set(),
-    }
     assert model.nk("qkv_proj") == (128, 64)
-    assert model.per_token("qkv_proj") == (128 * 64, 128 * 64)
+    assert model.per_token("qkv_proj") == 2 * 128 * 64
 
 
-def test_work_is_split_by_reason(tmp_path):
-    big, small = 2048, 16
+def test_work_is_split_by_the_plugins_reasons(tmp_path):
+    big, small, bucket = 1536, 16, 2048
     run = write_run(
         tmp_path,
-        steps=[step(50, big), step(101, big, reqs=2, pairs=10), step(102, small), step(103, small, graph="FULL")],
+        steps=[step(50, big), step(101, big, reqs=2, pairs=10), step(102, small), step(104, small, graph="FULL")],
         gemms=[
-            {"time": 101, "m": big, "n": 64, "k": 64, "noisy": True},
-            {"time": 101, "m": big, "n": 64, "k": 64, "noisy": True},
-            {"time": 101, "m": big, "n": 256, "k": 64, "noisy": True},
-            {"time": 101, "m": big, "n": 256, "k": 64, "noisy": True},
-            {"time": 101, "m": big, "n": 128, "k": 64, "noisy": False},
-            {"time": 102, "m": small, "n": 64, "k": 64, "noisy": False},
+            # The big pass: o_proj noisy in both layers, qkv_proj noisy in one and refused in the other.
+            call(101, big, 64, rows=bucket),
+            call(101, big, 64, rows=bucket),
+            call(101, big, 128, rows=bucket),
+            call(101, big, 128, "admission_closed"),
+            call(101, big, 256, rows=bucket),
+            # The small eager pass, with one o_proj call missing from the log.
+            call(102, small, 64, "small_batch"),
+            call(102, small, 128, "small_batch"),
+            call(102, small, 128, "small_batch"),
         ],
         verdicts=[
             {"time": 101, "accepted": True, "weight": "model.layers.0.mlp.gate_up_proj.weight", "work": 1000},
             {"time": 99, "accepted": True, "weight": "model.layers.0.mlp.gate_up_proj.weight", "work": 1000},
             {"time": 101, "accepted": False, "check": "on_time", "weight": None, "work": 0},
         ],
+        vllm_log="FP8 proof handed to the gateway\n" * 3 + "winner was not jackpot-admissible\n",
     )
     r = RunCoverage(run).report()
-    qkv = r["ops"]["qkv_proj"]
+    total = r["macs"]
+    qkv, o = r["ops"]["qkv_proj"], r["ops"]["o_proj"]
     assert qkv["macs"] == (big + 2 * small) * 2 * 128 * 64
-    assert qkv["uncovered_share"]["other"] * r["macs"] == big * 128 * 64
-    assert qkv["uncovered_share"]["small_batch"] * r["macs"] == small * 128 * 64
-    assert qkv["uncovered_share"]["cuda_graph"] * r["macs"] == small * 128 * 64
-    assert r["ops"]["o_proj"]["noisy_share"] * r["macs"] == 2 * big * 64 * 64
-    assert r["ops"]["gate_up_proj"]["proven_share"] * r["macs"] == 1000
+    assert qkv["noisy_share"] * total == big * 128 * 64
+    assert qkv["padding_share"] * total == (bucket - big) * 128 * 64
+    assert qkv["uncovered_share"]["admission_closed"] * total == big * 128 * 64
+    assert qkv["uncovered_share"]["small_batch"] * total == 2 * small * 128 * 64
+    assert qkv["uncovered_share"]["cuda_graph"] * total == 2 * small * 128 * 64
+    assert "unlogged" not in qkv["uncovered_share"]
+    assert o["noisy_share"] * total == 2 * big * 64 * 64
+    assert o["uncovered_share"]["unlogged"] * total == small * 64 * 64
+    assert r["ops"]["gate_up_proj"]["proven_share"] * total == 1000
     assert r["ops"]["gate_up_proj"]["proofs"] == 1
     assert r["ops"]["lm_head"]["macs"] == (2 + 1 + 1) * 100 * 64
+    assert r["ops"]["lm_head"]["uncovered_share"] == {"format": r["ops"]["lm_head"]["share"]}
     assert r["ops"]["attention"]["macs"] == 10 * 2 * 4 * 16 * 2
     assert r["rejected_by_check"] == {"on_time": 1}
+    assert r["winners"] == {"sent": 3, "dropped_by_acceptance_rule": 1, "stale": 0}
+    assert r["seconds"] == 3 and r["proven_per_s"] == 1000 / 3
     assert sum(r["uncovered_share"].values()) + r["noisy_share"] == pytest.approx(1)
+    table = RunCoverage.table(r)
+    assert "admission_closed" in table and "winning tiles: 3 sent, 1 dropped by acceptance rule, 0 stale" in table
