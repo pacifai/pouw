@@ -16,8 +16,8 @@
 #   RECORD=1 ATTRIBUTE=1 SHAPES=1 RATE=3 bash scripts/run_e2e.sh
 #
 # RECORD=1 saves every job and proof for the session file, ATTRIBUTE=1
-# turns on GPU attribution on both sides, SHAPES=1 logs every int7 GEMM's
-# shape (patches/0003), STEPS=1 logs every forward pass and copies the model's
+# turns on GPU attribution on both sides, SHAPES=1 logs every linear call's
+# shape and outcome (patches/0003), STEPS=1 logs every forward pass and copies the model's
 # config.json (patches/0004), and RATE sets requests per second (default: all
 # at once). MAX_CONCURRENCY caps requests in flight, RANGE_RATIO varies prompt
 # and output lengths by up to that fraction, and IGNORE_EOS=1 makes every
