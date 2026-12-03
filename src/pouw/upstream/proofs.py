@@ -23,6 +23,7 @@ from pearl_mining import (
     HashId,
     PlainProofV4,
     Quant,
+    tile_hash_v4,
     verify_plain_proof_for_cert_version,
 )
 
@@ -132,6 +133,10 @@ class Proof:
         return bytes(self.plain.values_b.root), bytes(self.plain.scales_b.root)
 
     @property
+    def activation_roots(self) -> tuple[bytes, bytes]:
+        return bytes(self.plain.values_a.root), bytes(self.plain.scales_a.root)
+
+    @property
     def weights_key(self) -> WeightsKey:
         return WeightsKey(bytes(self.plain.ancestor_header.to_bytes()))
 
@@ -167,6 +172,16 @@ class Proof:
             )
         except ValueError as e:
             return False, str(e)
+
+    def tile_hash(self, header: JobHeader) -> tuple[bytes | None, str]:
+        """The tile's hash, whatever the target, and why upstream's verify would reject the proof, if it would.
+
+        A tile that upstream's acceptance rule rejects has no hash and no problem.
+        """
+        try:
+            return self._guarded(tile_hash_v4, header.upstream(), self.plain), ""
+        except ValueError as e:
+            return None, str(e)
 
     @staticmethod
     def _guarded(fn: Callable[..., T], *args: object) -> T:

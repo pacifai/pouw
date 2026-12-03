@@ -275,6 +275,23 @@ def test_weights_keyed_by_a_key_the_job_does_not_reach_are_rejected(verifier, de
     assert not verifier.weights._roots
 
 
+def test_tile_hash_is_returned_whether_or_not_the_tile_wins(verifier, declared):
+    job, _ = _job(verifier)
+    B = declared.matrices[O_PROJ]
+    hashes = {}
+    for want_win in (True, False):
+        proof = _prove(job, B, want_win=want_win)
+        tile_hash, problem = proof.tile_hash(job.header)
+        assert len(tile_hash) == 32 and not problem
+        hashes[want_win] = int.from_bytes(tile_hash, "little")
+        raw = bytearray(base64.b64decode(proof.encode()))
+        raw[Proof.a_leaf_offset(raw)] ^= 1
+        forged = Proof.decode(base64.b64encode(bytes(raw)).decode())
+        assert forged.tile_hash(job.header)[0] is None and forged.tile_hash(job.header)[1]
+    bound = job.target.value * GPU_TILE.outputs * K
+    assert hashes[True] <= bound < hashes[False]
+
+
 def test_first_opened_leaf_of_a_is_found_in_the_proof_bytes(verifier, declared):
     issuer = verifier.issuer
     issuer.current(now=0)
