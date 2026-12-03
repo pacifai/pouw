@@ -34,7 +34,7 @@ def checkpoint():
 
 
 def _verifier(checkpoint, attribute_gpus):
-    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60)
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     return Verifier(issuer, DeclaredWeights(dict(checkpoint)), attribute_gpus=attribute_gpus)
 
 
@@ -116,7 +116,9 @@ def test_malformed_gpu_id_is_refused(verifier, bad):
 
 
 def test_gpu_ids_with_live_jobs_are_capped():
-    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, max_gpu_ids=2)
+    issuer = JobIssuer(
+        Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300, max_gpu_ids=2
+    )
     issuer.current(now=0, gpu_id=GPU_A)
     issuer.current(now=0, gpu_id=GPU_B)
     with pytest.raises(ValueError, match="too many GPU IDs"):

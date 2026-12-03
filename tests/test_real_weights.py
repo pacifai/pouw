@@ -31,7 +31,10 @@ def weights():
 
 @pytest.fixture
 def verifier(weights):
-    return Verifier(JobIssuer(Target.for_win_probability(1 / 50, 4096), interval_s=60, max_age_s=60), weights)
+    return Verifier(
+        JobIssuer(Target.for_win_probability(1 / 50, 4096), interval_s=60, max_age_s=60, weights_key_interval_s=300),
+        weights,
+    )
 
 
 def test_checkpoint_weights_fit_the_int7_range(weights):

@@ -24,7 +24,7 @@ def test_recorded_session_replays_to_the_same_verdicts(tmp_path):
     Bt = np.random.default_rng(1).integers(-63, 64, size=(256, K), dtype=np.int8)
     weights = DeclaredWeights({"model.layers.0.self_attn.o_proj.weight": Bt})
     record = tmp_path / "session.jsonl"
-    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60)
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     service = VerifierService(Verifier(issuer, weights))
     Recorder(record).attach(service, WIN)
     sock = str(tmp_path / "gw.sock")
@@ -52,7 +52,7 @@ def test_replay_matches_live_verdicts_at_the_age_limit_and_after_jobs_are_forgot
     monkeypatch.setattr(time, "time", lambda: clock[0])
     Bt = np.random.default_rng(1).integers(-63, 64, size=(256, K), dtype=np.int8)
     weights = DeclaredWeights({"model.layers.0.self_attn.o_proj.weight": Bt})
-    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=5, max_age_s=15)
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=5, max_age_s=15, weights_key_interval_s=300)
     service = VerifierService(Verifier(issuer, weights))
     Recorder(tmp_path / "session.jsonl").attach(service, WIN)
 
@@ -76,7 +76,7 @@ def test_replay_matches_live_verdicts_at_the_age_limit_and_after_jobs_are_forgot
 def test_submission_that_is_not_an_object_replays_as_a_rejection_with_no_cheat_label(tmp_path):
     Bt = np.random.default_rng(1).integers(-63, 64, size=(256, K), dtype=np.int8)
     weights = DeclaredWeights({"model.layers.0.self_attn.o_proj.weight": Bt})
-    service = VerifierService(Verifier(JobIssuer(Target.for_win_probability(WIN, K), 60, 60), weights))
+    service = VerifierService(Verifier(JobIssuer(Target.for_win_probability(WIN, K), 60, 60, 300), weights))
     Recorder(tmp_path / "session.jsonl").attach(service, WIN)
     live = service.dispatch(PluginCall.SUBMIT_PROOF, [1])
     recording = load(tmp_path / "session.jsonl")
