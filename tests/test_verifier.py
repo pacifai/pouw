@@ -9,6 +9,7 @@ import base64
 import json
 import socket
 import time
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -19,7 +20,7 @@ from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
 from pouw.setup.declared_weights import DeclaredWeights, fuse_like_vllm
 from pouw.upstream import GPU_TILE, JobHeader, PluginCall, Proof, Target, TileShape
-from pouw.verifier.checks import Verifier
+from pouw.verifier.checks import MAX_REASON_CHARS, Verifier
 from pouw.verifier.jobs import KEEP_MAX_AGES, Job, JobIssuer
 from pouw.verifier.service import VerifierService
 
@@ -147,6 +148,18 @@ def test_zero_noise_rank_is_rejected_before_verify(verifier, checkpoint):
     assert not verdict.accepted
     assert verdict.check == "valid_proof"
     assert verdict.reason.startswith("tile pattern")
+
+
+def test_verdict_stays_small_whatever_the_proof_lists(verifier, checkpoint, monkeypatch):
+    job, job_dict = _job(verifier)
+    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    monkeypatch.setattr(Proof, "rows", property(lambda self: list(range(0, 400_000, 8))))
+    monkeypatch.setattr(Proof, "has_tile", lambda self, tile: True)
+    monkeypatch.setattr(Proof, "wins", lambda self, header: (False, "rows differ: " + "9" * 10_000))
+    verdict = verifier.check(proof, job_dict)
+    assert not verdict.accepted and verdict.row == 0
+    assert len(verdict.reason) == MAX_REASON_CHARS
+    assert len(json.dumps(asdict(verdict))) < 1000
 
 
 def test_replayed_proof_is_rejected(verifier, checkpoint):

@@ -106,6 +106,11 @@ class Proof:
         return list(self.plain.bt.row_indices)
 
     @property
+    def corner(self) -> tuple[int | None, int | None]:
+        """The first row of A and column of B that the proof opens. A proof can list any number, even none."""
+        return next(iter(self.rows), None), next(iter(self.cols), None)
+
+    @property
     def weight_root(self) -> bytes:
         return bytes(self.plain.bt.root)
 

@@ -23,6 +23,8 @@ CHECKS = {
     "declared_weights": "The weight matrix's shape and Merkle root match one of the declared model's matrices",
     "new_tile": "Nobody submitted this tile before",
 }
+# Upstream's verify can quote a proof's own contents in its message.
+MAX_REASON_CHARS = 300
 
 
 @dataclass
@@ -35,8 +37,9 @@ class Verdict:
     m: int | None = None
     n: int | None = None
     k: int | None = None
-    a_rows: list[int] | None = None
-    b_cols: list[int] | None = None
+    # The first row of A and the first column of B that the proof opens.
+    row: int | None = None
+    col: int | None = None
     win_probability: float | None = None
     # Multiply-adds the proof stands for: the tile's work divided by its chance to win.
     work: float = 0.0
@@ -44,7 +47,7 @@ class Verdict:
     gpu_id: str | None = None
 
     def reject(self, check: str, reason: str) -> Verdict:
-        self.check, self.reason = check, reason
+        self.check, self.reason = check, reason[:MAX_REASON_CHARS]
         return self
 
 
@@ -136,7 +139,7 @@ class Verifier:
             raise Rejection("valid_proof", "MoE proofs are not supported")
         v = s.verdict
         v.m, v.n, v.k = s.proof.shape
-        v.a_rows, v.b_cols = s.proof.rows, s.proof.cols
+        v.row, v.col = s.proof.corner
 
     def _check_declared_shape(self, s: Submission) -> None:
         """Runs before upstream's verify, which allocates memory for a proof's claimed dimensions."""
