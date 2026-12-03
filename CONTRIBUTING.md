@@ -65,6 +65,7 @@ enforces. A key left out keeps its default:
 | `max_job_age_s` | `15.0` | Oldest job a proof may use, in seconds |
 | `weights_key_interval_s` | `300.0` | Seconds between new weights keys, which seed the weight side's noise |
 | `attribute_gpus` | `false` | Give each self-reported GPU ID its own jobs |
+| `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |
 
 ## Build and test
 

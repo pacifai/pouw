@@ -29,6 +29,8 @@ class ProtocolSettings:
     weights_key_interval_s: float = WEIGHTS_KEY_INTERVAL_S
     # Give each self-reported GPU ID its own jobs.
     attribute_gpus: bool = False
+    # GPUs that vLLM splits each weight matrix across.
+    tensor_parallel: int = 1
 
     @classmethod
     def load(cls, path: Path | None) -> ProtocolSettings:

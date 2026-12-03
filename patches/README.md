@@ -29,10 +29,8 @@ The plugin reads the UUID once, when a vLLM worker starts the plugin's
 runtime after binding its GPU, and sends it with every job request from that
 worker. With several GPUs, each worker process reports its own.
 
-Several GPUs work only when each serves a whole copy of the model. With
-tensor parallelism, each GPU holds a slice of each matrix, so its proofs'
-Merkle roots match no declared matrix, and honest proofs fail the
-declared-weights check.
+With tensor parallelism, each GPU holds a shard of each matrix, and the
+verifier needs `tensor_parallel` set to the number of GPUs.
 
 The UUID is whatever the driver reports, and nothing signs it, so a dishonest
 host can fake it. Upstream's own gateway rejects the extra parameter, so use

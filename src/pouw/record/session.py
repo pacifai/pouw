@@ -19,7 +19,7 @@ from ..cheats.relay import submission_hash
 from ..setup.declared_weights import DeclaredWeights
 from ..upstream import GPU_FORMAT
 from ..verifier.checks import CHECKS, Verdict
-from .recorder import load, replay
+from .recorder import Recording, load, replay
 
 FORMAT = "pouw.session.v2"
 CHANGED_MODEL = "changed_model"
@@ -41,16 +41,21 @@ def write(run_dirs: list[Path], out: Path, gpu: str | None, weights: list[Path] 
 
 
 def build(run_dirs: list[Path], gpu: str | None, weights: list[Path] | None = None) -> dict:
-    declared: dict[str, DeclaredWeights] = {}
+    declared: dict[tuple[str, int], DeclaredWeights] = {}
     runs = []
     for run_dir in run_dirs:
-        model = run_meta(run_dir)["declared_model"]
+        meta = run_meta(run_dir)
+        recording = load(run_dir / "recording.jsonl")
+        model = meta["declared_model"], recording.settings["tensor_parallel"]
         if model not in declared:
-            declared[model] = DeclaredWeights.from_safetensors(weights or sorted(Path(model).glob("*.safetensors")))
+            files = weights or sorted(Path(model[0]).glob("*.safetensors"))
+            declared[model] = DeclaredWeights.from_safetensors(files, tensor_parallel=model[1])
             if not declared[model].matrices:
-                source = "the --weights files" if weights else f"{model}, the declared model in {run_dir / 'run.json'}"
+                source = (
+                    "the --weights files" if weights else f"{model[0]}, the declared model in {run_dir / 'run.json'}"
+                )
                 raise ValueError(f"no bf16 layer weights in {source}; pass the declared model's files with --weights")
-        runs.append(build_run(run_dir, declared[model]))
+        runs.append(build_run(run_dir, recording, declared[model]))
     return {
         "format": FORMAT,
         "recorded_utc": min(run["started_utc"] for run in runs) if runs else None,
@@ -66,10 +71,9 @@ def build(run_dirs: list[Path], gpu: str | None, weights: list[Path] | None = No
     }
 
 
-def build_run(run_dir: Path, weights: DeclaredWeights) -> dict:
+def build_run(run_dir: Path, recording: Recording, weights: DeclaredWeights) -> dict:
     meta = run_meta(run_dir)
     serving_since = float((run_dir / "serving_since").read_text())
-    recording = load(run_dir / "recording.jsonl")
     proofs = _check_again(run_dir, recording, weights, serving_since, meta["changed_model"])
     settings = recording.settings
     work = GemmWork.read(run_dir / "gemm_shapes.jsonl", serving_since)
@@ -81,7 +85,9 @@ def build_run(run_dir: Path, weights: DeclaredWeights) -> dict:
         "changed_model": meta["changed_model"],
         "versions": {key: meta.get(key) for key in VERSION_FIELDS},
         "started_utc": _utc(recording.started_at()),
-        "settings": {key: settings.get(key) for key in ("win_probability", "interval_s", "max_age_s")},
+        "settings": {
+            key: settings.get(key) for key in ("win_probability", "interval_s", "max_age_s", "tensor_parallel")
+        },
         "duration_s": round(max((p["t"] for p in proofs), default=0) + TIMELINE_TAIL_S, 1),
         "noisy_share": work and work.noisy_share(),
         "proven_share": work and work.proven_share(proofs),

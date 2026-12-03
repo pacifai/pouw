@@ -20,6 +20,8 @@ FUSED = {
     "self_attn.qkv_proj": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
     "mlp.gate_up_proj": ["mlp.gate_proj", "mlp.up_proj"],
 }
+# Projections vLLM splits along their inputs across tensor-parallel GPUs. It splits the others along their outputs.
+SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
 # Weights keys whose Merkle roots stay cached, each with one entry per declared matrix shape.
 CACHED_WEIGHTS_KEYS = 16
 BF16 = "BF16"
@@ -28,7 +30,9 @@ BF16 = "BF16"
 class DeclaredWeights:
     """The weight matrices of the model's transformer layers, encoded as the plugin commits them.
 
-    Each is stored as vLLM holds it: (output features, input features).
+    Each is stored as vLLM holds it: (output features, input features). With
+    tensor parallelism, vLLM gives each GPU a shard of every matrix, and each
+    shard is declared in place of the matrix.
     """
 
     LAYER = re.compile(r"^(model\.layers\.\d+)\.(.+)\.weight$")
@@ -40,20 +44,34 @@ class DeclaredWeights:
         self._lock = threading.Lock()
 
     @classmethod
-    def encode(cls, tensors: dict[str, object], fuse: bool = True) -> DeclaredWeights:
+    def encode(cls, tensors: dict[str, object], tensor_parallel: int = 1) -> DeclaredWeights:
         """Declares float matrices, as NumPy arrays or PyTorch tensors, by their names in a checkpoint."""
-        matrices = {name: EncodedMatrix.encode(t) for name, t in tensors.items()}
-        return cls(cls.fuse_like_vllm(matrices) if fuse else matrices)
+        return cls(cls.split_like_vllm({name: EncodedMatrix.encode(t) for name, t in tensors.items()}, tensor_parallel))
 
     @classmethod
-    def from_safetensors(cls, paths: list[Path], fuse: bool = True) -> DeclaredWeights:
+    def from_safetensors(cls, paths: list[Path], tensor_parallel: int = 1) -> DeclaredWeights:
         matrices = {}
         for path in paths:
             with safe_open(str(path), framework="pt") as f:
                 for name in f.keys():
                     if cls.declares(name, f.get_slice(name)):
                         matrices[name] = EncodedMatrix.encode(f.get_tensor(name))
-        return cls(cls.fuse_like_vllm(matrices) if fuse else matrices)
+        return cls(cls.split_like_vllm(matrices, tensor_parallel))
+
+    @classmethod
+    def split_like_vllm(cls, matrices: dict[str, EncodedMatrix], tensor_parallel: int) -> dict[str, EncodedMatrix]:
+        """The matrices each of tensor_parallel GPUs holds: its shard of every part, fused as vLLM fuses them."""
+        if tensor_parallel == 1:
+            return cls.fuse_like_vllm(matrices)
+        held = {}
+        for gpu in range(tensor_parallel):
+            shards = {
+                name: m.shard(gpu, tensor_parallel, cls.LAYER.match(name).group(2) in SPLIT_ALONG_INPUTS)
+                for name, m in matrices.items()
+            }
+            for name, shard in cls.fuse_like_vllm(shards).items():
+                held[f"{name}, shard {gpu + 1} of {tensor_parallel}"] = shard
+        return held
 
     @classmethod
     def declares(cls, name: str, tensor) -> bool:
