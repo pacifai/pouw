@@ -56,12 +56,10 @@ record the result in the README or a decision record.
   Both have to change to prove decode, which was 61% of the work in the
   decode-heavy coverage run.
 
-- [ ] **Accept proofs from matrices split across GPUs.** With tensor
-  parallelism, each GPU's proofs commit to its own slice of a weight matrix,
-  and the verifier holds only whole matrices, so honest proofs fail the
-  declared-weights check. The verifier has to split the declared weights the
-  way the engine does and keep a root for each slice. The fp8 plugin already
-  commits per slice under tensor, data, and expert parallelism.
+- [ ] **Run a model too large for one GPU.** The verifier declares each
+  tensor-parallel shard of a matrix, and Llama 3.1 8B split across two H100s
+  earned proofs. A model that needs the split, such as Llama 3.1 70B, hasn't
+  run, and neither has a split across four or more GPUs.
 
 - [ ] **Keep the verifier up with the GPUs.** With 7-bit proofs the verifier
   hashed every declared matrix of a proof's shape for each new job, and on a
