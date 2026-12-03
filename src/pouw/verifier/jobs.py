@@ -89,10 +89,10 @@ class JobIssuer:
                     if gpu_id is not None and gpu_id not in self._current and self._gpu_ids() >= self.max_gpu_ids:
                         raise ValueError(f"too many GPU IDs: at most {self.max_gpu_ids} may hold live jobs")
                     job = Job(JobHeader.new(self.target.bits, now, gpu_id), self.target, now, gpu_id=gpu_id)
-                    self._current[gpu_id] = job
-                    self._issued[job.header.raw] = job
                     if self.on_new_job is not None:
                         self.on_new_job(job)
+                    self._current[gpu_id] = job
+                    self._issued[job.header.raw] = job
                 return job
         finally:
             if forgotten and self.on_forget is not None:
