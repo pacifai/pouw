@@ -20,7 +20,7 @@ from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
 from pouw.setup.declared_weights import DeclaredWeights, fuse_like_vllm
 from pouw.upstream import GPU_TILE, JobHeader, PluginCall, Proof, Target, TileShape
-from pouw.verifier.checks import MAX_REASON_CHARS, Verifier
+from pouw.verifier.checks import MAX_REASON_CHARS, Rejection, Submission, Verdict, Verifier
 from pouw.verifier.jobs import KEEP_MAX_AGES, Job, JobIssuer
 from pouw.verifier.service import VerifierService
 
@@ -162,13 +162,25 @@ def test_verdict_stays_small_whatever_the_proof_lists(verifier, checkpoint, monk
     assert len(json.dumps(asdict(verdict))) < 1000
 
 
-def test_replayed_proof_is_rejected(verifier, checkpoint):
+def test_replayed_proof_is_rejected_before_verify(verifier, checkpoint, monkeypatch):
     job, job_dict = _job(verifier)
     proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
     assert verifier.check(proof, job_dict).accepted
+    monkeypatch.setattr(Proof, "wins", lambda self, header: pytest.fail("upstream's verify ran on a replay"))
     verdict = verifier.check(proof, job_dict)
     assert not verdict.accepted
     assert verdict.check == "new_tile"
+
+
+def test_two_copies_checked_together_are_accepted_once(verifier, checkpoint):
+    job, _ = _job(verifier)
+    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"])
+    copies = [Submission(Verdict(False, ""), time.time(), job, proof, b"digest") for _ in range(2)]
+    for copy in copies:
+        verifier._check_new_tile(copy)
+    verifier._claim_tile(copies[0])
+    with pytest.raises(Rejection, match="duplicate"):
+        verifier._claim_tile(copies[1])
 
 
 def test_forgotten_job_drops_its_tiles(verifier, checkpoint):
