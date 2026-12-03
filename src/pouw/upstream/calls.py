@@ -39,6 +39,10 @@ class JobMessage:
             header, target, proof_format_version, [base64.b64encode(key.raw).decode("ascii") for key in weights_keys]
         )
 
+    def listed_weights_keys(self) -> tuple[WeightsKey, ...]:
+        """The weights keys of a job read from the verifier."""
+        return tuple(WeightsKey(base64.b64decode(key)) for key in self.weights_keys)
+
     def to_dict(self) -> dict:
         return {
             "incomplete_header_bytes": base64.b64encode(self.header.raw).decode("ascii"),
