@@ -50,7 +50,7 @@ them.
 | `summarize` | Count a verifier log's verdicts and the work they imply |
 | `coverage` | Break a run's multiply-adds down by operation, and by what covered them |
 | `fetch-tensors` | Download single tensors from a Hugging Face checkpoint |
-| `changed-model` | Copy a checkpoint with one weight changed in every int8 matrix |
+| `changed-model` | Copy a checkpoint with one weight changed in every declared matrix |
 
 `python -m pouw <command> --help` lists each command's options. `verify` and
 `relay` read the protocol settings from one TOML file, passed with
