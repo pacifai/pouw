@@ -41,14 +41,32 @@ record the result in the README or a decision record.
   for each job's inputs until the verifier picks. How much storage, and for
   how long, is unmeasured.
 
-- [ ] **Measure coverage on real loads.** The share of a model's work that
-  earns proofs depends on the load. On one H100 serving the 7-bit Llama 3.1
-  8B on 2026-12-02, 63% of all multiply-adds ran the noisy multiplication
-  with long prompts, 46% with mixed lengths, and under 1% with short prompts
-  and long answers. The tooling that counts every multiplication by kind,
-  format, and batch size is on the `coverage-measurement` branch. Land it,
-  rerun it after the fp8 move, and compare the credited work with the GPU's
-  peak rate.
+- [ ] **Let more noisy calls wait at once.** The plugin starts a noisy call
+  only while fewer than eight earlier ones wait for their results, which
+  turned away 41% of the work at 3 prompts a second and 74% with 400 prompts
+  sent at once. The plugin reserves GPU memory for the waiting calls, and at
+  a limit of 256 it reserved 163 GiB and vLLM could not start. A limit
+  between the two, such as 32, is unmeasured, and so is its cost in serving
+  speed.
+
+- [ ] **Count padding apart from useful work.** The plugin pads each noisy
+  batch to 2,048 or 8,192 rows and proves the padding, which doubled the
+  proven work at 3 prompts a second. A prover could earn credit on padding
+  alone. Crediting only rows that tokens asked for needs the proof, or the
+  plugin, to say how many rows were real. Four batch sizes in place of two
+  halved the padding; the effect on serving speed is unmeasured.
+
+- [ ] **Explain the gap between proven and noisy work.** Across four loads,
+  accepted proofs added up to between 75% and 93% of the noisy work with its
+  padding. Winning tiles that arrived after their job expired account for a
+  few percent, and each run's statistical spread is 7% to 21%. The rest is
+  unexplained.
+
+- [ ] **Measure coverage on real loads.** With recorded chat conversations,
+  13% of the linear layers' work ran the noisy multiplication and 62% sat in
+  batches under the plugin's 1,024-token minimum. The credited work hasn't
+  been compared with the H100's peak, about 280 trillion multiply-adds a
+  second of noisy multiplication.
 
 - [ ] **Prove decode steps.** Decode adds one row per running request to each
   multiplication, so its batches fall below the 1,024 tokens the plugin needs,

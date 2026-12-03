@@ -35,3 +35,47 @@ verifier needs `tensor_parallel` set to the number of GPUs.
 The UUID is whatever the driver reports, and nothing signs it, so a dishonest
 host can fake it. Upstream's own gateway rejects the extra parameter, so use
 this setting only with this repository's verifier.
+
+## 0003-log-linear-calls.patch
+
+Lets the vLLM plugin log every call to a linear layer it serves. When
+`MINER_LOG_GEMM_SHAPES` names a file, the plugin appends one JSON line per
+call: the time, the activation rows `m`, the weight matrix's `n` and `k`, and
+the outcome. The outcome is `noisy` when the call ran the noisy
+multiplication, with `rows` giving the batch size the plugin padded `m` up
+to. Otherwise it is the plugin's reason for the plain multiplication:
+
+| Outcome | The plugin's reason |
+|---|---|
+| `small_batch` | Fewer rows than its minimum, 1,024 |
+| `large_batch` | More rows than its largest batch size |
+| `completions_in_flight` | Too many earlier noisy calls still wait for their results to be read back |
+| `winner_checks_in_flight` | Too many earlier winning tiles are still being checked |
+| `job_changed` | The job changed since the layer prepared for it |
+| `kernel_not_ready`, `no_job`, `device_cooldown`, `out_of_memory`, `launch_failed`, `launches_suspended`, `graph_setup`, `graph_capture`, `layer_not_mineable`, `mining_off` | Start-up, shutdown, and failure states |
+| `launch_declined` | None of the above was recorded |
+
+It buffers lines and writes them 4,096 at a time. Without the variable, it
+does nothing.
+
+Proofs cover only the calls that ran noisy. `python -m pouw coverage` reads
+this log to say why the rest didn't, and the session file reads it for each
+run's noisy and proven shares. Leave it off for timing runs, since it adds a
+Python call and file writes per linear call. Calls replayed from a CUDA
+graph don't run Python, so they aren't logged.
+
+## 0004-log-forward-steps.patch
+
+Lets the vLLM plugin log every forward pass. When `MINER_LOG_STEPS` names a
+file, the plugin wraps vLLM's GPU model runner and appends one JSON line per
+forward pass: the time, the tokens and padded tokens, the requests, the
+query-key pairs that attention computes, and the CUDA graph mode (`NONE`,
+`PIECEWISE`, or `FULL`). A CUDA graph is a recorded sequence of GPU kernels
+that vLLM replays without running Python. The line comes from vLLM's
+scheduler output, so it covers passes replayed from a graph, which
+`patches/0003` misses. Without the variable, it does nothing.
+
+The patch adds `vllm_miner/step_log.py` and a few lines to `plugin.py`. It
+wraps internals of the model runner that vLLM 0.28 uses by default
+(`vllm.v1.worker.gpu.model_runner`), so a vLLM upgrade can break it;
+`scripts/record_coverage.sh` stops if the log stays empty.

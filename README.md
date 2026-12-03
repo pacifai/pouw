@@ -67,7 +67,12 @@ H100, builds upstream's plugin, and records three runs: honest, with cheated
 proofs, and with a changed model. It saves a session file to
 `results/sessions/` and the raw runs to `runs/`, then terminates the pod. A
 session takes about an hour, half of it building upstream and downloading
-the model. Add `--name` to name the pod.
+the model. Add `--name` to name the pod. Add `--shapes` to log every linear
+call, which the session file needs for each run's noisy and proven shares.
+Add `--coverage` to record the coverage runs instead: several loads, each
+with every forward pass and linear call logged. `python -m pouw coverage
+runs/<time>/runs/*` then breaks each run's multiply-adds down by operation
+and by what kept them from earning proofs.
 
 ## How it works
 
@@ -228,6 +233,46 @@ estimate with a spread of about 3%.
 
 Upstream's acceptance rule dropped 7 of 521 winning tiles before they were
 sent, so the work estimate runs about 1% low.
+
+### Coverage
+
+Coverage is the share of a model's multiply-adds that ran the noisy
+multiplication, the only work proofs can stand for. The plugin logs each
+linear call's outcome (`patches/0003`) and each forward pass (`patches/0004`),
+and `python -m pouw coverage` reads both. Shares of all multiply-adds, with
+Llama 3.1 8B on one H100 on 2026-12-03:
+
+| Load | Noisy | Plugin still busy | Under 1,024 tokens | Padding added | Proven |
+|---|---:|---:|---:|---:|---:|
+| 2,048-token prompts at 3 per second | 52% | 41% | 3% | 101% | 116% |
+| The same, with four batch sizes | 70% | 23% | 3% | 54% | 115% |
+| 2,048-token prompts, 400 sent at once | 20% | 74% | 2% | 1% | 20% |
+| Prompts of 100 to 1,950 tokens, 64 in flight | 45% | 25% | 26% | 18% | 58% |
+| Outputs of 512 to 1,536 tokens, 32 in flight | 0.3% | 1% | 91% | 0.3% | 0.5% |
+
+The rest is attention, about 3%, and the lm_head, which the proof format
+leaves out. With CUDA graphs for decode-only batches, the last load ran 80%
+of its work inside a captured graph, where the plugin serves plain.
+
+The plugin starts a noisy call only while fewer than eight earlier ones wait
+for their results to be read back, and that limit is what turns away large
+batches: three quarters of the work when 400 prompts arrive at once. The
+plugin reserves GPU memory for the waiting calls, so the limit trades against
+vLLM's cache for requests: at 256 it reserved 163 GiB and vLLM could not
+start.
+
+The plugin pads each noisy batch up to 2,048 or 8,192 rows and proves the
+padding. At 3 prompts a second a batch averaged 2,700 rows, so padding
+doubled the noisy work, and accepted proofs added up to more than the model's
+real work while covering half of it. Four batch sizes (`PEARL_M_BUCKETS`
+of 2,048, 4,096, 6,144, and 8,192) halved the padding and raised the noisy
+share to 70%. Proven work is a
+measure of useful work only with the padding subtracted, which the report
+does.
+
+With other models at 3 prompts a second, Qwen 2.5 7B ran 48% of its linear
+work noisy and Mistral 7B 50%. With recorded chat conversations at 64 in
+flight, Llama 3.1 8B ran 13% noisy and 62% in batches under 1,024 tokens.
 
 ### 7-bit proofs, v0.1.0
 
