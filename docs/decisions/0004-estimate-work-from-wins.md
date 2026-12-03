@@ -1,6 +1,8 @@
 # 0004: Work estimate from accepted proofs
 
-**Status:** accepted
+**Status:** superseded by [ADR 0007](0007-fp8-proofs.md), which credits each fp8
+proof with the hash space divided by the target. The evidence below is from
+7-bit proofs.
 
 ## Context
 

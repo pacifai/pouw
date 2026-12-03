@@ -1,6 +1,7 @@
 # 0005: Self-reported GPU ID in each job
 
-**Status:** accepted as a proof of concept
+**Status:** accepted as a proof of concept. [ADR 0006](0006-verifier-made-weights-keys.md)
+takes the ID's hash out of the job's header; each ID still gets its own jobs.
 
 The ID is self-reported, so attribution holds only against an honest host. The
 per-GPU jobs are the part meant to last: in confidential computing mode, the

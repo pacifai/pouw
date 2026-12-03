@@ -1,6 +1,7 @@
 # 0003: Merkle root check on every declared weight matrix
 
-**Status:** accepted
+**Status:** accepted for the 7-bit proofs. [ADR 0007](0007-fp8-proofs.md) keeps
+the check for fp8 proofs, with roots per weights key.
 
 ## Context
 

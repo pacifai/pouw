@@ -14,3 +14,5 @@ it, and the old one says so at the top.
 | [0003](0003-check-every-weight.md) | Merkle root check on every declared weight matrix | It shows the GPU used the declared weights, every byte of them |
 | [0004](0004-estimate-work-from-wins.md) | Work estimate from accepted proofs | It turns proofs into an amount of work that can be compared with a GPU's capacity |
 | [0005](0005-gpu-id-in-the-job.md) | Self-reported GPU ID in each job | It credits work to one GPU, with a known gap until the ID is signed |
+| [0007](0007-fp8-proofs.md) | fp8 proofs in one fixed format | It sets which proofs count, which weights they bind, and the work each stands for |
+| [0006](0006-verifier-made-weights-keys.md) | Verifier-made headers that key the weight side | It lets upstream's fp8 proofs verify without a blockchain, and sets how long prepared weights last |
