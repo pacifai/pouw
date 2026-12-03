@@ -6,7 +6,7 @@ import base64
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .job_header import JobHeader
+from .job_header import JobHeader, WeightsKey
 
 
 class PluginCall(StrEnum):
@@ -20,20 +20,31 @@ class PluginCall(StrEnum):
 class JobMessage:
     """A job as it travels over the plugin's socket, in the form upstream's MiningJob reads.
 
-    The prover sends the job back with each proof, so the target and the format
-    version hold whatever the prover sent, and the verifier compares them with
-    what it issued.
+    The prover sends the job back with each proof, so every field but the
+    header holds whatever the prover sent, and the verifier compares the
+    message with the one it issued.
     """
 
     header: JobHeader
     target: object
     proof_format_version: object
+    # Base64 headers, newest first.
+    weights_keys: object
+
+    @classmethod
+    def issued(
+        cls, header: JobHeader, target: int, proof_format_version: int, weights_keys: tuple[WeightsKey, ...]
+    ) -> JobMessage:
+        return cls(
+            header, target, proof_format_version, [base64.b64encode(key.raw).decode("ascii") for key in weights_keys]
+        )
 
     def to_dict(self) -> dict:
         return {
             "incomplete_header_bytes": base64.b64encode(self.header.raw).decode("ascii"),
             "target": self.target,
             "cert_version": self.proof_format_version,
+            "ancestor_headers": self.weights_keys,
         }
 
     @classmethod
@@ -45,4 +56,4 @@ class JobMessage:
             raw = base64.b64decode(message["incomplete_header_bytes"], validate=True)
         except ValueError:
             return None
-        return cls(JobHeader(raw), message.get("target"), message.get("cert_version"))
+        return cls(JobHeader(raw), message.get("target"), message.get("cert_version"), message.get("ancestor_headers"))

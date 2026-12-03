@@ -18,7 +18,7 @@ from ..upstream import GPU_TILE, JobMessage, Proof
 from .jobs import MAX_GPU_ID_LEN, Job, JobIssuer
 
 CHECKS = {
-    "issued_job": "The proof's job was issued by this verifier, with its target and version unchanged",
+    "issued_job": "The proof's job was issued by this verifier, and came back unchanged",
     "on_time": "The job is no older than the maximum age",
     "valid_proof": "The proof uses the GPU prover's tile and noise rank, and upstream's verify finds the tile wins",
     "declared_weights": "The weight matrix's shape and Merkle root match one of the declared model's matrices",
@@ -124,7 +124,7 @@ class Verifier:
             raise Rejection("issued_job", "unknown job: not issued by this verifier")
         v = s.verdict
         v.job_id, v.job_age_s, v.gpu_id = s.job.job_id, s.now - s.job.issued_at, s.job.gpu_id
-        if message.target != s.job.target.value or message.proof_format_version != s.job.proof_format_version:
+        if message != s.job.message():
             raise Rejection("issued_job", "job fields differ from what was issued")
 
     def _check_on_time(self, s: Submission) -> None:
