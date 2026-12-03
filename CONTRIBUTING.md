@@ -20,8 +20,8 @@ them.
 | `src/pouw/upstream/job_header.py` | A job as upstream reads it: a header that carries the random value, and the headers that key the weight side |
 | `src/pouw/upstream/encoding.py` | Weights as the fp8 plugin commits them: 8-bit codes, a scale per 8 values, and their Merkle roots |
 | `src/pouw/upstream/target.py` | The target, its compact encoding, and a tile's chance to win |
-| `src/pouw/upstream/proofs.py` | The GPU prover's tile, a proof's decoding and verdict, and the Merkle trees |
-| `src/pouw/setup/declared_weights.py` | The declared weights, fused as vLLM holds them, and their Merkle roots |
+| `src/pouw/upstream/proofs.py` | The GPU prover's proof format, a proof's decoding and verdict, and the prover's side of building one |
+| `src/pouw/setup/declared_weights.py` | The declared weights, encoded as the plugin commits them and fused as vLLM holds them, and their Merkle roots |
 | `src/pouw/setup/protocol_settings.py` | The win probability, the job and weights-key intervals, the maximum job age, and GPU attribution |
 | `src/pouw/setup/checkpoint_download.py` | Downloads single tensors from a checkpoint on Hugging Face |
 | `src/pouw/verifier/jobs.py` | Jobs and the issuer that hands them out |

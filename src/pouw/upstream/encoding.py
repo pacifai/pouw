@@ -43,6 +43,10 @@ class EncodedMatrix:
     def shape(self) -> tuple[int, int]:
         return self.codes.shape
 
+    def planes(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The codes and the scales as the tensors upstream's prover takes."""
+        return torch.from_numpy(self.codes), torch.from_numpy(self.scales.view(np.int16)).view(torch.bfloat16)
+
     def roots(self, key: WeightsKey) -> tuple[bytes, bytes]:
         """The Merkle roots a proof carries for this matrix under key: the codes' root, then the scales'."""
         return self._root(self.codes, key), self._root(self.scales, key)

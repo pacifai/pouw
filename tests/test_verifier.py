@@ -1,52 +1,89 @@
 """Each test makes the CPU prover behave one way and checks the verifier's verdict.
 
-The weights are small synthetic int7 matrices named like a Llama checkpoint, so
-the tests run in seconds. tests/test_real_weights.py repeats the honest case on
-a real tensor from the int7 Llama checkpoint.
+The weights are small random matrices named like a Llama checkpoint, so the
+tests run in seconds. tests/test_real_weights.py repeats the honest case on
+real tensors from a Llama checkpoint.
 """
 
 import base64
 import json
 import socket
 import time
-from dataclasses import asdict
 
 import numpy as np
 import pytest
-from pearl_mining import PlainProof
+from pearl_mining import (
+    CommonParams,
+    HashId,
+    IncompleteBlockHeader,
+    MerkleProof,
+    MoeParams,
+    MoeWitness,
+    OperandParams,
+    PlainProofV4,
+)
 
 from pouw import json_rpc
 from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
-from pouw.setup.declared_weights import DeclaredWeights, fuse_like_vllm
-from pouw.upstream import GPU_TILE, JobHeader, PluginCall, Proof, Target, TileShape
+from pouw.setup.declared_weights import DeclaredWeights
+from pouw.upstream import (
+    GPU_FORMAT,
+    GPU_TILE,
+    EncodedMatrix,
+    GpuType,
+    JobHeader,
+    JobMessage,
+    PluginCall,
+    Proof,
+    ProofFormat,
+    Target,
+    TileShape,
+    WeightsKey,
+)
+from pouw.upstream.target import HASH_SPACE
 from pouw.verifier.checks import MAX_REASON_CHARS, Rejection, Submission, Verdict, Verifier
 from pouw.verifier.jobs import KEEP_MAX_AGES, Job, JobIssuer
 from pouw.verifier.service import VerifierService
 
-K = 2048  # inner dimension: the library requires at least 16x the noise rank (128)
-M = 128  # activation rows: one GEMM tile's worth of tokens
-WIN = 1 / 50  # loose target, so the CPU prover finds a winning tile quickly
+K = 1024  # inner dimension: the smallest upstream's verify accepts
+M = 64  # activation rows: 16 tiles' worth
+WIN = 1 / 4  # loose target, so the CPU prover finds a winning tile quickly
+KEY_S = 300
+O_PROJ = "model.layers.0.self_attn.o_proj.weight"
 
 
-def _int7(shape, seed):
-    return np.random.default_rng(seed).integers(-63, 64, size=shape, dtype=np.int8)
+def _weights(shape, seed):
+    return np.random.default_rng(seed).standard_normal(shape, dtype=np.float32) * 0.02
 
 
 @pytest.fixture(scope="module")
 def checkpoint():
     return {
-        "model.layers.0.self_attn.o_proj.weight": _int7((512, K), 1),
-        "model.layers.0.mlp.gate_proj.weight": _int7((256, K), 2),
-        "model.layers.0.mlp.up_proj.weight": _int7((256, K), 3),
-        "model.layers.1.self_attn.o_proj.weight": _int7((512, K), 4),
+        O_PROJ: _weights((256, K), 1),
+        "model.layers.0.mlp.gate_proj.weight": _weights((128, K), 2),
+        "model.layers.0.mlp.up_proj.weight": _weights((128, K), 3),
+        "model.layers.1.self_attn.o_proj.weight": _weights((256, K), 4),
     }
 
 
+@pytest.fixture(scope="module")
+def declared(checkpoint):
+    return DeclaredWeights.encode(checkpoint)
+
+
 @pytest.fixture
-def verifier(checkpoint):
-    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
-    return Verifier(issuer, DeclaredWeights(fuse_like_vllm(dict(checkpoint))))
+def verifier(declared):
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=KEY_S)
+    return Verifier(issuer, DeclaredWeights(declared.matrices))
+
+
+@pytest.fixture
+def upstream_verify_calls(monkeypatch):
+    calls = []
+    real = Proof.wins
+    monkeypatch.setattr(Proof, "wins", lambda proof, *args: calls.append(proof) or real(proof, *args))
+    return calls
 
 
 def _job(verifier):
@@ -54,10 +91,17 @@ def _job(verifier):
     return job, job.message().to_dict()
 
 
-def _prove(job, Bt, **kw):
-    proof, _ = prove(job.header, random_activations(M, K, seed=7), Bt, seed=11, **kw)
+def _prove(job, B, **kw):
+    proof, _ = prove(job.header, job.weights_keys, random_activations(M, K, seed=7), B, seed=11, **kw)
     assert proof is not None
     return proof
+
+
+def _rebuilt(proof, **changed):
+    p = proof.plain
+    parts = {name: getattr(p, name) for name in ("ancestor_header", "common", "a", "b", "ancestor_chain")}
+    parts |= {name: getattr(p, name) for name in ("values_a", "values_b", "scales_a", "scales_b")}
+    return Proof(PlainProofV4(**{**parts, **changed}))
 
 
 def test_compact_target_round_trip():
@@ -72,121 +116,212 @@ def test_win_probability_outside_zero_to_one_is_refused(p):
         Target.for_win_probability(p, K)
 
 
-def test_honest_proof_is_accepted(verifier, checkpoint):
+def test_honest_proof_is_accepted(verifier, declared):
     job, job_dict = _job(verifier)
-    Bt = checkpoint["model.layers.1.self_attn.o_proj.weight"]
-    verdict = verifier.check(_prove(job, Bt).encode(), job_dict)
+    name = "model.layers.1.self_attn.o_proj.weight"
+    verdict = verifier.check(_prove(job, declared.matrices[name]).encode(), job_dict)
     assert verdict.accepted, verdict.reason
-    assert verdict.weight == "model.layers.1.self_attn.o_proj.weight"
-    assert 0 < verdict.win_probability < 1
+    assert verdict.weight == name
+    assert verdict.win_probability == pytest.approx(WIN, rel=0.01)
 
 
-def test_proof_against_fused_tensor_names_it(verifier, checkpoint):
+def test_accepted_proof_stands_for_the_hash_space_over_the_target(verifier, declared):
     job, job_dict = _job(verifier)
-    Bt = np.concatenate(
-        [checkpoint["model.layers.0.mlp.gate_proj.weight"], checkpoint["model.layers.0.mlp.up_proj.weight"]]
-    )
-    verdict = verifier.check(_prove(job, Bt).encode(), job_dict)
+    verdict = verifier.check(_prove(job, declared.matrices[O_PROJ]).encode(), job_dict)
+    assert verdict.work == pytest.approx(HASH_SPACE / job.target.value)
+    assert verdict.work == pytest.approx(GPU_TILE.outputs * K / WIN, rel=0.01)
+
+
+def test_tiles_win_as_often_as_the_target_says(declared):
+    # Fixed headers, so the same 256 tiles are tried on every run.
+    target = Target.for_win_probability(WIN, K)
+    key = WeightsKey(bytes(108))
+    header = JobHeader(bytes(IncompleteBlockHeader(1, key.hash, bytes(32), 0, target.bits).to_bytes()))
+    wins = [
+        prove(header, (key,), random_activations(M, K, seed), declared.matrices[O_PROJ], max_tiles=1, seed=seed)[0]
+        for seed in range(256)
+    ]
+    won = sum(proof is not None for proof in wins)
+    assert abs(won - 256 * target.win_probability(K)) < 3 * (256 * WIN * (1 - WIN)) ** 0.5
+
+
+def test_proof_against_fused_tensor_names_it(verifier, declared):
+    job, job_dict = _job(verifier)
+    name = "model.layers.0.mlp.gate_up_proj.weight"
+    verdict = verifier.check(_prove(job, declared.matrices[name]).encode(), job_dict)
     assert verdict.accepted, verdict.reason
-    assert verdict.weight == "model.layers.0.mlp.gate_up_proj.weight"
+    assert verdict.weight == name
 
 
-def test_one_changed_weight_is_rejected(verifier, checkpoint):
-    # The library's verify passes (the proof is consistent with the matrix the prover
+@pytest.mark.parametrize("plane", ["codes", "scales"])
+def test_one_changed_weight_is_rejected(verifier, declared, plane):
+    # Upstream's verify passes (the proof is consistent with the matrix the prover
     # used), but that matrix is not the declared one.
     job, job_dict = _job(verifier)
-    Bt = checkpoint["model.layers.0.self_attn.o_proj.weight"].copy()
-    Bt[100, 200] = Bt[100, 200] + 1 if Bt[100, 200] < 63 else Bt[100, 200] - 1
-    verdict = verifier.check(_prove(job, Bt).encode(), job_dict)
+    honest = declared.matrices[O_PROJ]
+    planes = {"codes": honest.codes.copy(), "scales": honest.scales.copy()}
+    planes[plane][100, 20] ^= 1
+    verdict = verifier.check(_prove(job, EncodedMatrix(**planes)).encode(), job_dict)
     assert not verdict.accepted
     assert verdict.check == "declared_weights"
+    assert verdict.reason.startswith("weight matrix is not")
 
 
-def test_losing_tile_is_rejected(verifier, checkpoint):
+def test_losing_tile_is_rejected(verifier, declared):
     job, job_dict = _job(verifier)
-    Bt = checkpoint["model.layers.0.self_attn.o_proj.weight"]
-    verdict = verifier.check(_prove(job, Bt, want_win=False).encode(), job_dict)
+    verdict = verifier.check(_prove(job, declared.matrices[O_PROJ], want_win=False).encode(), job_dict)
     assert not verdict.accepted
     assert verdict.check == "valid_proof"
     assert verdict.reason.startswith("proof verification failed")
 
 
-def test_smaller_tile_is_rejected(verifier, checkpoint):
-    # Upstream's verify accepts a 2 x 16 tile, which wins as often per output as
-    # the GPU's 2 x 64 tile, so crediting it as a full tile would count 4x the work.
+@pytest.mark.parametrize(
+    "format, field",
+    [
+        (ProofFormat(**{**vars(GPU_FORMAT), "gpu_type": GpuType.B200}), "gpu_type"),
+        (ProofFormat(**{**vars(GPU_FORMAT), "tile": TileShape(4, 128)}), "tile"),
+    ],
+)
+def test_proof_upstream_accepts_in_another_format_is_rejected(verifier, declared, upstream_verify_calls, format, field):
+    # The GPU type sets how upstream's verify recomputes the tile, and the prover writes it.
     job, job_dict = _job(verifier)
-    Bt = checkpoint["model.layers.0.self_attn.o_proj.weight"]
-    verdict = verifier.check(
-        _prove(job, Bt, tile=TileShape(GPU_TILE.noise_rank, GPU_TILE.rows, GPU_TILE.cols[:16])).encode(), job_dict
-    )
+    proof = _prove(job, declared.matrices[O_PROJ], format=format)
+    assert len(upstream_verify_calls) and upstream_verify_calls.clear() is None
+    verdict = verifier.check(proof.encode(), job_dict)
     assert not verdict.accepted
     assert verdict.check == "valid_proof"
-    assert verdict.reason.startswith("tile pattern")
-    assert verdict.work == 0
+    assert verdict.reason == f"format differs from the GPU prover's: {field}"
+    assert verdict.work == 0 and not upstream_verify_calls
 
 
-@pytest.mark.parametrize("n, k", [(512, 1 << 22), (7, K)])
-def test_undeclared_shape_is_rejected_before_verify(verifier, checkpoint, n, k):
-    # With k = 2^22, upstream's verify would allocate about 1.8 GB before its own checks.
+def test_other_noise_rank_and_leaf_size_are_rejected_before_verify(verifier, declared, upstream_verify_calls):
     job, job_dict = _job(verifier)
-    honest = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"])
-    p = honest.plain
-    forged = Proof(PlainProof(p.m, n, k, p.noise_rank, p.a, p.bt, None))
-    verdict = verifier.check(forged.encode(), job_dict)
+    honest = _prove(job, declared.matrices[O_PROJ])
+    upstream_verify_calls.clear()
+    common, a = honest.plain.common, honest.plain.a
+    forged = {
+        "noise_rank": _rebuilt(honest, common=CommonParams(common.k, 16, common.quant, common.device)),
+        "merkle_leaves": _rebuilt(honest, a=OperandParams(a.num_rows, HashId.Blake3Chunk512, a.tile_size)),
+    }
+    for field, proof in forged.items():
+        verdict = verifier.check(proof.encode(), job_dict)
+        assert verdict.check == "valid_proof"
+        assert verdict.reason == f"format differs from the GPU prover's: {field}"
+    assert not upstream_verify_calls
+
+
+def test_mixture_of_experts_proof_is_rejected(verifier, declared):
+    job, job_dict = _job(verifier)
+    honest = _prove(job, declared.matrices[O_PROJ])
+    leaf = HashId.Blake3Chunk1024
+    witness = MoeWitness(0, [M], bytes(32), MerkleProof([bytes(1024)], [0], bytes(32), [], 1))
+    verdict = verifier.check(_rebuilt(honest, moe=MoeParams(1, leaf, leaf), moe_witness=witness).encode(), job_dict)
+    assert not verdict.accepted
+    assert verdict.check == "valid_proof"
+    assert verdict.reason.startswith("MoE proofs")
+
+
+def test_undeclared_shape_is_rejected_before_verify(verifier, upstream_verify_calls):
+    job, job_dict = _job(verifier)
+    proof = _prove(job, EncodedMatrix.encode(_weights((64, K), 9)))
+    upstream_verify_calls.clear()
+    verdict = verifier.check(proof.encode(), job_dict)
     assert not verdict.accepted
     assert verdict.check == "declared_weights"
-    assert verdict.reason.startswith("no declared matrix has shape")
+    assert verdict.reason == f"no declared matrix has shape 64 x {K}"
+    assert not upstream_verify_calls
 
 
-def test_zero_noise_rank_is_rejected_before_verify(verifier, checkpoint):
-    # Upstream's verify divides by the rank.
-    job, job_dict = _job(verifier)
-    honest = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"])
-    p = honest.plain
-    forged = Proof(PlainProof(p.m, p.n, p.k, 0, p.a, p.bt, None))
-    verdict = verifier.check(forged.encode(), job_dict)
+def test_weights_keyed_by_an_older_listed_key_are_accepted(verifier, declared):
+    issuer = verifier.issuer
+    issuer.current(now=0)
+    job = issuer.current(now=KEY_S)
+    assert len(job.weights_keys) == 2
+    proof = _prove(job, declared.matrices[O_PROJ], key_age=1)
+    assert proof.weights_key == job.weights_keys[1]
+    verdict = verifier.check(proof.encode(), job.message().to_dict(), now=KEY_S)
+    assert verdict.accepted, verdict.reason
+
+
+def test_weights_keyed_by_an_expired_key_upstream_still_accepts_are_rejected(verifier, declared, upstream_verify_calls):
+    issuer = verifier.issuer
+    expired = issuer.current(now=0).weights_keys[0]
+    issuer.current(now=KEY_S)
+    job = issuer.current(now=4 * KEY_S)
+    assert expired not in job.weights_keys
+    A, B = random_activations(M, K, seed=7), declared.matrices[O_PROJ]
+    proof, _ = prove(job.header, (*job.weights_keys, expired), A, B, seed=11, key_age=2)
+    assert proof is not None and upstream_verify_calls.clear() is None
+    verdict = verifier.check(proof.encode(), job.message().to_dict(), now=4 * KEY_S)
     assert not verdict.accepted
     assert verdict.check == "valid_proof"
-    assert verdict.reason.startswith("tile pattern")
+    assert verdict.reason == "weights key is not one the job lists"
+    assert not upstream_verify_calls
 
 
-def test_verdict_stays_small_whatever_the_proof_lists(verifier, checkpoint, monkeypatch):
+def test_weights_keyed_by_a_key_the_job_does_not_reach_are_rejected(verifier, declared):
+    issuer = verifier.issuer
+    oldest = issuer.current(now=0).weights_keys[0]
+    for i in range(1, 5):
+        job = issuer.current(now=i * KEY_S)
+    assert oldest not in job.weights_keys
+    made_up = WeightsKey.new(None, job.target.bits, issued_at=0)
+    for keys in [(*job.weights_keys, oldest), (made_up,)]:
+        A, B = random_activations(M, K, seed=7), declared.matrices[O_PROJ]
+        proof, _ = prove(job.header, keys, A, B, max_tiles=1, want_win=False, key_age=len(keys) - 1)
+        verdict = verifier.check(proof.encode(), job.message().to_dict(), now=4 * KEY_S)
+        assert not verdict.accepted
+        assert verdict.check == "valid_proof"
+    assert not verifier.weights._roots
+
+
+def test_first_opened_leaf_of_a_is_found_in_the_proof_bytes(verifier, declared):
+    issuer = verifier.issuer
+    issuer.current(now=0)
+    job = issuer.current(now=KEY_S)
+    A = random_activations(M, K, seed=7)
+    for key_age in (0, 1):
+        proof, _ = prove(
+            job.header, job.weights_keys, A, declared.matrices[O_PROJ], max_tiles=1, want_win=False, key_age=key_age
+        )
+        if proof is None:
+            continue
+        raw = base64.b64decode(proof.encode())
+        at = Proof.a_leaf_offset(raw)
+        assert raw[at : at + K] == A.codes[proof.rows[0]].tobytes()
+
+
+def test_replayed_proof_is_rejected_before_verify(verifier, declared, upstream_verify_calls):
     job, job_dict = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
-    monkeypatch.setattr(Proof, "rows", property(lambda self: list(range(0, 400_000, 8))))
-    monkeypatch.setattr(Proof, "has_tile", lambda self, tile: True)
-    monkeypatch.setattr(Proof, "wins", lambda self, header: (False, "rows differ: " + "9" * 10_000))
-    verdict = verifier.check(proof, job_dict)
-    assert not verdict.accepted and verdict.row == 0
-    assert len(verdict.reason) == MAX_REASON_CHARS
-    assert len(json.dumps(asdict(verdict))) < 1000
-
-
-def test_replayed_proof_is_rejected_before_verify(verifier, checkpoint, monkeypatch):
-    job, job_dict = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
-    assert verifier.check(proof, job_dict).accepted
-    monkeypatch.setattr(Proof, "wins", lambda self, header: pytest.fail("upstream's verify ran on a replay"))
-    verdict = verifier.check(proof, job_dict)
+    proof = _prove(job, declared.matrices[O_PROJ])
+    first = verifier.check(proof.encode(), job_dict)
+    assert first.accepted and (first.row, first.col) == (proof.rows[0], proof.cols[0])
+    upstream_verify_calls.clear()
+    verdict = verifier.check(proof.encode(), job_dict)
     assert not verdict.accepted
     assert verdict.check == "new_tile"
+    assert not upstream_verify_calls
 
 
-def test_two_copies_checked_together_are_accepted_once(verifier, checkpoint):
-    job, _ = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"])
-    copies = [Submission(Verdict(False, ""), time.time(), job, proof, b"digest") for _ in range(2)]
-    for copy in copies:
+def test_two_copies_checked_together_are_accepted_once(verifier, declared):
+    job, job_dict = _job(verifier)
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
+    s = [Submission(Verdict(False, ""), time.time(), job, Proof.decode(proof), b"digest") for _ in range(2)]
+    for copy in s:
         verifier._check_new_tile(copy)
-    verifier._claim_tile(copies[0])
+    verifier._claim_tile(s[0])
     with pytest.raises(Rejection, match="duplicate"):
-        verifier._claim_tile(copies[1])
+        verifier._claim_tile(s[1])
 
 
-def test_forgotten_job_drops_its_tiles(verifier, checkpoint):
+def test_long_rejection_reason_is_cut():
+    assert len(Verdict(False, "").reject("valid_proof", "x" * 10_000).reason) == MAX_REASON_CHARS
+
+
+def test_forgotten_job_drops_its_tiles(verifier, declared):
     issuer = verifier.issuer
     job = issuer.current(now=0)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     assert verifier.check(proof, job.message().to_dict(), now=1).accepted
     assert job.header.raw in verifier._seen_tiles
 
@@ -196,30 +331,30 @@ def test_forgotten_job_drops_its_tiles(verifier, checkpoint):
     assert verifier.check(proof, job.message().to_dict(), now=later).check == "issued_job"
 
 
-def test_job_not_issued_here_is_rejected(verifier, checkpoint):
+def test_job_not_issued_here_is_rejected(verifier, declared):
     # Right format, target, and weights keys, but never handed out.
     issued = verifier.issuer.current()
     header = JobHeader.new(issued.weights_keys[0], issued.target.bits, time.time())
     job = Job(header, issued.target, time.time(), issued.weights_keys)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     verdict = verifier.check(proof, job.message().to_dict())
     assert not verdict.accepted
     assert verdict.check == "issued_job"
     assert verdict.reason.startswith("unknown job")
 
 
-def test_stale_job_is_rejected(verifier, checkpoint):
+def test_stale_job_is_rejected(verifier, declared):
     job, job_dict = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     verdict = verifier.check(proof, job_dict, now=job.issued_at + verifier.issuer.max_age_s + 1)
     assert not verdict.accepted
     assert verdict.check == "on_time"
 
 
-def test_job_from_before_a_backward_clock_step_is_replaced_and_rejected(verifier, checkpoint):
+def test_job_from_before_a_backward_clock_step_is_replaced_and_rejected(verifier, declared):
     issuer = verifier.issuer
     job = issuer.current(now=3600)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     replacement = issuer.current(now=0)
     assert replacement != job and not set(replacement.weights_keys) & set(job.weights_keys)
     verdict = verifier.check(proof, job.message().to_dict(), now=1800)
@@ -237,18 +372,18 @@ def test_job_that_was_not_recorded_is_not_issued(verifier):
     assert not verifier.issuer._issued and not verifier.issuer._current
 
 
-def test_easier_target_than_issued_is_rejected(verifier, checkpoint):
+def test_easier_target_than_issued_is_rejected(verifier, declared):
     job, job_dict = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     verdict = verifier.check(proof, {**job_dict, "target": job.target.value * 2})
     assert not verdict.accepted
     assert verdict.check == "issued_job"
     assert verdict.reason.startswith("job fields differ")
 
 
-def test_edited_weights_keys_are_rejected(verifier, checkpoint):
+def test_edited_weights_keys_are_rejected(verifier, declared):
     job, job_dict = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     for edited in ([], job_dict["ancestor_headers"] * 2, None):
         verdict = verifier.check(proof, {**job_dict, "ancestor_headers": edited})
         assert not verdict.accepted
@@ -267,34 +402,39 @@ def test_edited_weights_keys_are_rejected(verifier, checkpoint):
         (lambda j, p: {"mining_job": j}, "valid_proof"),
         (lambda j, p: {"plain_proof": 42, "mining_job": j}, "valid_proof"),
         (lambda j, p: {"plain_proof": "!!", "mining_job": j}, "valid_proof"),
+        (lambda j, p: {"plain_proof": p[: len(p) // 2], "mining_job": j}, "valid_proof"),
     ],
 )
-def test_malformed_submission_is_rejected(verifier, checkpoint, params, check):
+def test_malformed_submission_is_rejected(verifier, declared, params, check):
     job, job_dict = _job(verifier)
-    proof = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).encode()
+    proof = _prove(job, declared.matrices[O_PROJ]).encode()
     verdict = verifier.check_submission(params(job_dict, proof))
     assert not verdict.accepted
     assert verdict.check == check
 
 
-def test_upstream_panic_is_a_losing_verdict(verifier, checkpoint):
+def test_upstream_panic_is_a_losing_verdict(verifier, declared, monkeypatch):
+    class PanicException(BaseException):
+        pass
+
+    def panic(*args):
+        raise PanicException("index out of bounds")
+
     job, _ = _job(verifier)
-    p = _prove(job, checkpoint["model.layers.0.self_attn.o_proj.weight"]).plain
-    zero_rank = Proof(PlainProof(p.m, p.n, p.k, 0, p.a, p.bt, None))
-    ok, message = zero_rank.wins(job.header)
-    assert not ok
-    assert message.startswith("upstream panicked")
+    proof = _prove(job, declared.matrices[O_PROJ])
+    monkeypatch.setattr("pouw.upstream.proofs.verify_plain_proof_for_cert_version", panic)
+    assert proof.wins(job.header) == (False, "upstream panicked: index out of bounds")
 
 
-def test_over_the_socket(verifier, checkpoint, tmp_path):
+def test_over_the_socket(verifier, declared, tmp_path):
     sock = str(tmp_path / "gw.sock")
     server = VerifierService(verifier).start(sock)
     try:
         client = RpcClient(sock)
         job_dict = client.call(PluginCall.GET_JOB)
-        header = base64.b64decode(job_dict["incomplete_header_bytes"])
-        Bt = checkpoint["model.layers.0.self_attn.o_proj.weight"]
-        proof, _ = prove(JobHeader(header), random_activations(M, K, seed=3), Bt, seed=5)
+        job = JobMessage.from_dict(job_dict)
+        A = random_activations(M, K, seed=3)
+        proof, _ = prove(job.header, job.listed_weights_keys(), A, declared.matrices[O_PROJ], seed=5)
         result = client.call(PluginCall.SUBMIT_PROOF, {"plain_proof": proof.encode(), "mining_job": job_dict})
         assert result == {"accepted": True, "reason": "ok"}
         result = client.call(PluginCall.SUBMIT_PROOF, {"mining_job": job_dict})
@@ -320,14 +460,13 @@ def test_over_long_request_closes_the_connection(verifier, tmp_path, monkeypatch
 
 
 def test_tiles_cover_each_output_exactly_once():
-    # The README's work estimate assumes this: one tile is 2 x 64 outputs, and
-    # the tiles of a GEMM partition its output matrix.
-    m, n = 256, 4096
+    # The work estimate assumes this: one tile is 4 x 64 outputs, and the tiles
+    # of a multiplication partition its output matrix.
+    m, n = 64, 1024
     covered = [
         (r + dr, c + dc)
-        for r in GPU_TILE.starts(GPU_TILE.rows, m)
-        for c in GPU_TILE.starts(GPU_TILE.cols, n)
-        for dr in GPU_TILE.rows
-        for dc in GPU_TILE.cols
+        for r, c in GPU_TILE.corners(m, n)
+        for dr in range(GPU_TILE.rows)
+        for dc in range(GPU_TILE.cols)
     ]
     assert len(covered) == len(set(covered)) == m * n
