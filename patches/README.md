@@ -87,3 +87,22 @@ of upstream's verify function except the comparison with the target, and
 returns the tile's hash, or nothing for a tile that upstream's acceptance
 rule rejects. The verify function itself is unchanged. A verifier that picks
 the tiles to prove needs the hash, to compare with the one a prover committed.
+
+## 0006-skip-proof-self-check.patch
+
+Lets the vLLM plugin send each proof without first running upstream's verify
+function on it. It is off by default; set `MINER_SKIP_PROOF_SELF_CHECK=true`
+to enable it. The plugin's check runs inside vLLM's engine process with
+Python's lock held, and this repository's verifier runs the same function on
+every proof anyway. With the check skipped, the plugin also sends the
+winning tiles that upstream's acceptance rule rejects, about 1 in 100, and
+the verifier rejects them. The patch builds on 0002, which touches the same
+files.
+
+On one H100 on 2026-12-03, with 200 prompts of 2,048 tokens sent at once,
+runs with the check sent 68, 72, and 73 proofs in 36.9 s, 39.3 s, and 37.9 s,
+and runs without it sent 94, 90, and 78 in 31.0 s, 29.1 s, and 28.7 s,
+against 10.0 s with no proofs. That is about 0.4 s of serving per proof with
+the check and 0.2 s without. Timers around the plugin's three steps, over 76
+proofs, averaged 0.02 s to build a proof, 0.16 s to check it, and 0.18 s to
+send it and wait for the verifier's answer.

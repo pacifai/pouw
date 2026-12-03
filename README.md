@@ -232,7 +232,9 @@ Cost, for 200 prompts of 2,048 tokens sent at once:
 | Proofs on, 88 proofs | 44.2 s |
 
 Each proof costs the GPU about 0.4 s of serving, and the verifier about 0.2 s
-of upstream's verify function. The default `win_probability` of 1e-9 keeps a
+of upstream's verify function. About half of the GPU's cost is the plugin
+checking its own proof before sending it; with that check skipped
+([`patches/0006`](patches/README.md)), a proof costs it about 0.2 s. The default `win_probability` of 1e-9 keeps a
 fully loaded H100 to at most about one proof in four seconds, a tenth of its
 time. At that rate an hour of full load gives about 900 proofs, and a work
 estimate with a spread of about 3%.

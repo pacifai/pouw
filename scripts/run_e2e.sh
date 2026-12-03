@@ -12,6 +12,7 @@
 #   bash scripts/run_e2e.sh                    # noisy multiply, proofs on
 #   NO_MINING=1 bash scripts/run_e2e.sh        # the plugin's fp8 weights, plain multiply
 #   QUANTIZATION= bash scripts/run_e2e.sh      # vLLM alone, on the bf16 weights
+#   MINER_SKIP_PROOF_SELF_CHECK=true bash scripts/run_e2e.sh   # proofs sent unchecked (patches/0006)
 #   WIN=1e-8 PROMPTS=400 bash scripts/run_e2e.sh
 #   RECORD=1 ATTRIBUTE=1 SHAPES=1 RATE=3 bash scripts/run_e2e.sh
 #
