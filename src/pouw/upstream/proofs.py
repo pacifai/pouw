@@ -8,15 +8,18 @@ proof's GPU type would, and checks its hash against the target.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+import base64
+from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Callable, TypeVar
 
+import numpy as np
 from blake3 import blake3
 from miner_base.block_submission import OpenedBlockInfo, PrebuiltCommitment, create_proof
 from miner_base.commitment import commit_planes
 from miner_base.protocol import Device as ProverDevice
 from miner_base.protocol import MiningConfiguration, commitment_keys
+from pearl_blake3 import MerkleTree, chunk_cvs, parent_cvs, root_cv
 from pearl_mining import (
     CERT_VERSION_PLAIN_FP8,
     Device,
@@ -84,6 +87,122 @@ GPU_FORMAT = ProofFormat(
     merkle_leaves=(str(HashId.Blake3Chunk1024), str(HashId.Blake3Chunk1024)),
 )
 GPU_TILE = GPU_FORMAT.tile
+# The leaf size GPU_FORMAT names for both matrices' Merkle trees.
+GPU_LEAF_BYTES = 1024
+
+
+@dataclass(frozen=True)
+class OpenedPlane:
+    """The rows a proof opens in one plane of a matrix, its codes or its scales, as upstream encodes them."""
+
+    leaves: tuple[bytes, ...]
+    leaf_indices: tuple[int, ...]
+    total_leaves: int
+    root: bytes
+    siblings: tuple[bytes, ...]
+    rows: tuple[int, ...]
+
+    INT_BYTES = 8
+    HASH_BYTES = 32
+
+    @classmethod
+    def read(cls, raw: bytes, start: int) -> tuple[OpenedPlane, int]:
+        """The plane encoded at start, and where it ends. Raises ValueError for bytes that hold none."""
+        at = start
+
+        def take(length: int) -> bytes:
+            nonlocal at
+            if not 0 <= length <= len(raw) - at:
+                raise ValueError("opened plane runs past the proof's end")
+            at += length
+            return raw[at - length : at]
+
+        def number() -> int:
+            return int.from_bytes(take(cls.INT_BYTES), "little")
+
+        def items(size: int) -> list[bytes]:
+            packed = take(number() * size)
+            return [packed[i : i + size] for i in range(0, len(packed), size)]
+
+        count = number()
+        if count * cls.INT_BYTES > len(raw) - at:
+            raise ValueError("opened plane lists more leaves than the proof holds")
+        leaves = tuple(take(number()) for _ in range(count))
+        leaf_indices = tuple(int.from_bytes(i, "little") for i in items(cls.INT_BYTES))
+        total_leaves, root = number(), take(cls.HASH_BYTES)
+        siblings = tuple(items(cls.HASH_BYTES))
+        rows = tuple(int.from_bytes(i, "little") for i in items(cls.INT_BYTES))
+        return cls(leaves, leaf_indices, total_leaves, root, siblings, rows), at
+
+    def packed(self) -> bytes:
+        def number(n: int) -> bytes:
+            return n.to_bytes(self.INT_BYTES, "little")
+
+        def numbers(ns: tuple[int, ...]) -> bytes:
+            return number(len(ns)) + b"".join(map(number, ns))
+
+        leaves = number(len(self.leaves)) + b"".join(number(len(leaf)) + leaf for leaf in self.leaves)
+        siblings = number(len(self.siblings)) + b"".join(self.siblings)
+        return (
+            leaves + numbers(self.leaf_indices) + number(self.total_leaves) + self.root + siblings + numbers(self.rows)
+        )
+
+    def without_leaves(self) -> OpenedPlane:
+        return replace(self, leaves=(), leaf_indices=(), siblings=())
+
+
+class PlaneTree:
+    """One plane's Merkle tree as upstream hashes it, kept as its hashes only. The plane supplies the leaves."""
+
+    HASH = OpenedPlane.HASH_BYTES
+
+    def __init__(self, plane: np.ndarray, key: bytes):
+        self._rows, self._row_bytes = plane.shape[0], plane.shape[1] * plane.itemsize
+        self._bytes = np.ascontiguousarray(plane).reshape(-1).view(np.uint8)
+        padded = self._bytes.tobytes() + bytes(-self._bytes.size % GPU_LEAF_BYTES)
+        if len(padded) <= GPU_LEAF_BYTES:
+            self._layers = [blake3(padded, key=key).digest()]
+            return
+        self._layers = [chunk_cvs(padded, key, 0, GPU_LEAF_BYTES)]
+        while (count := len(self._layers[-1]) // self.HASH) > 2:
+            below, pairs = self._layers[-1], count // 2 * 2 * self.HASH
+            nodes = [below[i : i + self.HASH] for i in range(0, pairs, self.HASH)]
+            unpaired = below[pairs:]
+            self._layers.append(parent_cvs(b"".join(nodes[::2]), b"".join(nodes[1::2]), key) + unpaired)
+        self._layers.append(root_cv(self._layers[-1][: self.HASH], self._layers[-1][self.HASH :], key))
+
+    def open(self, rows: range) -> OpenedPlane:
+        """The leaves that hold rows, with the sibling hashes that lead from them to the root."""
+        leaves = MerkleTree.compute_leaf_indices_from_rows(list(rows), (self._rows, self._row_bytes), GPU_LEAF_BYTES)
+        data = tuple(self._leaf(i) for i in leaves)
+        total = len(self._layers[0]) // self.HASH
+        return OpenedPlane(data, tuple(leaves), total, self._layers[-1], tuple(self._siblings(leaves)), tuple(rows))
+
+    def _leaf(self, index: int) -> bytes:
+        start = index * GPU_LEAF_BYTES
+        return self._bytes[start : start + GPU_LEAF_BYTES].tobytes().ljust(GPU_LEAF_BYTES, b"\0")
+
+    def _siblings(self, leaves: list[int]) -> list[bytes]:
+        """Level by level, the neighbor of each node on the way up that the opened leaves don't give."""
+        siblings, nodes, width = [], set(leaves), len(self._layers[0]) // self.HASH
+        for layer in self._layers[:-1]:
+            for node in sorted(nodes):
+                neighbor = node ^ 1
+                if neighbor not in nodes and neighbor < width:
+                    siblings.append(layer[neighbor * self.HASH : (neighbor + 1) * self.HASH])
+            nodes, width = {node // 2 for node in nodes}, (width + 1) // 2
+        return siblings
+
+
+class WeightTree:
+    """A weight matrix's Merkle trees under a weights key, from which the verifier opens rows itself."""
+
+    def __init__(self, B: EncodedMatrix, key: WeightsKey):
+        self._planes = [PlaneTree(plane, key.merkle_key) for plane in (B.codes, B.scales)]
+
+    def open(self, rows: range) -> list[OpenedPlane]:
+        """The rows of the codes and of the scales, each with its path to the plane's root."""
+        return [plane.open(rows) for plane in self._planes]
 
 
 @dataclass(frozen=True)
@@ -102,6 +221,35 @@ class Proof:
 
     def encode(self) -> str:
         return self.plain.to_base64()
+
+    def encode_without_weight_rows(self) -> str:
+        """The proof with the weight matrix's rows and paths left out, for a verifier that holds the matrix.
+
+        Upstream's decoder refuses it. Proof.decode_with_weight_rows puts the rows back.
+        """
+        return self._with_weight_planes(self.encode(), OpenedPlane.without_leaves)
+
+    @classmethod
+    def decode_with_weight_rows(cls, encoded: str, tree: WeightTree, rows: range) -> Proof:
+        """A proof whose weight rows are the given rows of tree, whatever the encoded proof says of them."""
+        planes = iter(tree.open(rows))
+        return cls.decode(cls._with_weight_planes(encoded, lambda _: next(planes)))
+
+    @classmethod
+    def _with_weight_planes(cls, encoded: str, replacement: Callable[[OpenedPlane], OpenedPlane]) -> str:
+        """An encoded proof with both planes of the weight matrix replaced. The planes run A's codes, B's
+        codes, A's scales, B's scales, after the job's parameters and the newer keys."""
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+            at = cls.NEWER_KEYS_LENGTH.stop + int.from_bytes(raw[cls.NEWER_KEYS_LENGTH], "little")
+            parts = [raw[:at]]
+            for of_weights in (False, True, False, True):
+                plane, end = OpenedPlane.read(raw, at)
+                parts.append(replacement(plane).packed() if of_weights else raw[at:end])
+                at = end
+        except (ValueError, KeyError) as e:
+            raise ValueError(f"not a proof with its weight rows left out: {e}") from e
+        return base64.b64encode(b"".join(parts) + raw[at:]).decode("ascii")
 
     @classmethod
     def a_leaf_offset(cls, raw: bytes) -> int:

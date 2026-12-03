@@ -22,6 +22,7 @@ from .setup.declared_weights import DeclaredWeights
 from .setup.protocol_settings import ProtocolSettings
 from .verifier import summary
 from .verifier.checks import Verifier
+from .verifier.commitments import CommittedTilesVerifier
 from .verifier.jobs import JobIssuer
 from .verifier.service import VerifierService
 
@@ -40,7 +41,11 @@ def verify(args: argparse.Namespace) -> None:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
-    service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
+    if settings.committed_tiles:
+        verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, settings.picks_per_commitment)
+    else:
+        verifier = Verifier(issuer, weights, settings.attribute_gpus)
+    service = VerifierService(verifier, _ready(args.log))
     if args.record:
         Recorder(_ready(args.record)).attach(service, settings.win_probability, settings.tensor_parallel)
     attribution = "on" if settings.attribute_gpus else "off"
@@ -52,7 +57,9 @@ def verify(args: argparse.Namespace) -> None:
 
 
 def prove(args: argparse.Namespace) -> None:
-    cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp)
+    settings = ProtocolSettings.load(args.settings)
+    picks = settings.picks_per_commitment if args.commit_tiles else None
+    cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks)
 
 
 def relay(args: argparse.Namespace) -> None:
@@ -149,6 +156,8 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--m", type=int, default=128, help="rows of activations")
     c.add_argument("--proofs", type=int, default=3, help="winning tiles to send")
     c.add_argument("--gpu-id", help="GPU ID to send with each job request")
+    c.add_argument("--commit-tiles", action="store_true", help="commit to every tile and open the picked ones")
+    _add_settings(c)
 
     c = commands.add_parser("relay", help="pass calls to the verifier, and send cheated copies of real proofs")
     c.set_defaults(run=relay)
