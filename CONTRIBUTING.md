@@ -27,6 +27,7 @@ them.
 | `src/pouw/verifier/jobs.py` | Jobs and the issuer that hands them out |
 | `src/pouw/verifier/checks.py` | The five checks, and the work an accepted proof stands for |
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
+| `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
 | `src/pouw/prover/cpu_prover.py` | The CPU prover, for the tests and local runs. The GPU prover is upstream's vLLM plugin |
 | `src/pouw/cheats/` | One class per cheat, and the relay that sends them |
