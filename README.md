@@ -110,6 +110,12 @@ jobs and sends proofs to. A proof is accepted only if it passes five checks:
 
 The [decision records](docs/decisions/) give the reasoning behind each check.
 
+By default a tile is proven when its own hash wins. With `committed_tiles =
+true` in the settings file, the prover first commits to every tile's hash and
+the verifier picks the tiles to prove
+([ADR 0009](docs/decisions/0009-committed-tiles.md)). Only the CPU prover
+commits tiles so far: `python -m pouw prove --commit-tiles`.
+
 ## Supported models
 
 The tests use Llama 3.1 8B from

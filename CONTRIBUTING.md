@@ -27,6 +27,7 @@ them.
 | `src/pouw/verifier/jobs.py` | Jobs and the issuer that hands them out |
 | `src/pouw/verifier/checks.py` | The five checks, and the work an accepted proof stands for |
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
+| `src/pouw/verifier/commitments.py` | Committed tiles: commitments, the verifier's picks, and proofs of picked tiles |
 | `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
 | `src/pouw/prover/cpu_prover.py` | The CPU prover, for the tests and local runs. The GPU prover is upstream's vLLM plugin |
@@ -67,6 +68,7 @@ enforces. A key left out keeps its default:
 | `weights_key_interval_s` | `300.0` | Seconds between new weights keys, which seed the weight side's noise |
 | `attribute_gpus` | `false` | Give each self-reported GPU ID its own jobs |
 | `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |
+| `committed_tiles` | `false` | Have the prover commit to every tile's hash, and the verifier pick the tiles to prove |
 
 ## Build and test
 
