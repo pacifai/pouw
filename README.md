@@ -177,11 +177,11 @@ Four cheats pass. All are known limits:
   comes from attestation in confidential computing mode
   ([ADR 0005](docs/decisions/0005-gpu-id-in-the-job.md)).
 
-One honest setup fails. With tensor parallelism, vLLM splits each matrix
-across several GPUs, and each GPU's proofs commit to its slice. Their Merkle
-roots match no declared matrix, so honest proofs fail the declared-weights
-check. Upstream accepts them because it doesn't check which weights a proof
-used.
+With tensor parallelism, vLLM splits each matrix across several GPUs, and each
+GPU's proofs commit to its shard. Set `tensor_parallel` in the settings file
+to the number of GPUs, and the verifier declares each shard in place of the
+whole matrix ([ADR 0008](docs/decisions/0008-tensor-parallel-shards.md)).
+With Llama 3.1 8B split across two H100s, all 110 proofs passed.
 
 ## Results
 

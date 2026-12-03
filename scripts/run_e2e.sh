@@ -30,7 +30,8 @@
 # checkpoints, CHANGED_MODEL, and the versions of the code and the declared
 # model go into run.json, which the session file reads. RUNS sets the folder
 # that holds the run's folder. KEY_INTERVAL sets the seconds between new
-# weights keys, MAX_MODEL_LEN the longest context vLLM accepts, and DATASET a
+# weights keys, TENSOR_PARALLEL the number of GPUs vLLM splits the model
+# across, MAX_MODEL_LEN the longest context vLLM accepts, and DATASET a
 # ShareGPT file to send in place of random prompts.
 set -euo pipefail
 
@@ -57,6 +58,7 @@ RELAY="${RELAY:-0}"
 RELAY_ARGS="${RELAY_ARGS:-}"
 MAX_AGE="${MAX_AGE:-}"
 KEY_INTERVAL="${KEY_INTERVAL:-}"
+TENSOR_PARALLEL="${TENSOR_PARALLEL:-1}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 DATASET="${DATASET:-}"
 VERIFY_WEIGHTS="${VERIFY_WEIGHTS:-$MODEL}"
@@ -101,6 +103,7 @@ echo "win_probability = $WIN" > "$OUT/settings.toml"
 if [ -n "$MAX_AGE" ]; then echo "max_job_age_s = $MAX_AGE" >> "$OUT/settings.toml"; fi
 if [ "$ATTRIBUTE" = 1 ]; then echo "attribute_gpus = true" >> "$OUT/settings.toml"; fi
 if [ -n "$KEY_INTERVAL" ]; then echo "weights_key_interval_s = $KEY_INTERVAL" >> "$OUT/settings.toml"; fi
+echo "tensor_parallel = $TENSOR_PARALLEL" >> "$OUT/settings.toml"
 verifier_args=()
 [ "$RECORD" = 1 ] && verifier_args+=(--record "$OUT/recording.jsonl")
 $POUW verify --socket "$VERIFIER_SOCKET" --weights "$VERIFY_WEIGHTS"/*.safetensors --settings "$OUT/settings.toml" \
@@ -139,6 +142,7 @@ MINER_NO_MINING=$([ "$NO_MINING" = 1 ] && echo true || echo false) \
   MINER_LOG_GEMM_SHAPES=$([ "$SHAPES" = 1 ] && echo "$OUT/gemm_shapes.jsonl" || true) \
   MINER_LOG_STEPS=$([ "$STEPS" = 1 ] && echo "$OUT/steps.jsonl" || true) \
   vllm serve "$MODEL" --port 8000 --max-model-len "$MAX_MODEL_LEN" --gpu-memory-utilization 0.85 \
+  --tensor-parallel-size "$TENSOR_PARALLEL" \
   "${eager_args[@]}" > "$OUT/vllm.log" 2>&1 &
 pids+=($!)
 vllm_pid=$!
