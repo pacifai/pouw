@@ -123,18 +123,16 @@ class TileCommitter:
         commitment = Commitment(header, tree.root, (claim,))
         commit = {"mining_job": self.job, "root": tree.root.hex(), "products": [claim.to_dict()]}
         answer = self.client.call(CommitmentCall.COMMIT, commit)
-        results = [
-            self.client.call(
-                CommitmentCall.OPEN,
-                {
-                    "commitment": commitment.digest().hex(),
-                    "index": index,
-                    WITHOUT_WEIGHT_ROWS: proofs[index].encode_without_weight_rows(),
-                    "path": [sibling.hex() for sibling in tree.path(index)],
-                },
-            )
+        openings = [
+            {
+                "commitment": commitment.digest().hex(),
+                "index": index,
+                WITHOUT_WEIGHT_ROWS: proofs[index].encode_without_weight_rows(),
+                "path": [sibling.hex() for sibling in tree.path(index)],
+            }
             for index in sorted(set(commitment.picks(self.picks)))
         ]
+        results = self.client.call_each(CommitmentCall.OPEN, openings)
         return {
             "committed": answer["accepted"],
             "reason": answer["reason"],
