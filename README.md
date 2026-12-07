@@ -286,6 +286,111 @@ With other models at 3 prompts a second, Qwen 2.5 7B ran 48% of its linear
 work noisy and Mistral 7B 50%. With recorded chat conversations at 64 in
 flight, Llama 3.1 8B ran 13% noisy and 62% in batches under 1,024 tokens.
 
+### What coverage costs
+
+Three of the plugin's settings raise the noisy share, and each costs serving
+speed. Measured with Llama 3.1 8B on one H100 on 2026-12-07, in vLLM's eager
+mode unless a row says otherwise. Each load ran once.
+
+With 400 prompts of 2,048 tokens sent at once:
+
+| Setting | Noisy | Time |
+|---|---:|---:|
+| Noise off | 0% | 17.6 s |
+| Defaults: 8 noisy calls waiting, batches of 2,048 or 8,192 rows | 20% | 24.8 s |
+| 16 waiting | 37% | 29.2 s |
+| 32 waiting | 57% | 45.6 s |
+| Four batch sizes | 18% | 21.8 s |
+| Four batch sizes, 32 waiting | 56% | 37.7 s |
+
+With the same prompts at 3 per second, which the GPU keeps up with, the
+load takes the same time under every setting, and the wait for a request's
+first token shows the cost:
+
+| Setting | Noisy | Padding added | Median time to first token |
+|---|---:|---:|---:|
+| Noise off | 0% | 0% | 76 ms |
+| Defaults | 60% | 118% | 399 ms |
+| 16 waiting | 67% | 126% | 460 ms |
+| 32 waiting | 81% | 152% | 504 ms |
+| Four batch sizes | 78% | 62% | 357 ms |
+| Four batch sizes, 32 waiting | 88% | 65% | 447 ms |
+| Defaults, in vLLM's default mode | 60% | 93% | 448 ms |
+
+With prompts of 100 to 1,950 tokens and outputs of 26 to 486, 64 in flight:
+
+| Setting | Noisy | Time |
+|---|---:|---:|
+| Noise off | 0% | 37.6 s |
+| Defaults: batches of at least 1,024 tokens | 56% | 74.1 s |
+| At least 256 tokens | 70% | 86.5 s |
+| At least 64 tokens | 79% | 176.9 s |
+
+With outputs of 512 to 1,536 tokens, 32 in flight:
+
+| Setting | Noisy | Time |
+|---|---:|---:|
+| Noise off | 0% | 154.8 s |
+| Defaults | 1% | 158.1 s |
+| At least 256 tokens | 1% | 153.3 s |
+| At least 64 tokens | 12% | 188.6 s |
+| Noise off, in vLLM's default mode | 0% | 61.6 s |
+| Defaults, in vLLM's default mode | 0% | 62.6 s |
+
+The noisy multiplication is far from free on a loaded GPU: each point of
+coverage added about 2.5% to the time of the 400 prompts, and the mixed load
+took twice as long at 56% coverage as with the noise off. Four batch sizes
+are the one setting that raised coverage and lowered the cost. The plugin
+reserves GPU memory for the calls that wait, 0.6 GiB each, and at 64 vLLM
+had none left to start with.
+
+Most of that cost is host time, not GPU time. A second H100 session on
+2026-12-09 timed each GPU stage of a noisy call against the plain call,
+waiting for the GPU after each stage, under the same 400 prompts. A third
+session that day ran the plugin's launch code outside vLLM and replayed the
+same four kernel launches from a CUDA graph, which leaves their GPU time
+alone. For batches of 8,192 rows:
+
+| Weight matrix | Plain | Noisy, in vLLM | Noisy, GPU time alone |
+|---|---:|---:|---:|
+| gate_up_proj, 28,672 × 4,096 | 1.57 ms | 3.96 ms | 1.97 ms |
+| down_proj, 4,096 × 14,336 | 0.88 ms | 3.64 ms | 1.26 ms |
+| qkv_proj, 6,144 × 4,096 | 0.40 ms | 2.30 ms | 0.51 ms |
+| o_proj, 4,096 × 4,096 | 0.30 ms | 1.84 ms | 0.41 ms |
+
+A layer's four multiplications took 3.2 ms plain and 11.7 ms noisy in vLLM,
+3.7 times as long. The four kernels' GPU time was 4.15 ms, 1.24 times the
+plain multiplications in the same test, and the copy of each input into its
+batch buffer adds 0.3 ms. The rest is the host: a noisy call launches four
+kernels from Python, about 1,600 function calls and 30 tensor wrappings,
+which took 0.5 to 1 ms on an idle machine and more inside a busy server.
+Replayed from a graph, the launches took 0.004 ms of host time and gave the
+same bytes.
+
+A trial patch to the plugin, kept with that session and not in this
+repository, replays each layer's launches from a graph over shared buffers.
+Shared buffers also lift the memory cost of waiting calls, so it ran with
+256 waiting. Under the 400 prompts:
+
+| Launches | Noisy | Requests a second |
+|---|---:|---:|
+| Noise off | 0% | 21.8 |
+| Upstream's, defaults | 25% | 16.6 |
+| Upstream's, 32 waiting | 81% | 8.9 |
+| Replayed, 256 waiting | 95% | 12.1 |
+
+With the patch a noisy layer took 5.6 ms in vLLM. Each run was made once.
+The patch records a graph at a layer's first use, and with more than two
+batch sizes that stalled serving mid-load.
+
+vLLM's default mode compiles the model and replays decode steps from CUDA
+graphs, which the plugin serves plain. It decoded 2.5 times as fast as eager
+mode, with none of the decode work noisy. The earlier tables on this page
+are from eager mode.
+
+The prover chooses all of these settings, and a proof doesn't say which were
+in force.
+
 ### 7-bit proofs, v0.1.0
 
 Every number below was measured with upstream's 7-bit proofs, at
