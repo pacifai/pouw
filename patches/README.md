@@ -108,6 +108,20 @@ rule rejects. The verify function itself is unchanged. A verifier that checks
 tiles picked from a commitment needs the hash, to compare with the one the
 prover committed.
 
+## 0007-release-gil-in-verify.patch
+
+Releases Python's global interpreter lock while upstream's verify function,
+and the tile-hash function of 0006, recompute a tile. Both take the header
+and the proof as copies that the library owns, so nothing a Python thread
+does in the meantime can reach them; the lock is taken back before the
+result is returned. The verifier serves each connection on its own thread,
+and with the lock held those threads ran one check at a time. The patch
+builds on 0006, which adds the tile-hash function.
+
+On a ten-core laptop, 32 checks of a 4,096-wide tile took 1.4 s on one thread
+and on eight without the patch. With it they took 0.71 s on two threads,
+0.36 s on four, and 0.25 s on eight.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at
