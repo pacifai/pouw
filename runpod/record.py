@@ -11,6 +11,10 @@ session file to results/sessions/ and the raw runs to runs/. With --coverage,
 it records the coverage runs instead (scripts/record_coverage.sh) and saves
 only the raw runs. Then it terminates the pod. The pod also stops itself after --max-hours, which ends GPU billing.
 
+The pod runs each step on its own, and this script follows the step's log over
+a new connection every POLL_S seconds, so a recording outlasts a connection
+that drops. A pod that stops itself loses its disk, and the runs with it.
+
 Reads RUNPOD_API_KEY and POUW_SSH_KEY from the shell or the repo's .env.
 Run with: uv run runpod/record.py
 Exit: 0 done, 1 a prerequisite is missing, 2 renting failed, 3 the pod failed.
@@ -20,6 +24,7 @@ import argparse
 import io
 import os
 import secrets
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -29,6 +34,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fabric import Connection
+from invoke.exceptions import CommandTimedOut
+from paramiko.ssh_exception import SSHException
 from runpod.cli.utils.rp_info import get_pod_ssh_ip_port
 
 import runpod
@@ -40,6 +47,11 @@ SESSIONS = ROOT / "results" / "sessions"
 IMAGE = "nvidia/cuda:13.0.3-devel-ubuntu24.04"
 HOST_CUDA_VERSIONS = ["13.0", "13.1", "13.2"]
 SSH_WAIT_S = 900
+POLL_S = 30
+# A command over a dropped connection can wait forever, so each gets this long.
+CALL_TIMEOUT_S = 60
+FETCH_WAIT_S = 900
+UNREACHABLE = (OSError, EOFError, SSHException, CommandTimedOut)
 SETUP_TIMEOUT_S = 7200
 RECORD_TIMEOUT_S = 5400
 # The CUDA image has no SSH server. The start command installs one, and first
@@ -66,14 +78,68 @@ def fail(message, code):
     sys.exit(code)
 
 
-def connect(host, port, key):
-    return Connection(
-        host,
-        user="root",
-        port=port,
-        connect_timeout=15,
-        connect_kwargs={"key_filename": key, "look_for_keys": False, "allow_agent": False},
-    )
+class Pod:
+    """A rented pod's ssh address. Every call opens its own connection."""
+
+    def __init__(self, host, port, key):
+        self.host, self.port, self.key = host, port, key
+
+    def connection(self):
+        return Connection(
+            self.host,
+            user="root",
+            port=self.port,
+            connect_timeout=15,
+            connect_kwargs={"key_filename": self.key, "look_for_keys": False, "allow_agent": False},
+        )
+
+    def run(self, command):
+        """A short command's output. Raises if the command fails."""
+        with self.connection() as conn:
+            return conn.run(command, hide=True, timeout=CALL_TIMEOUT_S).stdout
+
+    def run_until(self, deadline, command):
+        return until(deadline, lambda: self.run(command))
+
+    def follow(self, name, command, timeout_s):
+        """Runs a step detached on the pod and prints its log. Returns its exit status, or None after timeout_s."""
+        log, status = f"/root/{name}.log", f"/root/{name}.exit"
+        step = shlex.quote(f"({command}); echo $? > {status}")
+        deadline = time.monotonic() + timeout_s
+        self.run_until(deadline, f"[ -e {log} ] || nohup bash -c {step} > {log} 2>&1 < /dev/null &")
+        shown = 0
+        while time.monotonic() < deadline:
+            time.sleep(POLL_S)
+            try:
+                exited = self.run(f"cat {status} 2>/dev/null || true").strip()
+                lines = self.run(f"tail -n +{shown + 1} {log}")
+            except UNREACHABLE as err:
+                print(f"  the pod can't be reached ({reason(err)}); the step runs on", flush=True)
+                continue
+            whole = lines[: lines.rfind("\n") + 1] if not exited else lines
+            shown += whole.count("\n")
+            print(whole, end="", flush=True)
+            if exited:
+                return int(exited)
+        return None
+
+
+def reason(err):
+    return (str(err).splitlines() or [type(err).__name__])[0]
+
+
+def until(deadline, call):
+    """call()'s result, tried again every POLL_S while the pod can't be reached, until the deadline."""
+    while True:
+        try:
+            return call()
+        except FileNotFoundError:
+            raise
+        except UNREACHABLE as err:
+            if time.monotonic() >= deadline:
+                raise
+            print(f"  the pod can't be reached ({reason(err)}); trying again", flush=True)
+            time.sleep(POLL_S)
 
 
 def confirm_price(args):
@@ -120,7 +186,7 @@ def rent(args):
 
 
 def wait_for_ssh(pod_id, key):
-    """Returns a connection once the pod answers over ssh, or None after SSH_WAIT_S."""
+    """Returns the pod once it answers over ssh, or None after SSH_WAIT_S."""
     say("waiting for ssh")
     deadline = time.monotonic() + SSH_WAIT_S
     try:
@@ -128,18 +194,18 @@ def wait_for_ssh(pod_id, key):
     except TimeoutError as err:
         print(err)
         return None
-    conn = connect(host, port, key)
+    pod = Pod(host, port, key)
     while time.monotonic() < deadline:
         try:
-            conn.run("true", hide=True)
+            pod.run("true")
             print(f"ssh -i {key} -p {port} root@{host}")
-            return conn
+            return pod
         except Exception:
             time.sleep(10)
     return None
 
 
-def ship(conn):
+def ship(pod):
     """Copies every file git would track, committed or not, to POD_REPO, with the commit in .commit."""
     say("copying this working tree")
     listed = subprocess.run(
@@ -157,9 +223,10 @@ def ship(conn):
         info = tarfile.TarInfo(".commit")
         info.size = len(commit)
         tar.addfile(info, io.BytesIO(commit))
-    archive.seek(0)
-    conn.put(archive, "/root/pouw.tar.gz")
-    conn.run(f"mkdir -p {POD_REPO} && tar xzf /root/pouw.tar.gz -C {POD_REPO}", hide=True)
+    with pod.connection() as conn:
+        archive.seek(0)
+        conn.put(archive, "/root/pouw.tar.gz")
+    pod.run(f"mkdir -p {POD_REPO} && tar xzf /root/pouw.tar.gz -C {POD_REPO}")
 
 
 def commit_id():
@@ -169,12 +236,13 @@ def commit_id():
     ).stdout.strip()
 
 
-def fetch(conn, stamp, with_session=True):
+def fetch(pod, stamp, with_session=True):
     """Downloads the raw runs and logs, then the session file. Returns the session file's path, or None."""
     runs = ROOT / "runs" / stamp
     runs.mkdir(parents=True, exist_ok=True)
-    conn.run("tar czf /root/runs.tar.gz -C /root runs runs-*.log", hide=True)
-    conn.get("/root/runs.tar.gz", str(runs / "runs.tar.gz"))
+    deadline = time.monotonic() + FETCH_WAIT_S
+    pod.follow("pack", "cd /root && tar czf runs.tar.gz runs runs-*.log setup.log record.log", FETCH_WAIT_S)
+    until(deadline, lambda: download(pod, "/root/runs.tar.gz", runs / "runs.tar.gz"))
     with tarfile.open(runs / "runs.tar.gz") as tar:
         tar.extractall(runs, filter="data")
     (runs / "runs.tar.gz").unlink()
@@ -184,12 +252,17 @@ def fetch(conn, stamp, with_session=True):
     SESSIONS.mkdir(parents=True, exist_ok=True)
     session = SESSIONS / f"{stamp}.json"
     try:
-        conn.get(POD_SESSION, str(session))
+        until(deadline, lambda: download(pod, POD_SESSION, session))
     except Exception as err:
         session.unlink(missing_ok=True)
         print(f"no session file ({err}); rebuild it from {runs.relative_to(ROOT)} with python -m pouw session")
         return None
     return session
+
+
+def download(pod, remote, local):
+    with pod.connection() as conn:
+        conn.get(remote, str(local))
 
 
 def record(args):
@@ -198,32 +271,32 @@ def record(args):
     print(f"pod {pod_id}")
     stamp = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}"
     try:
-        conn = wait_for_ssh(pod_id, args.key)
-        if conn is None:
+        pod = wait_for_ssh(pod_id, args.key)
+        if pod is None:
             fail(f"pod {pod_id} never answered over ssh", 2)
-        ship(conn)
+        ship(pod)
         say("building upstream and downloading the model")
-        if conn.run(f"bash {POD_REPO}/scripts/setup_pod.sh", warn=True, timeout=SETUP_TIMEOUT_S).exited != 0:
-            fail("setup_pod.sh failed (see above)", 3)
+        if pod.follow("setup", f"bash {POD_REPO}/scripts/setup_pod.sh", SETUP_TIMEOUT_S) != 0:
+            fail("setup_pod.sh failed or ran out of time (see above)", 3)
         say("recording")
         if args.coverage:
             command = f"bash {POD_REPO}/scripts/record_coverage.sh"
         else:
             command = f"bash {POD_REPO}/scripts/record_session.sh {POD_SESSION}{' --shapes' if args.shapes else ''}"
-        recorded = conn.run(command, warn=True, timeout=RECORD_TIMEOUT_S)
-        session = fetch(conn, stamp, with_session=not args.coverage)
+        recorded = pod.follow("record", command, RECORD_TIMEOUT_S)
+        session = fetch(pod, stamp, with_session=not args.coverage)
     finally:
         terminate(pod_id)
     say("recorded")
     if args.coverage:
-        if recorded.exited != 0:
-            fail("a coverage run failed (see above)", 3)
+        if recorded != 0:
+            fail("a coverage run failed or ran out of time (see above)", 3)
         return
     if session is None:
         fail("the session file is missing (see above)", 3)
     print(f"  {session.relative_to(ROOT)}")
-    if recorded.exited != 0:
-        fail("a run failed and is missing from the session (see above)", 3)
+    if recorded != 0:
+        fail("a run failed or ran out of time, and is missing from the session (see above)", 3)
 
 
 def terminate(pod_id):
