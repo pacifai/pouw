@@ -43,14 +43,6 @@ record the result in the README or a decision record.
   activations behind them take until a commitment closes? Arithmetic says
   about 1.3 MB per token for Llama 3.1 8B.
 
-- [ ] **Check proofs on every core.** Upstream's verify function, and the
-  tile-hash function beside it, hold Python's global interpreter lock: 32
-  tiles took 1.4 s on one thread and on eight. A patch that releases the
-  lock around both would let the verifier's threads run in parallel. The
-  weight rows' noise depends only on the weights key and the matrix, and
-  upstream recomputes it for every proof; how much of the 0.04 s to 0.15 s
-  a tile it takes is unmeasured.
-
 - [ ] **How long should a job last for committed tiles?** A commitment
   opens 4,414 tiles whatever its size, about 160 MB and 5.4 minutes of one
   verifier core for Llama 3.1 8B, so a longer job costs the verifier less
