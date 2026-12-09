@@ -1,7 +1,7 @@
 """The declared model's weights, and the check that a proof used one of them.
 
-A proof commits to its whole weight matrix through a Merkle root keyed by the
-job, so a matching root covers every byte of the matrix.
+A proof commits to its whole weight matrix through two Merkle roots keyed by
+a weights key, so matching roots cover every code and scale of the matrix.
 """
 
 from __future__ import annotations
@@ -11,77 +11,97 @@ import threading
 from concurrent.futures import Future
 from pathlib import Path
 
-import numpy as np
 from safetensors import safe_open
 
-from ..upstream import matrix_root
+from ..upstream import EncodedMatrix, WeightsKey
 
 # Projections vLLM fuses into one tensor, with the parts' rows stacked in this order.
 FUSED = {
     "self_attn.qkv_proj": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
     "mlp.gate_up_proj": ["mlp.gate_proj", "mlp.up_proj"],
 }
-# Jobs whose Merkle roots stay cached, each with one entry per declared matrix shape.
-CACHED_JOBS = 256
-_LAYER = re.compile(r"^(model\.layers\.\d+)\.(.+)\.weight$")
-
-
-def fuse_like_vllm(tensors: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """Replace each complete group of int8 parts with the fused tensor vLLM builds, in place."""
-    layers = {m.group(1) for name in tensors if (m := _LAYER.match(name))}
-    for layer in sorted(layers):
-        for fused, parts in FUSED.items():
-            names = [f"{layer}.{p}.weight" for p in parts]
-            if all(n in tensors for n in names):
-                tensors[f"{layer}.{fused}.weight"] = np.concatenate([tensors.pop(n) for n in names], axis=0)
-    return tensors
+# Weights keys whose Merkle roots stay cached, each with one entry per declared matrix shape.
+CACHED_WEIGHTS_KEYS = 16
+BF16 = "BF16"
 
 
 class DeclaredWeights:
-    """Int8 weight matrices, each stored as vLLM holds it: (output features, input features)."""
+    """The weight matrices of the model's transformer layers, encoded as the plugin commits them.
 
-    def __init__(self, tensors: dict[str, np.ndarray]):
-        self.tensors = {
-            name: np.ascontiguousarray(t) for name, t in tensors.items() if t.dtype == np.int8 and t.ndim == 2
-        }
-        self._shapes = {t.shape for t in self.tensors.values()}
-        self._roots: dict[tuple[bytes, int, int], Future[dict[bytes, str]]] = {}
+    Each is stored as vLLM holds it: (output features, input features).
+    """
+
+    LAYER = re.compile(r"^(model\.layers\.\d+)\.(.+)\.weight$")
+
+    def __init__(self, matrices: dict[str, EncodedMatrix]):
+        self.matrices = matrices
+        self._shapes = {m.shape for m in matrices.values()}
+        self._roots: dict[tuple[WeightsKey, int, int], Future[dict[tuple[bytes, bytes], str]]] = {}
         self._lock = threading.Lock()
 
     @classmethod
+    def encode(cls, tensors: dict[str, object], fuse: bool = True) -> DeclaredWeights:
+        """Declares float matrices, as NumPy arrays or PyTorch tensors, by their names in a checkpoint."""
+        matrices = {name: EncodedMatrix.encode(t) for name, t in tensors.items()}
+        return cls(cls.fuse_like_vllm(matrices) if fuse else matrices)
+
+    @classmethod
     def from_safetensors(cls, paths: list[Path], fuse: bool = True) -> DeclaredWeights:
-        # Read only the int8 tensors: NumPy can't hold the checkpoint's bf16 and fp8 ones.
-        tensors: dict[str, np.ndarray] = {}
+        matrices = {}
         for path in paths:
-            with safe_open(str(path), framework="np") as f:
+            with safe_open(str(path), framework="pt") as f:
                 for name in f.keys():
-                    if f.get_slice(name).get_dtype() == "I8":
-                        tensors[name] = f.get_tensor(name)
-        return cls(fuse_like_vllm(tensors) if fuse else tensors)
+                    if cls.declares(name, f.get_slice(name)):
+                        matrices[name] = EncodedMatrix.encode(f.get_tensor(name))
+        return cls(cls.fuse_like_vllm(matrices) if fuse else matrices)
+
+    @classmethod
+    def declares(cls, name: str, tensor) -> bool:
+        """Whether a checkpoint's tensor, as safetensors describes it, is a matrix of a transformer layer.
+
+        Raises ValueError for one that isn't bf16: the plugin would still prove
+        it, and the verifier can't tell how vLLM would round it.
+        """
+        if not cls.LAYER.match(name) or len(tensor.get_shape()) != 2:
+            return False
+        if tensor.get_dtype() != BF16:
+            raise ValueError(f"{name} is {tensor.get_dtype()}, and only a bf16 checkpoint can be declared")
+        return True
+
+    @classmethod
+    def fuse_like_vllm(cls, matrices: dict[str, EncodedMatrix]) -> dict[str, EncodedMatrix]:
+        """Replace each complete group of parts with the fused matrix vLLM builds, in place."""
+        layers = {m.group(1) for name in matrices if (m := cls.LAYER.match(name))}
+        for layer in sorted(layers):
+            for fused, parts in FUSED.items():
+                names = [f"{layer}.{p}.weight" for p in parts]
+                if all(n in matrices for n in names):
+                    matrices[f"{layer}.{fused}.weight"] = EncodedMatrix.stack([matrices.pop(n) for n in names])
+        return matrices
 
     def has_shape(self, n: int, k: int) -> bool:
         return (n, k) in self._shapes
 
-    def match(self, key: bytes, n: int, k: int, root: bytes) -> str | None:
-        """Name of the declared (n, k) matrix whose root under key is root, if any."""
+    def match(self, key: WeightsKey, n: int, k: int, roots: tuple[bytes, bytes]) -> str | None:
+        """Name of the declared (n, k) matrix whose roots under key are roots, if any."""
         cache_key = (key, n, k)
         with self._lock:
-            roots = self._roots.get(cache_key)
-            first = roots is None
+            names = self._roots.get(cache_key)
+            first = names is None
             if first:
-                roots = self._roots[cache_key] = Future()
-                self._forget_old_jobs()
+                names = self._roots[cache_key] = Future()
+                self._forget_old_keys()
         if first:
             try:
-                roots.set_result({matrix_root(t, key): name for name, t in self.tensors.items() if t.shape == (n, k)})
+                names.set_result({m.roots(key): name for name, m in self.matrices.items() if m.shape == (n, k)})
             except BaseException as e:
                 with self._lock:
-                    if self._roots.get(cache_key) is roots:
+                    if self._roots.get(cache_key) is names:
                         del self._roots[cache_key]
-                roots.set_exception(e)
+                names.set_exception(e)
                 raise
-        return roots.result().get(root)
+        return names.result().get(roots)
 
-    def _forget_old_jobs(self) -> None:
-        while len(self._roots) > CACHED_JOBS * len(self._shapes):
+    def _forget_old_keys(self) -> None:
+        while len(self._roots) > CACHED_WEIGHTS_KEYS * len(self._shapes):
             del self._roots[next(iter(self._roots))]

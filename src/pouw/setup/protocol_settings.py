@@ -15,15 +15,18 @@ from ..upstream import Target
 
 JOB_INTERVAL_S = 5.0
 MAX_JOB_AGE_S = 15.0
+WEIGHTS_KEY_INTERVAL_S = 300.0
 
 
 @dataclass(frozen=True)
 class ProtocolSettings:
-    # Chance that one of the GPU prover's tiles wins, at inner dimension target_k.
-    win_probability: float = 1e-4
+    # Chance that one of the GPU prover's tiles wins, at inner dimension target_k. At the
+    # default, a fully loaded H100 wins about once in four seconds.
+    win_probability: float = 1e-9
     target_k: int = 4096
     job_interval_s: float = JOB_INTERVAL_S
     max_job_age_s: float = MAX_JOB_AGE_S
+    weights_key_interval_s: float = WEIGHTS_KEY_INTERVAL_S
     # Give each self-reported GPU ID its own jobs.
     attribute_gpus: bool = False
 

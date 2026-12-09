@@ -3,18 +3,33 @@
 Open work, most important first. When an item is done, delete it here and
 record the result in the README or a decision record.
 
-- [ ] **Move to upstream's 8-bit floating-point scheme.** Upstream's fp8
-  plugin, pearl-research-labs/pearl#311, serves any bf16 checkpoint and
-  proves every dense layer whose shape it supports, including the layers the
-  7-bit checkpoint keeps in fp8, such as `down_proj`. It replaces the 7-bit
-  path, so most of `src/pouw/upstream/` changes: proofs open 8-bit codes and
-  a bf16 scale per 8 values, each job carries a short chain of headers,
-  ranks are fixed at 32, and each job sets its own tile size. The verifier
-  has to convert the declared bf16 weights as the plugin does, credit each
-  proof with its own tile's multiply-adds, and pin each GPU's device type,
-  since the device the proof names sets the acceptance rules. The plugin
-  drops some winning tiles under an extra acceptance rule, so the work
-  estimate undercounts by a factor to measure.
+- [ ] **Make proofs cheaper for the GPU.** Each proof costs about 0.4 s of
+  serving on an H100, so the default win probability keeps proofs rare, and a
+  work estimate needs an hour to settle within about 3%. The plugin builds
+  and checks each proof inside vLLM's engine process. With the 7-bit plugin,
+  building proof trees outside Python's global interpreter lock cut the cost
+  by a third.
+
+- [ ] **Does the prover hold the whole declared model?** A proof binds one
+  matrix, any declared matrix earns the same credit, and tensors the plugin
+  doesn't prove never appear. Comparing each matrix's share of accepted
+  proofs with its share of the model's multiply-adds is one starting idea;
+  having each job's random value pick the matrices that count is another.
+  Rerunning requests, as inference recomputation does, covers the tensors no
+  proof names.
+
+- [ ] **How much of a tile's work can be done before its job?** Both sides'
+  noise bases come from the weights key, which lasts up to 20 minutes, so
+  only the activation side's commitment and 32 noise coefficients per row
+  wait for the job. That a tile still costs its full multiply-adds rests on
+  upstream's acceptance rule for winning tiles, which pouw applies but
+  hasn't examined.
+
+- [ ] **Prove mixture-of-experts layers.** The fp8 plugin proves only the
+  first grouped multiplication of such a layer, and its proofs carry a
+  routing witness. The verifier rejects them. Supporting them means checking
+  the witness, declaring the stacked expert matrix, and crediting each
+  expert.
 
 - [ ] **Commit to every tile, and let the verifier pick.** Today a tile gets a
   proof when its own hash falls below the target, so inputs crafted to make
@@ -48,21 +63,13 @@ record the result in the README or a decision record.
   way the engine does and keep a root for each slice. The fp8 plugin already
   commits per slice under tensor, data, and expert parallelism.
 
-- [ ] **Keep the verifier up with the GPUs.** The verifier hashes every
-  declared matrix of a proof's shape again for each new job, 3.76 GB for a
-  `gate_up_proj` proof, and on a pod its verdicts lagged proofs by up to
-  20 s, so honest proofs failed the on-time check. Each added GPU adds jobs.
-  Comparing the opened columns with each candidate and hashing only the match
-  cuts the hashing by 4.5 to 11 times on the recorded runs. In the fp8 scheme,
-  the weights' key changes only every few jobs.
-
-- [ ] **Make proofs cheaper for the GPU.** `patches/0001`, proposed upstream
-  as pearl-research-labs/pearl#473, builds proof trees with Python's global
-  interpreter lock released, which cut inference with proofs from 3.5 to 2.3
-  times plain inference. The noisy multiplication alone costs 1.3 times. The
-  rest comes from building each proof inside vLLM's engine process. The fp8
-  plugin builds proofs differently, so measure it again after the move before
-  choosing a fix.
+- [ ] **Keep the verifier up with the GPUs.** With 7-bit proofs the verifier
+  hashed every declared matrix of a proof's shape for each new job, and on a
+  pod its verdicts lagged proofs by up to 20 s, so honest proofs failed the
+  on-time check. With fp8 proofs it hashes once per weights key, every five
+  minutes, and on an H100's host the oldest honest proof arrived 6 s into
+  its job. Upstream's verify takes about 0.2 s per proof with Python's lock
+  held, so one verifier process checks about five proofs a second.
 
 - [ ] **Sign the GPU's ID.** The GPU reports its own ID, so per-GPU
   attribution holds only against an honest host. In confidential computing
@@ -76,9 +83,8 @@ record the result in the README or a decision record.
 
 - [ ] **Does upstream's noise satisfy the paper's assumptions?** The paper
   assumes uniformly random noise of a fixed rank over a finite field.
-  Upstream's 7-bit noise has one factor with a single +1 and −1 per column,
-  another with small integers, and uses plain integer arithmetic, and the fp8
-  scheme adds noise before rounding.
+  Upstream's fp8 scheme adds noise of rank 32 before rounding to 8-bit
+  floating point, with the noise bases fixed by the weights key.
 
 - [ ] **Can a proof show that its inputs came from real requests?** A proof
   shows that a multiplication used the declared weights, not where its

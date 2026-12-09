@@ -1,6 +1,7 @@
 # 0002: Fresh jobs with a 15-second maximum age
 
-**Status:** accepted
+**Status:** accepted. [ADR 0006](0006-verifier-made-weights-keys.md) moves the
+random value to the header's Merkle-root field.
 
 ## Context
 
