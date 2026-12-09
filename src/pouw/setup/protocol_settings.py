@@ -7,6 +7,7 @@ the file keep their defaults.
 
 from __future__ import annotations
 
+import math
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -15,6 +16,8 @@ from ..upstream import Target
 
 JOB_INTERVAL_S = 5.0
 MAX_JOB_AGE_S = 15.0
+# The TOML types each setting accepts. A whole number is a valid float setting.
+TOML_TYPES = {"float": (float, int), "int": (int,), "bool": (bool,)}
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,17 @@ class ProtocolSettings:
     # Give each self-reported GPU ID its own jobs.
     attribute_gpus: bool = False
 
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if type(value) not in TOML_TYPES[f.type]:
+                raise ValueError(f"{f.name} is {value!r}; it takes a {f.type}")
+        if not 0 < self.win_probability <= 1:
+            raise ValueError(f"win_probability is {self.win_probability}; it takes a chance above 0, up to 1")
+        for name in ("target_k", "job_interval_s", "max_job_age_s"):
+            if not 0 < getattr(self, name) < math.inf:
+                raise ValueError(f"{name} is {getattr(self, name)}; it takes a positive, finite number")
+
     @classmethod
     def load(cls, path: Path | None) -> ProtocolSettings:
         if path is None:
@@ -36,7 +50,10 @@ class ProtocolSettings:
         unknown = sorted(set(values) - set(known))
         if unknown:
             raise ValueError(f"{path}: unknown settings {', '.join(unknown)}; known: {', '.join(known)}")
-        return cls(**values)
+        try:
+            return cls(**values)
+        except ValueError as e:
+            raise ValueError(f"{path}: {e}") from e
 
     def target(self) -> Target:
         return Target.for_win_probability(self.win_probability, self.target_k)
