@@ -9,6 +9,7 @@ import pytest
 from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
 from pouw.record.recorder import Recorder, load, replay
+from pouw.record.session import CheatLabels
 from pouw.setup.declared_weights import DeclaredWeights
 from pouw.upstream import JobHeader, PluginCall, Target
 from pouw.verifier.checks import Verifier
@@ -70,6 +71,18 @@ def test_replay_matches_live_verdicts_at_the_age_limit_and_after_jobs_are_forgot
     replayed = replay(load(tmp_path / "session.jsonl"), weights)
     assert [(v.accepted, v.reason) for v in replayed] == [(r["accepted"], r["reason"]) for r in live]
     assert [v.check for v in replayed] == [None, "on_time", "on_time", "issued_job"]
+
+
+def test_submission_that_is_not_an_object_replays_as_a_rejection_with_no_cheat_label(tmp_path):
+    Bt = np.random.default_rng(1).integers(-63, 64, size=(256, K), dtype=np.int8)
+    weights = DeclaredWeights({"model.layers.0.self_attn.o_proj.weight": Bt})
+    service = VerifierService(Verifier(JobIssuer(Target.for_win_probability(WIN, K), 60, 60), weights))
+    Recorder(tmp_path / "session.jsonl").attach(service, WIN)
+    live = service.dispatch(PluginCall.SUBMIT_PROOF, [1])
+    recording = load(tmp_path / "session.jsonl")
+    (replayed,) = replay(recording, weights)
+    assert (replayed.accepted, replayed.reason) == (live["accepted"], live["reason"]) == (False, replayed.reason)
+    assert CheatLabels(tmp_path / "no-cheats.jsonl").label(recording.submissions[0][1]) is None
 
 
 def test_recording_without_settings_is_an_error(tmp_path):
