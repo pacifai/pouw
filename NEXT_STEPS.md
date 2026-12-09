@@ -13,6 +13,16 @@ record the result in the README or a decision record.
   patch stalls when it records a graph under load, and the launch code is
   upstream's to change.
 
+- [ ] **What credit should a verifier require of a GPU?** Credit is a floor
+  on noisy work. On an H100 under MPS, made-up prompts showed all the credit
+  they earn alone, 9 × 10¹³ multiply-adds a second, while a training job
+  that fills the GPU kept 60% of its speed beside them (README). The noisy
+  kernels' GPU time allows about 4 × 10¹⁴, so a required credit bounds what
+  else a GPU did only once the plugin's launches let a server approach that
+  (first item). Until then, which settings and which load make an honest
+  server reach a given bar, and what does it cost them? One process doing
+  both jobs is unmeasured.
+
 - [ ] **Make proofs cheaper for the GPU.** Each proof costs about 0.4 s of
   serving on an H100, so the default win probability keeps proofs rare, and a
   work estimate needs an hour to settle within about 3%. Skipping the
@@ -36,8 +46,26 @@ record the result in the README or a decision record.
   noise bases come from the weights key, which lasts up to 20 minutes, so
   only the activation side's commitment and 32 noise coefficients per row
   wait for the job. That a tile still costs its full multiply-adds rests on
-  upstream's acceptance rule for winning tiles, which pouw applies but
-  hasn't examined.
+  upstream's acceptance rule for winning tiles. A search over fifteen kinds
+  of structured activations found none cheaper (README), at an inner
+  dimension of 1,024 on the CPU. Structured weights, larger dimensions, and
+  the B200's format, where the noise is half the signal, are untested.
+
+- [ ] **Does upstream's acceptance rule match its paper?** The paper lists
+  four checks: entry liveness, a noise floor, tamed products, and a cap of
+  1/16 on unpredictable summands. The pinned code
+  (`zk-pow/src/v4/api/jackpot_policy.rs`) drops tamed products, adds a
+  per-row noise coverage check, and caps unpredictable summands at 1/20.
+  The paper calls the implementation authoritative. Tamed products was its
+  answer to activation rows aligned with weight rows; copies of weight rows
+  cost the full multiplication in the search above, which is one test of
+  the replacement and not an argument for it.
+
+- [ ] **Hide the activations an opening shows.** A proof opens four rows of
+  activations to the verifier in the clear, and committed tiles opens 4,414
+  tiles for each commitment. Upstream hides them behind a zero-knowledge
+  proof of the same check (`zk-pow/src/v4/api/zk.rs`), which pouw doesn't
+  use. What does that proof cost the prover and the verifier?
 
 - [ ] **Prove mixture-of-experts layers.** The fp8 plugin proves only the
   first grouped multiplication of such a layer, and its proofs carry a
