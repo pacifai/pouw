@@ -3,16 +3,26 @@
 Open work, most important first. When an item is done, delete it here and
 record the result in the README or a decision record.
 
+- [ ] **Launch the noisy multiplication without Python's cost.** On an H100
+  a layer's four multiplications take 3.7 times as long noisy as plain
+  inside vLLM, and 1.24 times in GPU time alone (README). The difference is
+  host time: four kernel launches from Python for each call, a copy of the
+  input, and bookkeeping on a second thread. A trial patch that replays the
+  launches from CUDA graphs brought a layer from 11.7 ms to 5.6 ms, of which
+  the GPU needs 4.5 ms. What takes the last millisecond is unmeasured, the
+  patch stalls when it records a graph under load, and the launch code is
+  upstream's to change.
+
 - [ ] **Make proofs cheaper for the GPU.** Each proof costs about 0.4 s of
   serving on an H100, so the default win probability keeps proofs rare, and a
   work estimate needs an hour to settle within about 3%. Skipping the
   plugin's own check of each proof (`patches/0005`) halves that. For the
   0.2 s left, the plugin took 0.02 s to build a proof and 0.18 s to send it
-  and wait for the verifier's answer, on a side thread, with the verifier on
-  the same pod. What slows serving during that wait is unmeasured: the
-  candidates are Python's global interpreter lock while the proof is encoded,
-  and the verifier's use of the pod's CPU. With the 7-bit plugin, building
-  proof trees outside the lock cut the cost by a third.
+  and wait for the verifier's answer, on a side thread. The verifier's use
+  of the pod's CPU is not the cause: with the verifier and vLLM on separate
+  cores a proof still cost 0.21 s. What holds vLLM up during that wait is
+  unmeasured; Python's global interpreter lock while the proof is encoded is
+  the candidate left.
 
 - [ ] **Does the prover hold the whole declared model?** A proof binds one
   matrix, any declared matrix earns the same credit, and tensors the plugin
@@ -55,13 +65,14 @@ record the result in the README or a decision record.
   repeat a multiplication bit for bit, so that a prover recomputes picked
   tiles in place of holding them?
 
-- [ ] **Let more noisy calls wait at once.** The plugin starts a noisy call
-  only while fewer than eight earlier ones wait for their results, which
-  turned away 41% of the work at 3 prompts a second and 74% with 400 prompts
-  sent at once. The plugin reserves GPU memory for the waiting calls, and at
-  a limit of 256 it reserved 163 GiB and vLLM could not start. A limit
-  between the two, such as 32, is unmeasured, and so is its cost in serving
-  speed.
+- [ ] **Choose the plugin's settings for coverage.** Three settings raised
+  the noisy share on an H100: 16 or 32 noisy calls waiting at once in place
+  of 8, four batch sizes in place of two, and a minimum batch of 256 or 64
+  tokens in place of 1,024. The README gives what each bought and cost. A
+  limit of 64 reserved 42 GiB and vLLM could not start. Which of them should
+  `scripts/run_e2e.sh` set, and should the verifier's operator require
+  them? The prover chooses them today, and nothing tells the verifier which
+  it chose.
 
 - [ ] **Count padding apart from useful work.** The plugin pads each noisy
   batch to 2,048 or 8,192 rows and proves the padding, which doubled the
@@ -83,10 +94,13 @@ record the result in the README or a decision record.
   second of noisy multiplication.
 
 - [ ] **Prove decode steps.** Decode adds one row per running request to each
-  multiplication, so its batches fall below the 1,024 tokens the plugin needs,
-  and vLLM replays most of them from CUDA graphs, which skip the noisy path.
-  Both have to change to prove decode, which was 61% of the work in the
-  decode-heavy coverage run.
+  multiplication, so its batches fall below the 1,024 tokens the plugin
+  needs. A minimum of 64 tokens covered 12% of a decode-heavy load, 19%
+  slower. vLLM's default mode replays decode from CUDA graphs, which the
+  plugin leaves plain: none of that load's decode was noisy, and it ran 2.5
+  times as fast as without the graphs. Covering decode at vLLM's default
+  speed needs the plugin's noisy path inside the graphs, which is upstream's
+  to build.
 
 - [ ] **Run a model too large for one GPU.** The verifier declares each
   tensor-parallel shard of a matrix, and Llama 3.1 8B split across two H100s
