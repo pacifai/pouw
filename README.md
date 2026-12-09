@@ -391,6 +391,79 @@ are from eager mode.
 The prover chooses all of these settings, and a proof doesn't say which were
 in force.
 
+### What credit leaves unaccounted
+
+Credit counts the noisy work a GPU did. It doesn't say what the GPU did
+with the rest of its time, and no check ties a proof's activations to a
+request. On an H100 on 2026-12-09, vLLM earned credit from made-up prompts
+of exactly one batch size, with one output token, while a second process on
+the same GPU trained a LoRA copy of the same checkpoint by policy gradient:
+16 sampled completions and one update at a time.
+
+| Made-up prompts a second | Credit shown, multiply-adds a second | Training speed kept |
+|---|---:|---:|
+| None | 0 | 100%, 1.34 updates a second |
+| 1 | 1.2 × 10¹³ | 100% |
+| 2 | 2.2 × 10¹³ | 97% |
+| 3 | 3.3 × 10¹³ | 98% |
+| 5 | 3.3 × 10¹³ | 99% |
+| 8 | 3.6 × 10¹³ | 93% |
+| 400 at once | 3.0 × 10¹³ | 82% |
+
+By the same count, which includes padding, honest servers at the default
+settings showed 5.4 × 10¹³ to 6.1 × 10¹³ fully loaded and 8.2 × 10¹³ at 3
+prompts a second, and the made-up prompts with no training beside them
+showed 9.1 × 10¹³. So the training kept 93% of its speed while the GPU
+showed about 60% of a fully loaded honest server's credit, and nothing in
+the proofs tells the two apart from an honest server at a lighter load.
+The training's reward went from 0.03 to 1.00 within 55 updates.
+
+Each row ran once, for two minutes. That training job is light on the GPU,
+with much of its time in Python. A later session the same day used one that
+fills the GPU: each update is a forward and backward pass of next-token
+loss over 2,048 tokens, 5.7 updates a second alone. It ran beside the same
+made-up prompts under time slicing, and under MPS, which runs both
+processes' kernels at once:
+
+| Sharing | Made-up prompts | Credit shown | Training speed kept |
+|---|---|---:|---:|
+| Time slicing | 2 a second | 1.3 × 10¹³ | 85% |
+| Time slicing | 5 a second | 2.0 × 10¹³ | 71% |
+| Time slicing | 600 at once | 2.4 × 10¹³ | 57% |
+| MPS | 2 a second | 2.8 × 10¹³ | 92% |
+| MPS | 5 a second | 6.3 × 10¹³ | 80% |
+| MPS | 600 at once | 9.2 × 10¹³ | 60% |
+
+The made-up prompts alone showed 8.7 × 10¹³ to 9.9 × 10¹³. Under time
+slicing, credit cost the training at least its share of that. Under MPS the
+GPU showed all of it and still trained at 60% of full speed, because
+serving noisy work doesn't fill the GPU: the noisy kernels' GPU time allows
+about 4.3 × 10¹⁴ multiply-adds a second at 8,192 rows, and the plugin's
+host-side launches hold it to a quarter of that (see "What coverage
+costs"). Each row ran once; credit over the four quarters of a run varied
+by about 10%.
+
+Credit is therefore a floor on the noisy work. The GPU's remaining time is
+bounded only if the required credit is near what the hardware can do, and
+the plugin reaches a quarter of that fully loaded with made-up prompts, and
+less when it serves.
+
+A search for activations that earn credit cheaply found none. Fifteen kinds
+of structured activations, among them all zeros, identical rows, low rank,
+sparse, and copies of weight rows, went through a bit-exact copy of
+upstream's H100 arithmetic on the CPU, 2,048 tiles each at an inner
+dimension of 1,024. Twelve passed upstream's acceptance rule on every tile,
+and the three sparse kinds lost between 3% and half of their tiles to it.
+Every kind needed every multiply-add of the tiles that passed:
+on an H100 the noise is as large as the signal and drawn anew for each row
+and commitment, so the noisy activations are full rank whatever the
+activations are. Made-up activations cost a prover the multiplication and
+nothing else.
+
+On the H100, eleven such kinds went through the plugin's four kernels at
+three of Llama's shapes, and none ran more than 2% faster than random
+activations.
+
 ### 7-bit proofs, v0.1.0
 
 Every number below was measured with upstream's 7-bit proofs, at
