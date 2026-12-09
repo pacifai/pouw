@@ -24,9 +24,11 @@ from . import Cheat, Context, Skipped
 CHEAT_DELAY_S = 0.2
 
 
-def submission_hash(submission: dict) -> str:
-    job = json.dumps(submission.get("mining_job"), sort_keys=True)
-    return hashlib.sha256((str(submission.get("plain_proof")) + "|" + job).encode()).hexdigest()
+def submission_hash(submission: object) -> str:
+    """A hash of the proof and job a submission carries. One that isn't an object carries neither."""
+    fields = submission if isinstance(submission, dict) else {}
+    job = json.dumps(fields.get("mining_job"), sort_keys=True)
+    return hashlib.sha256((str(fields.get("plain_proof")) + "|" + job).encode()).hexdigest()
 
 
 class Relay:
