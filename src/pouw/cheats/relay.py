@@ -48,7 +48,7 @@ class Relay:
     def handle(self, rfile: BinaryIO, wfile: BinaryIO) -> None:
         verifier = RpcClient(self.verifier_socket)
 
-        def dispatch(method: str, params: dict):
+        def dispatch(method: str, params: dict, received: float):
             if method == PluginCall.GET_JOB:
                 return self._pass_job(verifier, params)
             if method == PluginCall.SUBMIT_PROOF:

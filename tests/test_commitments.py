@@ -72,6 +72,9 @@ class Direct:
         self.log.append(asdict(verdict))
         return asdict(verdict)
 
+    def call_each(self, method, params):
+        return [self.call(method, one) for one in params]
+
 
 def _tiles(verifier, B, seed=7):
     """Every tile's proof and hash of one multiplication under the current job, and the claim that names it."""
