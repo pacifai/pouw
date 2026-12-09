@@ -35,15 +35,33 @@ record the result in the README or a decision record.
   the witness, declaring the stacked expert matrix, and crediting each
   expert.
 
-- [ ] **Commit to every tile, and let the verifier pick.** Today a tile gets a
-  proof when its own hash falls below the target, so inputs crafted to make
-  tiles win more often would earn more credit than their work. In the
-  protocol's other mode, the prover stores every tile's hash and the inputs
-  behind them, sends one Merkle root of the hashes per job, and proves the
-  tiles the verifier picks with its own random bits afterward. That needs a
-  Merkle tree over every tile's hash at serving speed, on the GPU, and storage
-  for each job's inputs until the verifier picks. How much storage, and for
-  how long, is unmeasured.
+- [ ] **Commit to every tile on the GPU.** The verifier takes commitments to
+  every tile's hash, a hash of each commitment picks the tiles to open, and
+  the CPU prover commits (`committed_tiles`, ADR 0009). Upstream's kernels
+  report only winning tiles. Can they write every tile's hash, or a Merkle
+  root per launch, at serving speed? How much storage do the hashes and the
+  activations behind them take until a commitment closes? Arithmetic says
+  about 1.3 MB per token for Llama 3.1 8B.
+
+- [ ] **Check proofs on every core.** Upstream's verify function, and the
+  tile-hash function beside it, hold Python's global interpreter lock: 32
+  tiles took 1.4 s on one thread and on eight. A patch that releases the
+  lock around both would let the verifier's threads run in parallel. The
+  weight rows' noise depends only on the weights key and the matrix, and
+  upstream recomputes it for every proof; how much of the 0.04 s to 0.15 s
+  a tile it takes is unmeasured.
+
+- [ ] **How long should a job last for committed tiles?** A commitment
+  opens 4,414 tiles whatever its size, about 160 MB and 5.4 minutes of one
+  verifier core for Llama 3.1 8B, so a longer job costs the verifier less
+  for each tile: one core for each loaded H100 at five minutes, 33 at ten
+  seconds, by arithmetic (ADR 0009). The default job lasts 15 s. A longer
+  job dates the work less finely, since a prover can do a job's work at any
+  time within it. It also outgrows the caps on what a job may commit, about
+  25 s of multiplications at 3 prompts a second, and what a prover can
+  hold: 12 GB of activations for each second of a loaded H100. Can a GPU
+  repeat a multiplication bit for bit, so that a prover recomputes picked
+  tiles in place of holding them?
 
 - [ ] **Let more noisy calls wait at once.** The plugin starts a noisy call
   only while fewer than eight earlier ones wait for their results, which

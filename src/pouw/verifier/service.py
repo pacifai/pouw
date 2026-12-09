@@ -12,6 +12,7 @@ from typing import BinaryIO, Callable
 from ..json_rpc import answer, start_server
 from ..upstream import PluginCall
 from .checks import Verdict, Verifier
+from .commitments import CommitmentCall, CommitVerdict
 
 
 class VerifierService:
@@ -41,9 +42,17 @@ class VerifierService:
             verdict = self.verifier.check_submission(params, now)
             self._log(verdict)
             return {"accepted": verdict.accepted, "reason": verdict.reason}
+        if method == CommitmentCall.COMMIT and hasattr(self.verifier, "commit"):
+            verdict = self.verifier.commit(params)
+            self._log(verdict)
+            return {"accepted": verdict.accepted, "reason": verdict.reason}
+        if method == CommitmentCall.OPEN and hasattr(self.verifier, "open"):
+            verdict = self.verifier.open(params)
+            self._log(verdict)
+            return {"accepted": verdict.accepted, "reason": verdict.reason}
         raise ValueError(f"Method {method} not found")
 
-    def _log(self, verdict: Verdict) -> None:
+    def _log(self, verdict: Verdict | CommitVerdict) -> None:
         line = json.dumps({"time": time.time(), **asdict(verdict)})
         print(line, flush=True)
         if self.log_path is not None:

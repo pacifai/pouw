@@ -31,6 +31,11 @@ class ProtocolSettings:
     attribute_gpus: bool = False
     # GPUs that vLLM splits each weight matrix across.
     tensor_parallel: int = 1
+    # What picks the tiles to prove: each tile's own hash, or a hash of the prover's commitment to every tile.
+    committed_tiles: bool = False
+    # With committed tiles: draws that pick the tiles a commitment opens. A commitment with a share f
+    # of its work false passes (1 - f)^picks of its tries. At 4,414, hiding 1% takes 2^64 tries.
+    picks_per_commitment: int = 4414
 
     @classmethod
     def load(cls, path: Path | None) -> ProtocolSettings:

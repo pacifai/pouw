@@ -99,6 +99,15 @@ the check and 0.2 s without. Timers around the plugin's three steps, over 76
 proofs, averaged 0.02 s to build a proof, 0.16 s to check it, and 0.18 s to
 send it and wait for the verifier's answer.
 
+## 0006-return-tile-hash.patch
+
+Adds `tile_hash_v4` to the proof library's Python module. It runs every step
+of upstream's verify function except the comparison with the target, and
+returns the tile's hash, or nothing for a tile that upstream's acceptance
+rule rejects. The verify function itself is unchanged. A verifier that checks
+tiles picked from a commitment needs the hash, to compare with the one the
+prover committed.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at
