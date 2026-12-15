@@ -8,6 +8,7 @@
 # pyproject.toml into upstream's environment. You can rerun it safely.
 #
 # MODEL_REPO names the Hugging Face checkpoint to download, a bf16 one.
+# SKIP_MODEL_DOWNLOAD=1 installs only the runtime for tensor-only diagnostics.
 #
 # Expects an nvidia/cuda:13.0.x-devel image on a host whose driver supports
 # CUDA 13, because upstream builds against PyTorch for CUDA 13.0.
@@ -37,7 +38,7 @@ uv sync --package vllm-miner --reinstall-package py-pearl-mining
 uv pip install -q --python "$UPSTREAM_DIR/.venv/bin/python" -r "$REPO/pyproject.toml"
 
 MODEL=/root/model
-if [ ! -f "$MODEL/config.json" ]; then
+if [ "${SKIP_MODEL_DOWNLOAD:-0}" != 1 ] && [ ! -f "$MODEL/config.json" ]; then
   uvx --from huggingface_hub hf download "$MODEL_REPO" --local-dir "$MODEL"
 fi
 

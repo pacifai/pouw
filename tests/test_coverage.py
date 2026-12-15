@@ -93,3 +93,63 @@ def test_work_is_split_by_the_plugins_reasons(tmp_path):
     assert sum(r["uncovered_share"].values()) + r["noisy_share"] == pytest.approx(1)
     table = RunCoverage.table(r)
     assert "admission_closed" in table and "winning tiles: 3 sent, 1 dropped by acceptance rule, 0 stale" in table
+
+
+def _all_linears(model, tokens):
+    return [
+        {
+            "time": 101,
+            "m": tokens,
+            "rows": tokens,
+            "n": model.nk(op)[0],
+            "k": model.nk(op)[1],
+            "outcome": "noisy",
+            "layer": f"model.layers.{layer}.{'self_attn' if op in ('qkv_proj', 'o_proj') else 'mlp'}.{op}",
+        }
+        for layer in range(model.layers)
+        for op in ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
+    ]
+
+
+def test_head_is_counted_but_complete_linears_cannot_hide_unprotected_attention(tmp_path):
+    run = write_run(tmp_path, [step(101, 4, pairs=10)], [], [])
+    model = Model.from_config(run / "config.json")
+    gemms = _all_linears(model, 4)
+    gemms.append({"time": 101, "m": 1, "rows": 64, "n": 100, "k": 64, "outcome": "noisy", "layer": "lm_head"})
+    write_run(tmp_path, [step(101, 4, pairs=10)], gemms, [])
+    report = RunCoverage(run).report()
+    assert not report["ops"]["lm_head"]["uncovered_share"]
+    assert report["ops"]["lm_head"]["padding_share"] * report["macs"] == pytest.approx(63 * 100 * 64)
+    audit = report["full_coverage_audit"]
+    assert not audit["passed"]
+    assert audit["errors"] and all(error.startswith("attention:") for error in audit["errors"])
+
+
+def test_full_coverage_rejects_duplicate_or_mislabeled_operation_records(tmp_path):
+    run = write_run(tmp_path, [step(101, 4, pairs=10)], [], [])
+    model = Model.from_config(run / "config.json")
+    gemms = _all_linears(model, 4)
+    gemms += [gemms[0].copy(), {**gemms[0], "layer": "lm_head"}]
+    write_run(tmp_path, [step(101, 4, pairs=10)], gemms, [])
+    errors = RunCoverage(run).full_coverage_audit()["errors"]
+    assert any("qkv_proj:" in error and "required" in error for error in errors)
+    assert any("unknown or mismatched" in error for error in errors)
+
+
+def test_full_coverage_rejects_empty_logs(tmp_path):
+    report = RunCoverage(write_run(tmp_path, [], [], [])).report()
+    assert not report["full_coverage_audit"]["passed"]
+    assert "empty modeled workload" in report["full_coverage_audit"]["errors"]
+
+
+def test_same_shape_duplicate_cannot_replace_another_layers_missing_call(tmp_path):
+    run = write_run(tmp_path, [step(101, 4, pairs=10)], [], [])
+    gemms = _all_linears(Model.from_config(run / "config.json"), 4)
+    gemms[4] = gemms[0].copy()
+    write_run(tmp_path, [step(101, 4, pairs=10)], gemms, [])
+    report = RunCoverage(run).report()
+    assert not report["ops"]["qkv_proj"]["uncovered_share"]
+    assert not report["full_coverage_audit"]["passed"]
+    errors = report["full_coverage_audit"]["errors"]
+    assert any("model.layers.1.self_attn.qkv_proj: 0 logged rows" in error for error in errors)
+    assert any("model.layers.0.self_attn.qkv_proj: 8 logged rows" in error for error in errors)

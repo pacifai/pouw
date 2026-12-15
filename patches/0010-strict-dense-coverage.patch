@@ -1,0 +1,376 @@
+diff --git i/miner/vllm-miner/src/vllm_miner/linear_op.py w/miner/vllm-miner/src/vllm_miner/linear_op.py
+index f132179..3244a93 100644
+--- i/miner/vllm-miner/src/vllm_miner/linear_op.py
++++ w/miner/vllm-miner/src/vllm_miner/linear_op.py
+@@ -18,6 +18,13 @@ from .capture import (
+ )
+ from .settings import miner_settings, runtime_settings
+ from .state import JobContext, LayerState, fp8_fallback_gemm, lookup_state
++from .strict_coverage import (
++    StrictDenseCoverageError,
++    _RetryDenseCoverage,
++    decline_dense,
++    run_dense,
++    strict_dense_active,
++)
+ 
+ if TYPE_CHECKING:
+     from .moe import MoeRouting
+@@ -38,9 +45,9 @@ class _LinearLog:
+     def skip(self, reason: str) -> None:
+         self.outcome = reason
+ 
+-    def add(self, m: int, n: int, k: int, mined: bool) -> None:
++    def add(self, m: int, n: int, k: int, mined: bool, *, layer: str | None = None) -> None:
+         outcome = "noisy" if mined else self.outcome
+-        self.rows.append((time.time(), m, self.padded_rows if mined else m, n, k, outcome))
++        self.rows.append((time.time(), m, self.padded_rows if mined else m, n, k, outcome, layer))
+         self.outcome = "launch_declined"
+         if len(self.rows) >= 4096:
+             self.flush()
+@@ -50,10 +57,10 @@ class _LinearLog:
+             return
+         rows, self.rows = self.rows, []
+         with open(self.path, "a") as f:
+-            for t, m, padded, n, k, outcome in rows:
++            for t, m, padded, n, k, outcome, layer in rows:
+                 f.write(
+                     json.dumps(
+-                        {"time": t, "m": m, "rows": padded, "n": n, "k": k, "outcome": outcome}
++                        {"time": t, "m": m, "rows": padded, "n": n, "k": k, "outcome": outcome, "layer": layer}
+                     )
+                     + "\n"
+                 )
+@@ -76,13 +83,14 @@ def _eager_mining_blocked(state: LayerState, m_tokens: int) -> bool:
+     reasons = (
+         (not state.mineable, "layer_not_mineable"),
+         (miner_settings().no_mining, "mining_off"),
+-        (m_tokens < runtime_settings().min_mining_tokens, "small_batch"),
++        (m_tokens < runtime_settings().min_mining_tokens and not strict_dense_active(state), "small_batch"),
+         (in_graph_setup_no_mining(), "graph_setup"),
+         (mining_launches_suspended(), "launches_suspended"),
+     )
+     for blocked, reason in reasons:
+         if blocked:
+             _skip(reason)
++            decline_dense(state, reason, retry=reason == "launches_suspended")
+             return True
+     return False
+ 
+@@ -98,9 +106,11 @@ def _eager_bucket(state: LayerState, m_tokens: int) -> int | None:
+             f"({settings.m_buckets[-1]}); such forwards serve without mining.",
+         )
+         _skip("large_batch")
++        decline_dense(state, "large_batch")
+         return None
+-    if settings.warmup_compile and not variant_ready(bucket, state):
++    if (settings.warmup_compile or strict_dense_active(state)) and not variant_ready(bucket, state):
+         _skip("kernel_not_ready")
++        decline_dense(state, "kernel_not_ready")
+         return None
+     if _linear_log is not None:
+         _linear_log.padded_rows = bucket
+@@ -112,13 +122,17 @@ def _try_mine(
+ ) -> torch.Tensor | None:
+     if torch.cuda.is_current_stream_capturing():
+         _skip("graph_capture")
++        decline_dense(state, "graph_capture")
+         return None
+     from .pipeline import run_mining_forward
+ 
+-    return _mine_eager(
++    return run_dense(
+         state,
+-        x2d.shape[0],
+-        lambda ctx, bucket: run_mining_forward(state, ctx, x2d.contiguous(), bias, bucket),
++        lambda: _mine_eager(
++            state,
++            x2d.shape[0],
++            lambda ctx, bucket: run_mining_forward(state, ctx, x2d.contiguous(), bias, bucket),
++        ),
+     )
+ 
+ 
+@@ -153,6 +167,10 @@ def try_mine_moe[T](
+ def _mine_eager[T](
+     state: LayerState, m_tokens: int, launch: Callable[[JobContext, int], T | None]
+ ) -> T | None:
++    if strict_dense_active(state):
++        settings = miner_settings()
++        if settings.no_gateway or settings.skip_block_submission:
++            decline_dense(state, "proof submission is disabled")
+     if _eager_mining_blocked(state, m_tokens):
+         return None
+     bucket = _eager_bucket(state, m_tokens)
+@@ -165,19 +183,27 @@ def _mine_eager[T](
+         with gpu_mining_producer() as admitted:
+             if not admitted:
+                 _skip("admission_closed")
++                decline_dense(state, "admission_closed", retry=True)
+                 return None
+             with mining_attempt(state.weight.device) as attempt:
+                 if not attempt:
+                     _skip("device_cooldown")
++                    decline_dense(state, "device_cooldown")
+                     return None
+                 ctx = current_context(state, current_job())
+                 if ctx is None:
+                     _skip("no_job")
++                    decline_dense(state, "no_job")
+                     return None
+                 out = launch(ctx, bucket)
+                 attempt.mark_success(out is not None)
++                if out is None:
++                    decline_dense(state, "launch admission declined", retry=True)
+                 return out
++    except (StrictDenseCoverageError, _RetryDenseCoverage):
++        raise
+     except torch.cuda.OutOfMemoryError:
++        decline_dense(state, "out_of_memory")
+         _LOGGER.warning(
+             f"mining OOM on {state.weight.device}; suspending device mining for "
+             f"{runtime_settings().oom_cooldown_s}s while serving uses fallback",
+@@ -186,6 +212,10 @@ def _mine_eager[T](
+         return None
+     except Exception as exc:
+         state.disable_mining(f"deterministic forward failure ({type(exc).__name__})")
++        if strict_dense_active(state):
++            raise StrictDenseCoverageError(
++                f"strict dense coverage: {state.layer_name}: launch failed ({type(exc).__name__})"
++            ) from exc
+         _skip("launch_failed")
+         return None
+ 
+@@ -216,8 +246,9 @@ def _apply_linear_impl(
+ 
+     out = _try_mine(state, x2d, bias)
+     if _linear_log is not None:
+-        _linear_log.add(x2d.shape[0], state.n, state.k, out is not None)
++        _linear_log.add(x2d.shape[0], state.n, state.k, out is not None, layer=state.layer_name)
+     if out is None:
++        decline_dense(state, "ordinary FP8 fallback refused")
+         if state.w_fp8 is None or state.w_fp8_scale is None:
+             raise ValueError(f"pearl::apply_linear does not serve MoE layer {state.layer_name}")
+         out = fp8_fallback_gemm(x2d, state.w_fp8, state.w_fp8_scale, bias, torch.bfloat16)
+diff --git i/miner/vllm-miner/src/vllm_miner/pipeline.py w/miner/vllm-miner/src/vllm_miner/pipeline.py
+index 910048f..7350beb 100644
+--- i/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ w/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -40,6 +40,7 @@ from .state import (
+     tuned,
+     with_committed_leaf,
+ )
++from .strict_coverage import decline_dense
+ 
+ if TYPE_CHECKING:
+     from miner_base.protocol import MiningConfiguration
+@@ -911,6 +912,8 @@ def _mine_launch(
+ 
+             _skip("job_changed")
+             return None
++        if not decision.retain_winner:
++            decline_dense(state, "winner retention is disabled")
+         return _mine_admitted_launch(
+             manager,
+             decision,
+diff --git i/miner/vllm-miner/src/vllm_miner/plugin.py w/miner/vllm-miner/src/vllm_miner/plugin.py
+index 25c1679..48cc220 100644
+--- i/miner/vllm-miner/src/vllm_miner/plugin.py
++++ w/miner/vllm-miner/src/vllm_miner/plugin.py
+@@ -50,6 +50,10 @@ def _init_runtime_if_cuda(wrapper: object) -> None:
+                 "Pearl runtime startup could not roll back safely; vLLM worker init is aborted"
+             )
+             raise
++        from .settings import runtime_settings
++
++        if runtime_settings().strict_dense_coverage:
++            raise
+         disable_mining_after_runtime_failure(f"Pearl runtime startup failed ({type(exc).__name__})")
+     if mining_disabled_by_runtime_failure():
+         _LOGGER.error("Pearl runtime startup rolled back; native vLLM serving continues")
+diff --git i/miner/vllm-miner/src/vllm_miner/runtime.py w/miner/vllm-miner/src/vllm_miner/runtime.py
+index 0bd1207..d126347 100644
+--- i/miner/vllm-miner/src/vllm_miner/runtime.py
++++ w/miner/vllm-miner/src/vllm_miner/runtime.py
+@@ -22,7 +22,8 @@ from .capture import (
+     suspend_mining_launches,
+ )
+ from .plugin import wrap_callable_once
+-from .settings import miner_settings, set_miner_settings
++from .settings import miner_settings, runtime_settings, set_miner_settings
++from .strict_coverage import StrictDenseCoverageError, startup_fallback
+ 
+ _LOGGER = get_logger("vllm.pearl_miner")
+ 
+@@ -217,7 +218,7 @@ def _make_capture_model_wrapper(original: object) -> object:
+     def capture_model_no_mining(self: object, *args: object, **kwargs: object) -> object:
+         captured = False
+         try:
+-            with mining_suspended_for_capture("capture_model"):
++            with startup_fallback(), mining_suspended_for_capture("capture_model"):
+                 result = original(self, *args, **kwargs)
+                 captured = True
+                 return result
+@@ -238,7 +239,7 @@ def _make_memory_profile_wrapper(
+ ) -> Callable[[object], object]:
+     def make_wrapper(original: object) -> object:
+         def profile_no_mining(self: object, *args: object, **kwargs: object) -> object:
+-            with mining_suspended_for_capture(entry_point):
++            with startup_fallback(), mining_suspended_for_capture(entry_point):
+                 result = original(self, *args, **kwargs)
+                 if reserve_mining_memory:
+                     from .memory import estimate_peak_mining_bytes
+@@ -282,10 +283,12 @@ def _prepare_mining() -> bool:
+ 
+ def _make_worker_warmup_wrapper(original: object) -> object:
+     def warmup_no_mining(self: object, *args: object, **kwargs: object) -> object:
+-        with suspend_mining_launches():
++        with startup_fallback(), suspend_mining_launches():
+             result = original(self, *args, **kwargs)
+-            _prepare_mining()
+-            return result
++            ready = _prepare_mining()
++        if runtime_settings().strict_dense_coverage and not ready:
++            raise StrictDenseCoverageError("strict dense coverage: startup preparation is incomplete")
++        return result
+ 
+     return warmup_no_mining
+ 
+diff --git i/miner/vllm-miner/src/vllm_miner/settings.py w/miner/vllm-miner/src/vllm_miner/settings.py
+index 5a543cd..0cc9a92 100644
+--- i/miner/vllm-miner/src/vllm_miner/settings.py
++++ w/miner/vllm-miner/src/vllm_miner/settings.py
+@@ -30,6 +30,8 @@ class RuntimeSettings(BaseSettings):
+ 
+     ignored_layers: Annotated[tuple[str, ...], NoDecode] = ()
+     min_mining_tokens: int = Field(default=1024, ge=4)
++    strict_dense_coverage: bool = False
++    strict_dense_timeout_s: float = Field(default=10.0, gt=0.0, allow_inf_nan=False)
+     m_buckets: Annotated[tuple[int, ...], NoDecode] = (2048, 8192)
+     warmup_compile: bool = True
+     winner_check_inflight_limit: int = Field(default=8, ge=1)
+diff --git i/miner/vllm-miner/src/vllm_miner/strict_coverage.py w/miner/vllm-miner/src/vllm_miner/strict_coverage.py
+new file mode 100644
+index 0000000..9a21e53
+--- /dev/null
++++ w/miner/vllm-miner/src/vllm_miner/strict_coverage.py
+@@ -0,0 +1,78 @@
++"""Opt-in dense serving backpressure; startup forwards have an explicit bypass."""
++
++import time
++from collections.abc import Callable, Iterator
++from contextlib import contextmanager
++from contextvars import ContextVar
++
++from .settings import runtime_settings
++
++_startup_fallback = ContextVar("strict_dense_startup_fallback", default=False)
++_RETRY_INTERVAL_S = 0.001
++
++
++class StrictDenseCoverageError(RuntimeError):
++    """A serving projection could not use the proof-enabled path."""
++
++
++class _RetryDenseCoverage(Exception):
++    pass
++
++
++@contextmanager
++def startup_fallback() -> Iterator[None]:
++    token = _startup_fallback.set(True)
++    try:
++        yield
++    finally:
++        _startup_fallback.reset(token)
++
++
++def strict_dense_active(state: object) -> bool:
++    return (
++        runtime_settings().strict_dense_coverage
++        and not getattr(state, "experts", 0)
++        and not _startup_fallback.get()
++    )
++
++
++def decline_dense(state: object, reason: str, *, retry: bool = False) -> None:
++    if strict_dense_active(state):
++        if retry:
++            raise _RetryDenseCoverage(reason)
++        raise StrictDenseCoverageError(f"strict dense coverage: {state.layer_name}: {reason}")
++
++
++def reject_dense_fallback(layer_name: str, reason: str) -> None:
++    if runtime_settings().strict_dense_coverage:
++        raise StrictDenseCoverageError(f"strict dense coverage: {layer_name}: {reason}")
++
++
++def run_dense[T](state: object, attempt: Callable[[], T | None]) -> T | None:
++    if not strict_dense_active(state):
++        return attempt()
++    timeout = runtime_settings().strict_dense_timeout_s
++    deadline = time.monotonic() + timeout
++    last_retry: _RetryDenseCoverage | None = None
++    while True:
++        if last_retry is not None:
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                raise StrictDenseCoverageError(
++                    f"strict dense coverage: {state.layer_name}: timed out after {timeout}s ({last_retry})"
++                ) from last_retry
++            # Every producer and job-admission scope has already unwound.
++            time.sleep(min(_RETRY_INTERVAL_S, remaining))
++            if time.monotonic() >= deadline:
++                raise StrictDenseCoverageError(
++                    f"strict dense coverage: {state.layer_name}: timed out after {timeout}s ({last_retry})"
++                ) from last_retry
++        try:
++            out = attempt()
++            if out is None:
++                raise StrictDenseCoverageError(
++                    f"strict dense coverage: {state.layer_name}: launch returned no output"
++                )
++            return out
++        except _RetryDenseCoverage as exc:
++            last_retry = exc
+diff --git i/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py w/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py
+index 1f0db7d..eea863b 100644
+--- i/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py
++++ w/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py
+@@ -30,6 +30,7 @@ from .capture import suspend_submissions_until_capture_complete
+ from .moe import MoeRouting, combine_routed_rows
+ from .settings import is_layer_ignored, runtime_settings
+ from .state import LayerState, can_mine_layer, create_layer_state, register_state, unregister_state
++from .strict_coverage import reject_dense_fallback
+ from .upcast import UpcastBudgetError, reconstruct_bf16
+ 
+ _LOGGER = get_logger("vllm.pearl_miner")
+@@ -143,6 +144,7 @@ class PearlLinearMethod(UnquantizedLinearMethod):
+         return torch.device(torch.cuda.current_device())
+ 
+     def _serve_via_source_or_unquantized(self, layer: torch.nn.Module) -> None:
++        reject_dense_fallback(self.prefix, "dense layer could not register proof-enabled weights")
+         if self.source is not None:
+             self._serve_via_source = True
+         else:
+@@ -242,6 +244,7 @@ class PearlLinearMethod(UnquantizedLinearMethod):
+             from . import linear_op  # noqa: F401
+ 
+             return torch.ops.pearl.apply_linear(x, layer.weight, bias)
++        reject_dense_fallback(self.prefix, "dense layer has no proof-enabled state")
+         if self._serve_via_source and self.source is not None:
+             return self.source.apply(layer, x, bias)
+         return super().apply(layer, x, bias)
+@@ -459,10 +462,12 @@ class PearlConfig(QuantizationConfig):
+             return self._non_linear_method(layer, prefix, source_method)
+ 
+         if prefix == "kv_b_proj" or prefix.endswith(_DIRECT_WEIGHT_READ_SUFFIXES):
++            reject_dense_fallback(prefix, "direct-read dense projection is unsupported")
+             _LOGGER.warning("Pearl leaves direct-read MLA kv_b_proj weights on the source scheme.")
+             return source_method if source_method is not None else UnquantizedLinearMethod()
+ 
+         if is_layer_ignored(prefix, runtime_settings().ignored_layers):
++            reject_dense_fallback(prefix, "dense projection is configured to be ignored")
+             return source_method if source_method is not None else UnquantizedLinearMethod()
+ 
+         if source_method is None:

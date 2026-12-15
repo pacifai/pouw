@@ -69,6 +69,53 @@ def test_verifier_refuses_to_start_with_nothing_declared(tmp_path):
         main(["verify", "--weights", str(tmp_path / "m.safetensors")])
 
 
+def test_untied_bf16_output_head_is_declared_but_embeddings_are_not(tmp_path):
+    import torch
+    from safetensors.torch import save_file
+
+    weight = torch.arange(64 * 32, dtype=torch.float32).reshape(64, 32).to(torch.bfloat16)
+    path = tmp_path / "head.safetensors"
+    save_file({"lm_head.weight": weight, "model.embed_tokens.weight": weight.clone()}, str(path))
+    declared = DeclaredWeights.from_safetensors([path])
+    assert list(declared.matrices) == ["lm_head.weight"]
+    key = WeightsKey.new(None, target_bits=0x1D00FFFF, issued_at=0)
+    assert declared.match(key, 64, 32, EncodedMatrix.encode(weight).roots(key)) == "lm_head.weight"
+
+    save_file({"lm_head.weight": weight.float()}, str(path))
+    with pytest.raises(ValueError, match="lm_head.weight is F32"):
+        DeclaredWeights.from_safetensors([path])
+
+
+@pytest.mark.parametrize("count", [2, 4])
+def test_output_head_shards_along_vocabulary_rows(count):
+    weight = np.random.default_rng(7).standard_normal((128, 32), dtype=np.float32)
+    declared = DeclaredWeights.encode({"lm_head.weight": weight}, tensor_parallel=count)
+    key = WeightsKey.new(None, target_bits=0x1D00FFFF, issued_at=0)
+    for gpu in range(count):
+        expected = EncodedMatrix.encode(weight[gpu * 128 // count : (gpu + 1) * 128 // count])
+        name = f"lm_head.weight, shard {gpu + 1} of {count}"
+        assert declared.match(key, 128 // count, 32, expected.roots(key)) == name
+
+
+def test_output_head_uses_the_ordinary_proof_verifier():
+    from pouw.prover.cpu_prover import prove, random_activations
+    from pouw.upstream import Target
+    from pouw.verifier.checks import Verifier
+    from pouw.verifier.jobs import JobIssuer
+
+    weight = np.random.default_rng(3).standard_normal((128, 1024), dtype=np.float32) * 0.02
+    declared = DeclaredWeights.encode({"lm_head.weight": weight})
+    issuer = JobIssuer(Target.for_win_probability(1 / 4, 1024), interval_s=60, max_age_s=60, weights_key_interval_s=300)
+    verifier = Verifier(issuer, declared)
+    job = issuer.current(now=0)
+    proof, _ = prove(
+        job.header, job.weights_keys, random_activations(64, 1024, seed=7), declared.matrices["lm_head.weight"], seed=11
+    )
+    assert proof is not None
+    verdict = verifier.check(proof.encode(), job.message().to_dict(), now=1)
+    assert verdict.accepted and verdict.weight == "lm_head.weight" and verdict.work > 0
+
+
 def _as_vllm_shards(checkpoint, gpu, count):
     """One GPU's matrices, cut from the bf16 weights as vLLM's parallel linear layers cut them."""
     layer = "model.layers.0"

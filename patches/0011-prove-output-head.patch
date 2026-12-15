@@ -1,0 +1,234 @@
+diff --git i/miner/vllm-miner/src/vllm_miner/linear_op.py w/miner/vllm-miner/src/vllm_miner/linear_op.py
+index 36cc078..bbe7104 100644
+--- i/miner/vllm-miner/src/vllm_miner/linear_op.py
++++ w/miner/vllm-miner/src/vllm_miner/linear_op.py
+@@ -17,7 +17,7 @@ from .capture import (
+     mining_launches_suspended,
+ )
+ from .settings import miner_settings, runtime_settings
+-from .state import JobContext, LayerState, fp8_fallback_gemm, lookup_state
++from .state import JobContext, LayerState, fp8_fallback_gemm, lookup_state, state_m_buckets
+ from .strict_coverage import (
+     StrictDenseCoverageError,
+     _RetryDenseCoverage,
+@@ -99,11 +99,11 @@ def _eager_bucket(state: LayerState, m_tokens: int) -> int | None:
+     from .pipeline import pick_bucket, variant_ready
+ 
+     settings = runtime_settings()
+-    bucket = pick_bucket(m_tokens)
++    bucket = pick_bucket(m_tokens, state)
+     if bucket is None:
+         _LOGGER.warning(
+-            f"{m_tokens} tokens exceeds the largest PEARL_M_BUCKETS entry "
+-            f"({settings.m_buckets[-1]}); such forwards serve without mining.",
++            f"{m_tokens} tokens exceeds {state.layer_name}'s largest mining bucket "
++            f"({state_m_buckets(state)[-1]}); such forwards serve without mining.",
+         )
+         _skip("large_batch")
+         decline_dense(state, "large_batch")
+diff --git i/miner/vllm-miner/src/vllm_miner/memory.py w/miner/vllm-miner/src/vllm_miner/memory.py
+index c8e1c65..b9a4a43 100644
+--- i/miner/vllm-miner/src/vllm_miner/memory.py
++++ w/miner/vllm-miner/src/vllm_miner/memory.py
+@@ -4,7 +4,7 @@ import math
+ 
+ from .mining_config import expert_n, max_mineable_k
+ from .settings import miner_settings, runtime_settings
+-from .state import all_states, device_config_name
++from .state import all_states, device_config_name, state_m_buckets
+ 
+ _MIB = 1024**2
+ _RESERVE_ALIGNMENT = 256 * _MIB
+@@ -95,7 +95,7 @@ def _raw_peak_mining_bytes() -> int:
+     max_launch = max(
+         _launch_bytes(m, state.n, state.k, state.weight.device, state.experts, state.top_k)
+         for state in states
+-        for m in settings.m_buckets
++        for m in state_m_buckets(state)
+     )
+     moe_tail = max(
+         (
+diff --git i/miner/vllm-miner/src/vllm_miner/pipeline.py w/miner/vllm-miner/src/vllm_miner/pipeline.py
+index 7350beb..2a52119 100644
+--- i/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ w/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -37,6 +37,7 @@ from .state import (
+     LayerBuffers,
+     LayerState,
+     device_config_name,
++    state_m_buckets,
+     tuned,
+     with_committed_leaf,
+ )
+@@ -337,8 +338,9 @@ def _hit_signal_for(device: torch.device) -> "HitSignal":
+         return signal
+ 
+ 
+-def pick_bucket(m_tokens: int) -> int | None:
+-    for bucket in runtime_settings().m_buckets:
++def pick_bucket(m_tokens: int, state: LayerState | None = None) -> int | None:
++    buckets = runtime_settings().m_buckets if state is None else state_m_buckets(state)
++    for bucket in buckets:
+         if m_tokens <= bucket:
+             return bucket
+     return None
+@@ -995,7 +997,7 @@ def warmup_layer_variants(state: LayerState) -> bool:
+     assert state.buffers is not None
+     device = state.weight.device
+     config = mining_configuration(state.k, state.n, state.experts, device=state.committed_device)
+-    for m_bucket in runtime_settings().m_buckets:
++    for m_bucket in state_m_buckets(state):
+         if not mining_producer_admission_open():
+             return False
+         variant = _variant_key(m_bucket, state)
+@@ -1044,4 +1046,4 @@ def warmup_layer_variants(state: LayerState) -> bool:
+         _LOGGER.info(
+             f"pipeline variant ready: m={m_bucket}, n={state.n}, k={state.k} ({state.layer_name})"
+         )
+-    return all(variant_ready(m_bucket, state) for m_bucket in runtime_settings().m_buckets)
++    return all(variant_ready(m_bucket, state) for m_bucket in state_m_buckets(state))
+diff --git i/miner/vllm-miner/src/vllm_miner/settings.py w/miner/vllm-miner/src/vllm_miner/settings.py
+index 0cc9a92..49356ab 100644
+--- i/miner/vllm-miner/src/vllm_miner/settings.py
++++ w/miner/vllm-miner/src/vllm_miner/settings.py
+@@ -6,7 +6,7 @@ from functools import cache
+ from typing import Annotated, Literal, cast
+ 
+ from miner_base.settings import MinerSettings
+-from pydantic import Field, field_validator
++from pydantic import Field, field_validator, model_validator
+ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+ 
+ 
+@@ -44,6 +44,8 @@ class RuntimeSettings(BaseSettings):
+     cpu_b_prepare_threads: int = Field(default=8, ge=1)
+     cpu_b_prepare_cpus: Annotated[tuple[int, ...] | Literal["auto"], NoDecode] = ()
+     cpu_b_replace_lead: int = Field(default=1, ge=1, le=3)
++    prove_lm_head: bool = False
++    lm_head_m_buckets: Annotated[tuple[int, ...], NoDecode] = (64, 256, 1024)
+ 
+     @field_validator("ignored_layers", mode="before")
+     @classmethod
+@@ -68,7 +70,7 @@ class RuntimeSettings(BaseSettings):
+             return "auto"
+         return parse_cpu_list(value)
+ 
+-    @field_validator("m_buckets", mode="before")
++    @field_validator("m_buckets", "lm_head_m_buckets", mode="before")
+     @classmethod
+     def _parse_m_buckets(cls, value: object) -> object:
+         if isinstance(value, str):
+@@ -89,6 +91,12 @@ class RuntimeSettings(BaseSettings):
+             )
+         return buckets
+ 
++    @model_validator(mode="after")
++    def _head_bucket_capacity(self):
++        if self.prove_lm_head and self.lm_head_m_buckets[-1] > self.m_buckets[-1]:
++            raise ValueError("PEARL_LM_HEAD_M_BUCKETS must fit within PEARL_M_BUCKETS hit-signal capacity")
++        return self
++
+ 
+ _settings: RuntimeSettings | None = None
+ _miner_settings: MinerSettings | None = None
+diff --git i/miner/vllm-miner/src/vllm_miner/state.py w/miner/vllm-miner/src/vllm_miner/state.py
+index 7fc4b5f..2ccbd6d 100644
+--- i/miner/vllm-miner/src/vllm_miner/state.py
++++ w/miner/vllm-miner/src/vllm_miner/state.py
+@@ -246,6 +246,7 @@ class LayerState:
+     disabled_reason: str | None = None
+     experts: int = 0
+     top_k: int = 0
++    m_buckets: tuple[int, ...] | None = None
+ 
+     @property
+     def lottery_n(self) -> int:
+@@ -266,6 +267,12 @@ class LayerState:
+             _LOGGER.error(f"mining disabled for {self.layer_name}: {reason}")
+ 
+ 
++def state_m_buckets(state: LayerState) -> tuple[int, ...]:
++    from .settings import runtime_settings
++
++    return getattr(state, "m_buckets", None) or runtime_settings().m_buckets
++
++
+ def _mines_on(device: torch.device) -> bool:
+     from pearl_gemm.protocol_constants import SM90_CC_MAJOR, SM100_CC_MAJOR, SM120_CC_MAJOR
+ 
+diff --git i/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py w/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py
+index 1f0db7d..b7acefe 100644
+--- i/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py
++++ w/miner/vllm-miner/src/vllm_miner/vllm_pearl_config.py
+@@ -25,6 +25,7 @@ from vllm.model_executor.layers.quantization.base_config import (
+     QuantizeMethodBase,
+ )
+ from vllm.model_executor.layers.quantization.utils import replace_parameter
++from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead
+ 
+ from .capture import suspend_submissions_until_capture_complete
+ from .moe import MoeRouting, combine_routed_rows
+@@ -247,6 +248,49 @@ class PearlLinearMethod(UnquantizedLinearMethod):
+         return super().apply(layer, x, bias)
+ 
+ 
++class PearlLMHeadMethod(PearlLinearMethod):
++    """Use the ordinary noisy linear path for an untied BF16 output head."""
++
++    @override
++    def create_weights(
++        self,
++        layer: torch.nn.Module,
++        input_size_per_partition: int,
++        output_partition_sizes: list[int],
++        input_size: int,
++        output_size: int,
++        params_dtype: torch.dtype,
++        **extra_weight_attrs: Any,
++    ) -> None:
++        if params_dtype != torch.bfloat16:
++            raise ValueError("Pearl output-head proofs require BF16 checkpoint weights")
++        if output_size != layer.org_vocab_size or layer.num_embeddings != layer.org_vocab_size:
++            raise ValueError("Pearl output-head proofs do not support padded or added vocabulary")
++        super().create_weights(
++            layer,
++            input_size_per_partition,
++            output_partition_sizes,
++            input_size,
++            output_size,
++            params_dtype,
++            **extra_weight_attrs,
++        )
++
++    @staticmethod
++    def _install_state_parameters(layer: torch.nn.Module, state: LayerState) -> None:
++        state.m_buckets = runtime_settings().lm_head_m_buckets
++        PearlLinearMethod._install_state_parameters(layer, state)
++
++    @override
++    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
++        super().process_weights_after_loading(layer)
++        if self._state is None or not self._state.mineable:
++            raise RuntimeError("Pearl output-head proofs could not initialize a mineable head")
++
++    def tie_weights(self, layer: torch.nn.Module, embed_tokens: torch.nn.Module):
++        raise ValueError("Pearl output-head proofs require untied lm_head.weight")
++
++
+ def moe_config_unsupported_reason(moe: FusedMoEConfig) -> str | None:
+     if not moe.is_act_and_mul or not apply_moe_activation_supported(moe.activation):
+         return f"activation {moe.activation.value}"
+@@ -455,6 +499,13 @@ class PearlConfig(QuantizationConfig):
+             self.source_config.packed_modules_mapping = self.packed_modules_mapping
+             source_method = self.source_config.get_quant_method(layer, prefix)
+ 
++        if isinstance(layer, ParallelLMHead) and runtime_settings().prove_lm_head:
++            if self.source_config is not None or prefix != "lm_head":
++                raise ValueError("Pearl output-head proofs require an unquantized root lm_head")
++            if is_layer_ignored(prefix, runtime_settings().ignored_layers):
++                raise ValueError("PEARL_PROVE_LM_HEAD conflicts with ignoring lm_head")
++            return PearlLMHeadMethod(prefix)
++
+         if not isinstance(layer, LinearBase):
+             return self._non_linear_method(layer, prefix, source_method)
+ 

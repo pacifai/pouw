@@ -62,6 +62,13 @@ KEY_INTERVAL="${KEY_INTERVAL:-}"
 TENSOR_PARALLEL="${TENSOR_PARALLEL:-1}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 DATASET="${DATASET:-}"
+# Optional reproducible A/B benchmark controls; ordinary runs keep their defaults.
+BENCH_SEED="${BENCH_SEED:-}"
+BENCH_WARMUP_PROMPTS="${BENCH_WARMUP_PROMPTS:-0}"
+BENCH_MEASURE_WINDOW="${BENCH_MEASURE_WINDOW:-0}"
+BENCH_FLUSH_LOGS="${BENCH_FLUSH_LOGS:-$BENCH_MEASURE_WINDOW}"
+BENCH_PERCENTILES="${BENCH_PERCENTILES:-}"
+BENCH_RESULT_FILENAME="${BENCH_RESULT_FILENAME:-}"
 VERIFY_WEIGHTS="${VERIFY_WEIGHTS:-$MODEL}"
 CHANGED_MODEL="${CHANGED_MODEL:-0}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,6 +76,7 @@ LABEL="${LABEL:-$([ "$NO_MINING" = 1 ] && echo plain || echo noisy)-$(date +%H%M
 OUT="${RUNS:-/root/pouw/runs}/$LABEL"
 SOCKET=/tmp/pearlgw.sock
 mkdir -p "$OUT"
+touch "$OUT/verifier.jsonl"
 # record.py ships the repository without .git, so it writes the commit to .commit.
 POUW_COMMIT=$(cat "$REPO/.commit" 2>/dev/null || git -C "$REPO" describe --always --dirty --abbrev=40 2>/dev/null || true)
 UPSTREAM_COMMIT=$(git -C "$UPSTREAM" rev-parse HEAD 2>/dev/null || true)
@@ -139,6 +147,7 @@ eager_args=(--enforce-eager)
 [ -n "$QUANTIZATION" ] && eager_args+=(--quantization "$QUANTIZATION")
 echo "== vLLM (MINER_NO_MINING=$NO_MINING, ${eager_args[*]})"
 MINER_NO_MINING=$([ "$NO_MINING" = 1 ] && echo true || echo false) \
+  PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}" \
   MINER_SEND_GPU_ID=$([ "$ATTRIBUTE" = 1 ] && echo true || echo false) \
   MINER_LOG_GEMM_SHAPES=$([ "$SHAPES" = 1 ] && echo "$OUT/gemm_shapes.jsonl" || true) \
   MINER_LOG_STEPS=$([ "$STEPS" = 1 ] && echo "$OUT/steps.jsonl" || true) \
@@ -164,25 +173,54 @@ bench_args=()
 [ -z "$DATASET" ] && bench_args+=(--random-range-ratio "$RANGE_RATIO")
 [ -n "$MAX_CONCURRENCY" ] && bench_args+=(--max-concurrency "$MAX_CONCURRENCY")
 [ "$IGNORE_EOS" = 1 ] && bench_args+=(--ignore-eos)
+[ -n "$BENCH_SEED" ] && bench_args+=(--seed "$BENCH_SEED")
+[ -n "$BENCH_PERCENTILES" ] && bench_args+=(--percentile-metrics ttft,tpot,itl,e2el --metric-percentiles "$BENCH_PERCENTILES")
 echo "== benchmark: $PROMPTS prompts at $RATE/s, $INPUT_LEN tokens in, $OUTPUT_LEN out, ${bench_args[*]}"
 if [ -n "$DATASET" ]; then
   dataset_args=(--dataset-name sharegpt --dataset-path "$DATASET" --sharegpt-output-len "$OUTPUT_LEN")
 else
   dataset_args=(--dataset-name random --random-input-len "$INPUT_LEN" --random-output-len "$OUTPUT_LEN")
 fi
+wait_for_proofs() {
+  local last=-1 still=0 n
+  for _ in $(seq 1 180); do
+    n=$(wc -l < "$OUT/verifier.jsonl" 2>/dev/null || echo 0)
+    if [ "$n" = "$last" ]; then still=$((still + 1)); else still=0; last=$n; fi
+    [ "$still" -ge 20 ] && break
+    sleep 1
+  done
+}
+if [ "$BENCH_WARMUP_PROMPTS" -gt 0 ]; then
+  vllm bench serve --model "$MODEL" "${dataset_args[@]}" --num-prompts "$BENCH_WARMUP_PROMPTS" \
+    --request-rate "$RATE" "${bench_args[@]}" > "$OUT/bench_warmup.log" 2>&1
+  wait_for_proofs
+fi
+result_args=()
+[ -n "$BENCH_RESULT_FILENAME" ] && result_args+=(--result-filename "$BENCH_RESULT_FILENAME")
+if [ "$BENCH_MEASURE_WINDOW" = 1 ]; then
+  date +%s.%N > "$OUT/measurement_start"
+  cp "$OUT/measurement_start" "$OUT/serving_since"
+fi
 vllm bench serve --model "$MODEL" "${dataset_args[@]}" --num-prompts "$PROMPTS" --request-rate "$RATE" \
-  "${bench_args[@]}" --save-result --result-dir "$OUT" > "$OUT/bench.log" 2>&1
+  "${bench_args[@]}" --save-result --result-dir "$OUT" "${result_args[@]}" > "$OUT/bench.log" 2>&1
+if [ "$BENCH_MEASURE_WINDOW" = 1 ]; then date +%s.%N > "$OUT/measurement_end"; fi
+if [ "$BENCH_FLUSH_LOGS" = 1 ]; then
+  # Both upstream loggers retain rows until another forward triggers a flush.
+  # Keep this tiny, non-mining request outside the measured workload/window.
+  PYTHONPATH="$REPO/scripts${PYTHONPATH:+:$PYTHONPATH}" "$PY" - "$MODEL" "$OUT/flush_logs.json" <<'PY_FLUSH'
+import sys
+from pathlib import Path
+from benchmark_serving_ab import flush_log_buffers
+
+flush_log_buffers(sys.argv[1], Path(sys.argv[2]))
+PY_FLUSH
+fi
 grep -E "Successful requests|Benchmark duration|throughput" "$OUT/bench.log" || tail -20 "$OUT/bench.log"
 
 # Let proofs from the last batches arrive and get checked: wait until the
 # verifier's log stops growing for 20 s, up to 3 minutes.
-last=-1; still=0
-for _ in $(seq 1 180); do
-  n=$(wc -l < "$OUT/verifier.jsonl" 2>/dev/null || echo 0)
-  if [ "$n" = "$last" ]; then still=$((still + 1)); else still=0; last=$n; fi
-  [ "$still" -ge 20 ] && break
-  sleep 1
-done
+wait_for_proofs
+if [ "$BENCH_MEASURE_WINDOW" = 1 ]; then date +%s.%N > "$OUT/drain_end"; fi
 echo "== verifier log"
 $POUW summarize "$OUT/verifier.jsonl"
 echo "exception lines in vllm.log: $(grep -ciE "traceback|exception" "$OUT/vllm.log" || true)"

@@ -21,6 +21,8 @@ them.
 | `src/pouw/upstream/encoding.py` | Weights as the fp8 plugin commits them: 8-bit codes, a scale per 8 values, and their Merkle roots |
 | `src/pouw/upstream/target.py` | The target, its compact encoding, and a tile's chance to win |
 | `src/pouw/upstream/proofs.py` | The GPU prover's proof format, a proof's decoding and verdict, and the prover's side of building one |
+| `src/pouw/upstream/known_weights.py` | Experimental transport that omits known weight leaf bytes and restores an ordinary proof before verification |
+| `src/pouw/upstream/attention_*.py` | Experimental attention layout and dynamic-operand GPU adapters; no serving registration or remote work credit |
 | `src/pouw/setup/declared_weights.py` | The declared weights, encoded as the plugin commits them and fused as vLLM holds them, and their Merkle roots |
 | `src/pouw/setup/protocol_settings.py` | The win probability, the job and weights-key intervals, the maximum job age, and GPU attribution |
 | `src/pouw/setup/checkpoint_download.py` | Downloads single tensors from a checkpoint on Hugging Face |
@@ -35,6 +37,11 @@ them.
 | `src/pouw/record/` | The recorder, the session file, the changed model, and the coverage report |
 | `tests/` | Tests |
 | `scripts/` | Shell scripts: upstream's checkout, and the GPU host's setup, one run, a session's three runs, and the coverage runs |
+| `scripts/benchmark_known_weights.py` | CPU measurements of proof transport size and restoration cost |
+| `scripts/benchmark_proof_rpc.py` | Paired CPU measurements of encoding, socket submission, verification, and acknowledgement |
+| `scripts/benchmark_serving_ab.py` | Plans, runs, and summarizes controlled GPU serving comparisons on an existing host |
+| `scripts/analyze_serving_ab.py` | Compares paired serving results and shape-matched proof measurements |
+| `scripts/smoke_full_attention.py` | Local-only attention kernel correctness and timing diagnostics on an already authorized Hopper host |
 | `runpod/record.py` | Rents an H100, records a session, and releases the pod |
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
 | `docker/` | The image that builds upstream's proof library and Python packages, and runs the tests |
@@ -82,6 +89,19 @@ docker run --rm -v "$PWD":/work pouw-local python -m pytest -q
 
 `tests/test_real_weights.py` needs four tensors from the real checkpoint and
 skips itself without them. The README's commands fetch them.
+
+The serving experiment is described in `docs/decisions/0012-serving-ab.md`.
+`python scripts/benchmark_serving_ab.py plan` only prints a plan. Its `run`
+action needs a prepared GPU host. `runpod/record.py --benchmark-ab compact`
+rents a pod for that experiment; its `--max-gpu-price` option refuses quotes
+above the supplied hourly GPU price, before renting. Storage is separate.
+
+`docs/decisions/0013-full-matrix-coverage.md` tracks strict complete-coverage
+work. `--require-full-coverage` makes the serving harness fail on any missing,
+ordinary, excess, or unsupported modeled multiplication; the analysis keeps
+that audit result. The audit does not implement attention proofs or turn log
+records into authenticated evidence. Experimental attention adapters remain
+unregistered until their protocol scope and GPU validation are complete.
 
 To run the verifier and the CPU prover as separate processes inside the
 image:

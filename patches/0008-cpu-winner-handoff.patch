@@ -1,0 +1,359 @@
+diff --git i/miner/vllm-miner/src/vllm_miner/completion_metrics.py w/miner/vllm-miner/src/vllm_miner/completion_metrics.py
+new file mode 100644
+index 0000000..ddb5be8
+--- /dev/null
++++ w/miner/vllm-miner/src/vllm_miner/completion_metrics.py
+@@ -0,0 +1,20 @@
++"""Opt-in host stage measurements for completion handoff experiments."""
++
++import json
++import time
++
++from miner_utils import get_logger
++
++from .settings import runtime_settings
++
++_LOGGER = get_logger(__name__)
++
++
++def record(kind: str, stage: str, **values: object) -> None:
++    if getattr(runtime_settings(), "completion_metrics", False):
++        try:
++            _LOGGER.info(
++                kind + " " + json.dumps({"timestamp": time.time(), "stage": stage, **values})
++            )
++        except Exception:
++            pass
+diff --git i/miner/vllm-miner/src/vllm_miner/pipeline.py w/miner/vllm-miner/src/vllm_miner/pipeline.py
+index 8156325..910048f 100644
+--- i/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ w/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -3,6 +3,7 @@
+ import math
+ import queue
+ import threading
++import time
+ from collections.abc import Callable, Sequence
+ from dataclasses import dataclass, replace
+ from functools import lru_cache
+@@ -20,6 +21,7 @@ from .capture import (
+     register_mining_completion,
+     report_device_oom,
+ )
++from .completion_metrics import record
+ from .mining_config import (
+     LotteryTileSpec,
+     effective_work_per_matmul,
+@@ -58,6 +60,8 @@ _completion_cond = threading.Condition()
+ _worker_lock = threading.Lock()
+ _pending_completions_count = 0
+ _completion_thread: threading.Thread | None = None
++_cpu_winner_thread: threading.Thread | None = None
++_cpu_worker_lock = threading.Lock()
+ _MAX_COMPLETION_QUEUE = 256
+ 
+ 
+@@ -125,32 +129,125 @@ class _CompletionWork:
+ 
+ 
+ _completion_queue: queue.Queue[_CompletionWork] = queue.Queue(maxsize=_MAX_COMPLETION_QUEUE)
++_cpu_winner_queue: queue.Queue[tuple[_CompletionWork, Callable[[], None], float]] | None = None
+ 
+ 
+ def _noop() -> None:
+     pass
+ 
+ 
+-def _run_completion_work(work: _CompletionWork) -> None:
++def _finish_completion_work(work: _CompletionWork, holds_completion_lease: bool) -> None:
+     global _pending_completions_count
++    if holds_completion_lease:
++        _COMPLETION_LEASES.release()
++    with _completion_cond:
++        _pending_completions_count -= 1
++        _completion_cond.notify_all()
++    work.token.done.set()
++    record(
++        "POUW_COMPLETION", "finished",
++        completion_held=_COMPLETION_LEASES.held(), winner_held=WINNER_LEASES.held(),
++    )
++
++
++def _completion_failure(work: _CompletionWork, exc: BaseException) -> None:
++    if isinstance(exc, torch.cuda.OutOfMemoryError) and work.device is not None:
++        report_device_oom(work.device)
++    elif work.state is not None:
++        work.state.disable_mining(
++            f"asynchronous launch completion failed ({type(exc).__name__})"
++        )
++    _LOGGER.opt(exception=True).warning("mining completion callback crashed")
++
++
++def _cpu_winner_worker(pending: queue.Queue) -> None:
++    while True:
++        work, callback, enqueued = pending.get()
++        started = time.monotonic()
++        try:
++            callback()
++        except BaseException as exc:
++            _completion_failure(work, exc)
++        finally:
++            try:
++                record(
++                    "POUW_COMPLETION", "cpu_finished",
++                    cpu_s=time.monotonic() - started,
++                    cpu_queue_age_s=started - enqueued, queue_depth=pending.qsize(),
++                )
++            finally:
++                _finish_completion_work(work, False)
++                pending.task_done()
++
++
++def _ensure_cpu_winner_worker_started() -> queue.Queue:
++    global _cpu_winner_thread, _cpu_winner_queue
++    with _cpu_worker_lock:
++        if _cpu_winner_thread is not None:
++            if not _cpu_winner_thread.is_alive():
++                raise RuntimeError("CPU winner worker stopped unexpectedly")
++            return _cpu_winner_queue
++        pending = queue.Queue(maxsize=runtime_settings().cpu_winner_queue_limit)
++        thread = threading.Thread(
++            target=_cpu_winner_worker, args=(pending,), name="cpu-winner", daemon=True
++        )
++        thread.start()
++        _cpu_winner_queue, _cpu_winner_thread = pending, thread
++        return pending
++
++
++def _run_completion_work(work: _CompletionWork) -> None:
+     callback_entered = False
++    finish_here = True
++    holds_lease = work.holds_completion_lease
+     try:
++        started = time.monotonic()
+         work.event.synchronize()
++        record("POUW_COMPLETION", "event_ready", event_wait_s=time.monotonic() - started)
+         credited = (
+             work.credited_hashes() if callable(work.credited_hashes) else work.credited_hashes
+         )
+         if work.manager is not None and credited:
+             work.manager.increment_credited_hashes(credited)
+         callback_entered = True
+-        work.callback()
+-    except BaseException as exc:
+-        if isinstance(exc, torch.cuda.OutOfMemoryError) and work.device is not None:
+-            report_device_oom(work.device)
+-        elif work.state is not None:
+-            work.state.disable_mining(
+-                f"asynchronous launch completion failed ({type(exc).__name__})"
++        detach = getattr(work.callback, "detach_for_cpu", None)
++        if (
++            getattr(runtime_settings(), "cpu_winner_handoff", False)
++            and detach is not None
++            and work.callback.moe is None
++        ):
++            started = time.monotonic()
++            continuation = detach()
++            if holds_lease:
++                _COMPLETION_LEASES.release()
++                holds_lease = False
++            record(
++                "POUW_COMPLETION", "cpu_owned", ownership_s=time.monotonic() - started,
++                completion_held=_COMPLETION_LEASES.held(), winner_held=WINNER_LEASES.held(),
+             )
+-        _LOGGER.opt(exception=True).warning("mining completion callback crashed")
++            if continuation is not None:
++                try:
++                    pending = _ensure_cpu_winner_worker_started()
++                except BaseException:
++                    _LOGGER.opt(exception=True).warning(
++                        "CPU winner queue unavailable; running owned continuation synchronously"
++                    )
++                    continuation()
++                else:
++                    started = time.monotonic()
++                    pending.put((work, continuation, started))
++                    finish_here = False
++                    record(
++                        "POUW_COMPLETION", "cpu_queued", queue_wait_s=time.monotonic() - started,
++                        queue_depth=pending.qsize(), completion_held=_COMPLETION_LEASES.held(),
++                        winner_held=WINNER_LEASES.held(),
++                    )
++            return
++        started = time.monotonic()
++        work.callback()
++        record("POUW_COMPLETION", "callback_finished", callback_s=time.monotonic() - started)
++    except BaseException as exc:
++        _completion_failure(work, exc)
+     finally:
+         try:
+             if not callback_entered:
+@@ -158,12 +255,8 @@ def _run_completion_work(work: _CompletionWork) -> None:
+         except BaseException:
+             _LOGGER.opt(exception=True).warning("mining completion release callback crashed")
+         finally:
+-            if work.holds_completion_lease:
+-                _COMPLETION_LEASES.release()
+-            with _completion_cond:
+-                _pending_completions_count -= 1
+-                _completion_cond.notify_all()
+-            work.token.done.set()
++            if finish_here:
++                _finish_completion_work(work, holds_lease)
+ 
+ 
+ def _completion_worker() -> None:
+@@ -633,14 +726,26 @@ def _acquire_leases(
+     from .linear_op import _skip
+ 
+     if not _COMPLETION_LEASES.try_acquire(runtime_settings().completion_inflight_limit):
++        record(
++            "POUW_COMPLETION", "admission", admitted=False,
++            completion_held=_COMPLETION_LEASES.held(), winner_held=WINNER_LEASES.held(),
++        )
+         _skip("completions_in_flight")
+         return None
+     if decision.retain_winner and not WINNER_LEASES.try_acquire(
+         runtime_settings().winner_check_inflight_limit
+     ):
+         _COMPLETION_LEASES.release()
++        record(
++            "POUW_COMPLETION", "admission", admitted=False,
++            completion_held=_COMPLETION_LEASES.held(), winner_held=WINNER_LEASES.held(),
++        )
+         _skip("winner_checks_in_flight")
+         return None
++    record(
++        "POUW_COMPLETION", "admission", admitted=True,
++        completion_held=_COMPLETION_LEASES.held(), winner_held=WINNER_LEASES.held(),
++    )
+     return decision.retain_winner, winner_callback_factory
+ 
+ 
+diff --git i/miner/vllm-miner/src/vllm_miner/settings.py w/miner/vllm-miner/src/vllm_miner/settings.py
+index 94c7feb..5a543cd 100644
+--- i/miner/vllm-miner/src/vllm_miner/settings.py
++++ w/miner/vllm-miner/src/vllm_miner/settings.py
+@@ -34,6 +34,9 @@ class RuntimeSettings(BaseSettings):
+     warmup_compile: bool = True
+     winner_check_inflight_limit: int = Field(default=8, ge=1)
+     completion_inflight_limit: int = Field(default=8, ge=1, le=256)
++    cpu_winner_handoff: bool = False
++    cpu_winner_queue_limit: int = Field(default=8, ge=1, le=256)
++    completion_metrics: bool = False
+     oom_cooldown_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
+     recon_chunk_rows: int = Field(default=4096, ge=1)
+     cpu_b_prepare_threads: int = Field(default=8, ge=1)
+diff --git i/miner/vllm-miner/src/vllm_miner/winners.py w/miner/vllm-miner/src/vllm_miner/winners.py
+index 9008362..cc1aa49 100644
+--- i/miner/vllm-miner/src/vllm_miner/winners.py
++++ w/miner/vllm-miner/src/vllm_miner/winners.py
+@@ -1,5 +1,7 @@
+ """Persistent hit-signal decoding and proof handoff."""
+ 
++import time
++from collections.abc import Callable
+ from dataclasses import dataclass
+ from typing import TYPE_CHECKING
+ 
+@@ -11,6 +13,7 @@ from miner_base.protocol import a_keys
+ from miner_utils import get_logger
+ 
+ from .capture import disable_device_mining
++from .completion_metrics import record
+ from .mining_config import threshold_bytes_for, tile_indices
+ from .state import JobContext, LayerState, all_states, lookup_state_by_layer_id
+ 
+@@ -87,21 +90,55 @@ class WinnerCheckCallback:
+ 
+     def __call__(self) -> None:
+         try:
+-            owner = None if self.pow_key_host is None else bytes(self.pow_key_host.tolist())
+-            hit = self.signal.take_owned_hit(owner)
++            hit = self._take_hit()
+             if hit is None:
+                 return
+-            if not hit.valid:
+-                _LOGGER.warning("dropping malformed persistent hit record (valid=False)")
+-                return
+             self._handle_hit(hit)
+         except Exception as exc:
+-            from pearl_gemm import HitSignalPoisonedError
++            self._handle_failure(exc)
++        finally:
++            self.leases.release()
+ 
+-            if isinstance(exc, HitSignalPoisonedError):
+-                disable_mining_after_poisoning(self.signal)
+-            else:
+-                _LOGGER.opt(exception=True).warning("persistent winner validation crashed")
++    def _take_hit(self) -> "Hit | None":
++        owner = None if self.pow_key_host is None else bytes(self.pow_key_host.tolist())
++        hit = self.signal.take_owned_hit(owner)
++        if hit is not None and not hit.valid:
++            _LOGGER.warning("dropping malformed persistent hit record (valid=False)")
++            return None
++        return hit
++
++    def _handle_failure(self, exc: Exception) -> None:
++        from pearl_gemm import HitSignalPoisonedError
++
++        if isinstance(exc, HitSignalPoisonedError):
++            disable_mining_after_poisoning(self.signal)
++        else:
++            _LOGGER.opt(exception=True).warning("persistent winner validation crashed")
++
++    def detach_for_cpu(self) -> Callable[[], None] | None:
++        """Consume and rearm a dense hit before transferring its owned CPU payload."""
++        try:
++            if self.moe is not None:
++                raise ValueError("MoE continuations still own GPU tensors")
++            hit = self._take_hit()
++            if hit is None:
++                return None
++            if hit.codes is None or hit.scales is None:
++                _LOGGER.warning("dropping payload-less dense hit during CPU handoff")
++                return None
++            if hit.codes.device.type != "cpu" or hit.scales.device.type != "cpu":
++                raise ValueError("CPU handoff requires owned host payloads")
++
++            def finish() -> None:
++                try:
++                    self._handle_hit(hit)
++                except Exception as exc:
++                    self._handle_failure(exc)
++
++            return finish
++        except Exception as exc:
++            self._handle_failure(exc)
++            return None
+         finally:
+             self.leases.release()
+ 
+@@ -139,7 +176,9 @@ class WinnerCheckCallback:
+             codes_cpu, scales_cpu = self.moe.codes.cpu(), self.moe.scales.cpu()
+             m = codes_cpu.shape[0]
+ 
++        started = time.monotonic()
+         comm_a = commit_planes([codes_cpu, scales_cpu], ctx.key_a, config.a_hash_id)
++        record("POUW_WINNER", "commitment", commitment_s=time.monotonic() - started)
+         expected_key = a_keys(
+             comm_a.digest, ctx.seed_b, ctx.key_a, config.p_a(m), routing_commitments
+         ).jackpot_key
+@@ -167,11 +206,16 @@ class WinnerCheckCallback:
+             moe=moe_info,
+             b_ancestor_header=ctx.b_proof.ancestor_header,
+         )
++        started = time.monotonic()
+         submitted = ctx.job == self.manager.get_mining_job() and self.manager.handle_submit_block(
+             opening,
+             ctx.job,
+             timeout=_WINNER_HANDOFF_TIMEOUT_S,
+         )
++        record(
++            "POUW_WINNER", "submission_handoff",
++            submission_handoff_s=time.monotonic() - started, submitted=submitted,
++        )
+         if submitted:
+             _LOGGER.info(f"winner handed off for canonical proof validation ({state.layer_name})")
+         else:

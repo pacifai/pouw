@@ -25,10 +25,11 @@ SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
 # Weights keys whose Merkle roots stay cached, each with one entry per declared matrix shape.
 CACHED_WEIGHTS_KEYS = 16
 BF16 = "BF16"
+OUTPUT_HEAD = "lm_head.weight"
 
 
 class DeclaredWeights:
-    """The weight matrices of the model's transformer layers, encoded as the plugin commits them.
+    """Transformer and output-head matrices, encoded as the plugin commits them.
 
     Each is stored as vLLM holds it: (output features, input features). With
     tensor parallelism, vLLM gives each GPU a shard of every matrix, and each
@@ -69,7 +70,11 @@ class DeclaredWeights:
         held = {}
         for gpu in range(tensor_parallel):
             shards = {
-                name: m.shard(gpu, tensor_parallel, cls.LAYER.match(name).group(2) in SPLIT_ALONG_INPUTS)
+                name: m.shard(
+                    gpu,
+                    tensor_parallel,
+                    bool((match := cls.LAYER.match(name)) and match.group(2) in SPLIT_ALONG_INPUTS),
+                )
                 for name, m in matrices.items()
             }
             for name, shard in cls.fuse_like_vllm(shards).items():
@@ -78,12 +83,12 @@ class DeclaredWeights:
 
     @classmethod
     def declares(cls, name: str, tensor) -> bool:
-        """Whether a checkpoint's tensor, as safetensors describes it, is a matrix of a transformer layer.
+        """Whether a checkpoint tensor is a transformer or untied output-head matrix.
 
         Raises ValueError for one that isn't bf16: the plugin would still prove
         it, and the verifier can't tell how vLLM would round it.
         """
-        if not cls.LAYER.match(name) or len(tensor.get_shape()) != 2:
+        if (name != OUTPUT_HEAD and not cls.LAYER.match(name)) or len(tensor.get_shape()) != 2:
             return False
         if tensor.get_dtype() != BF16:
             raise ValueError(f"{name} is {tensor.get_dtype()}, and only a bf16 checkpoint can be declared")

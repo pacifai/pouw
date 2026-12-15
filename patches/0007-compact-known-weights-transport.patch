@@ -1,0 +1,205 @@
+diff --git i/miner/miner-base/src/miner_base/async_loop_manager.py w/miner/miner-base/src/miner_base/async_loop_manager.py
+index fd277cd..2578f09 100644
+--- i/miner/miner-base/src/miner_base/async_loop_manager.py
++++ w/miner/miner-base/src/miner_base/async_loop_manager.py
+@@ -471,6 +471,9 @@ class AsyncLoopManager:
+                     mining_job,
+                     client,
+                     self_check=not self._conf.skip_proof_self_check,
++                    compact_known_weights=self._conf.compact_known_weights,
++                    proof_metrics_path=self._conf.proof_metrics_path,
++                    proof_metrics_limit=self._conf.proof_metrics_limit,
+                 )
+         finally:
+             with self._inflight_lock:
+diff --git i/miner/miner-base/src/miner_base/block_submission.py w/miner/miner-base/src/miner_base/block_submission.py
+index b16ff6b..3a0c3af 100644
+--- i/miner/miner-base/src/miner_base/block_submission.py
++++ w/miner/miner-base/src/miner_base/block_submission.py
+@@ -2,6 +2,10 @@
+ 
+ from __future__ import annotations
+ 
++import json
++import os
++import threading
++import time
+ from collections.abc import Sequence
+ from dataclasses import dataclass, replace
+ from typing import Any
+@@ -47,6 +51,9 @@ _JACKPOT_INADMISSIBLE = "The jackpot is not admissible"
+ _JACKPOT_LOG_LIMIT = 32
+ _jackpot_logs_emitted = 0
+ _jackpot_log_cap_warned = False
++_proof_metrics_lock = threading.Lock()
++_proof_metrics_counts: dict[str, int] = {}
++_proof_metrics_warning = False
+ 
+ _NATIVE_DEVICE = {
+     Device.HOPPER: pearl_mining.Device.H100,
+@@ -429,6 +436,99 @@ def submit_opened_block(
+     mining_job: MiningJob,
+     client: Any,
+     self_check: bool = True,
++    *,
++    compact_known_weights: bool = False,
++    proof_metrics_path: str | None = None,
++    proof_metrics_limit: int = 10000,
++) -> PlainProofV4 | None:
++    """Build, optionally check, and submit a proof; transport metrics are opt-in."""
++    metrics = None
++    if proof_metrics_path:
++        metrics = {
++            "event": "proof_submission",
++            "timestamp": time.time(),
++            "pid": os.getpid(),
++            "compact": compact_known_weights,
++            "self_check": self_check,
++            "status": "started",
++            "m": opened_block_info.a_codes.shape[0],
++            "n": opened_block_info.b_codes.shape[0],
++            "k": opened_block_info.a_codes.shape[1],
++            "build_s": None,
++            "self_check_s": None if self_check else 0.0,
++            "encode_s": None,
++            "rpc_s": None,
++            "proof_payload_bytes": None,
++        }
++    started = time.perf_counter() if metrics is not None else 0.0
++    try:
++        return _submit_opened_block(
++            opened_block_info, mining_job, client, self_check, compact_known_weights, metrics
++        )
++    except Exception as exc:
++        if metrics is not None:
++            metrics.update(status="error", error_kind=type(exc).__name__)
++        raise
++    finally:
++        if metrics is not None:
++            metrics["total_s"] = time.perf_counter() - started
++            _write_proof_metrics(proof_metrics_path, proof_metrics_limit, metrics)
++
++
++def _write_proof_metrics(path: str, limit: int, metrics: dict) -> None:
++    global _proof_metrics_warning
++    with _proof_metrics_lock:
++        count = _proof_metrics_counts.get(path, 0)
++        if count >= limit:
++            return
++        _proof_metrics_counts[path] = count + 1
++        try:
++            with open(path, "a", encoding="utf-8") as stream:
++                stream.write(json.dumps(metrics, separators=(",", ":")) + "\n")
++        except OSError:
++            if not _proof_metrics_warning:
++                _proof_metrics_warning = True
++                _LOGGER.warning("Could not write proof metrics; proof submission is unchanged.")
++
++
++def _send_proof(
++    proof: PlainProofV4,
++    mining_job: MiningJob,
++    client: Any,
++    compact: bool,
++    metrics: dict | None,
++) -> None:
++    if not compact and metrics is None:
++        client.submit_plain_proof(proof, mining_job)
++        return
++    started = time.perf_counter() if metrics is not None else 0.0
++    if compact:
++        from pouw.upstream.known_weights import KnownWeightsProof
++        from pouw.upstream.proofs import Proof
++
++        encoded = KnownWeightsProof.encode(Proof(proof))
++    else:
++        encoded = proof.to_base64()
++    if metrics is not None:
++        metrics["encode_s"] = time.perf_counter() - started
++        metrics["proof_payload_bytes"] = len(encoded.encode("ascii"))
++    started = time.perf_counter() if metrics is not None else 0.0
++    try:
++        client.submit_encoded_proof(encoded, mining_job)
++        if metrics is not None:
++            metrics["status"] = "sent"
++    finally:
++        if metrics is not None:
++            metrics["rpc_s"] = time.perf_counter() - started
++
++
++def _submit_opened_block(
++    opened_block_info: OpenedBlockInfo,
++    mining_job: MiningJob,
++    client: Any,
++    self_check: bool,
++    compact: bool,
++    metrics: dict | None,
+ ) -> PlainProofV4 | None:
+     """Verify and hand one cert-v4 FP8 proof to the gateway. Returns ``None`` if policy-filtered.
+ 
+@@ -446,25 +546,33 @@ def submit_opened_block(
+         if opened_block_info.b_ancestor_header is not None
+         else mining_job.parent_header
+     )
++    started = time.perf_counter() if metrics is not None else 0.0
+     plain_proof = create_proof(
+         opened_block_info, header, ancestor, mining_job.ancestor_chain_to(ancestor)
+     )
++    if metrics is not None:
++        metrics["build_s"] = time.perf_counter() - started
+     if not self_check:
+-        client.submit_plain_proof(plain_proof, mining_job)
++        _send_proof(plain_proof, mining_job, client, compact, metrics)
+         return plain_proof
+     # Check against the job's own target: in pool mode that is the share target,
+     # which most shares meet without meeting the network target in the header.
++    started = time.perf_counter() if metrics is not None else 0.0
+     is_valid, message = verify_plain_proof_for_cert_version(
+         mining_job.cert_version,
+         header,
+         plain_proof,
+         nbits_override=target_to_bits(mining_job.target),
+     )
++    if metrics is not None:
++        metrics["self_check_s"] = time.perf_counter() - started
+     if not is_valid:
+         if message.startswith(_JACKPOT_INADMISSIBLE):
++            if metrics is not None:
++                metrics["status"] = "filtered"
+             _log_jackpot_rejection(opened_block_info, header, plain_proof, message)
+             return None
+         raise RuntimeError(f"Plain proof verification failed: {message}")
+ 
+-    client.submit_plain_proof(plain_proof, mining_job)
++    _send_proof(plain_proof, mining_job, client, compact, metrics)
+     return plain_proof
+diff --git i/miner/miner-base/src/miner_base/gateway_client.py w/miner/miner-base/src/miner_base/gateway_client.py
+index 280b497..6b8a177 100644
+--- i/miner/miner-base/src/miner_base/gateway_client.py
++++ w/miner/miner-base/src/miner_base/gateway_client.py
+@@ -162,9 +162,12 @@ class MiningClient(AbstractContextManager):
+         return MiningJob.from_dict(self.client.call("getMiningInfo", self._job_params))
+ 
+     def submit_plain_proof(self, plain_proof: PlainProofV4, mining_job: MiningJob) -> None:
++        self.submit_encoded_proof(plain_proof.to_base64(), mining_job)
++
++    def submit_encoded_proof(self, encoded_proof: str, mining_job: MiningJob) -> None:
+         self.client.call(
+             "submitPlainProof",
+-            {"plain_proof": plain_proof.to_base64(), "mining_job": mining_job.to_dict()},
++            {"plain_proof": encoded_proof, "mining_job": mining_job.to_dict()},
+         )
+ 
+     def close(self) -> None:
+diff --git i/miner/miner-base/src/miner_base/settings.py w/miner/miner-base/src/miner_base/settings.py
+index c5ed2d9..7408ed1 100644
+--- i/miner/miner-base/src/miner_base/settings.py
++++ w/miner/miner-base/src/miner_base/settings.py
+@@ -15,3 +15,7 @@ class MinerSettings(BaseSettings):
+     send_gpu_id: bool = False
+     # Send each proof without checking it here first. The receiver has to check it anyway.
+     skip_proof_self_check: bool = False
++    # Requires pouw on PYTHONPATH and its verifier at the gateway address.
++    compact_known_weights: bool = False
++    proof_metrics_path: str | None = None
++    proof_metrics_limit: int = Field(default=10000, ge=1)

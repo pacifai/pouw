@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 from ..setup.declared_weights import DeclaredWeights
 from ..upstream import GPU_FORMAT, GPU_TILE, JobMessage, Proof
+from ..upstream.known_weights import PREFIX as KNOWN_WEIGHTS_PREFIX
+from ..upstream.known_weights import KnownWeightsProof
 from .jobs import MAX_GPU_ID_LEN, Job, JobIssuer
 
 CHECKS = {
@@ -144,7 +146,10 @@ class Verifier:
         if not isinstance(encoded_proof, str):
             raise Rejection("valid_proof", "malformed proof: plain_proof is not a string")
         try:
-            s.proof, s.proof_digest = Proof.decode(encoded_proof), hashlib.blake2b(encoded_proof.encode()).digest()
+            compact = (
+                KnownWeightsProof.decode(encoded_proof) if encoded_proof.startswith(KNOWN_WEIGHTS_PREFIX) else None
+            )
+            s.proof = compact.proof if compact is not None else Proof.decode(encoded_proof)
         except ValueError as e:
             raise Rejection("valid_proof", f"malformed proof: {e}") from e
         if s.proof.is_moe:
@@ -152,6 +157,17 @@ class Verifier:
         v = s.verdict
         v.m, v.n, v.k = s.proof.shape
         v.row, v.col = s.proof.corner
+        if compact is not None:
+            self._check_gpu_format(s)
+            self._check_listed_weights_key(s)
+            self._check_declared_shape(s)
+            self._check_declared_matrix(s)
+            try:
+                s.proof = compact.hydrate(self.weights.matrices[v.weight])
+            except ValueError as e:
+                raise Rejection("valid_proof", f"malformed compact proof: {e}") from e
+            encoded_proof = s.proof.encode()
+        s.proof_digest = hashlib.blake2b(encoded_proof.encode()).digest()
 
     def _check_gpu_format(self, s: Submission) -> None:
         """The prover writes the format, and upstream's verify would follow it, so the verifier fixes it."""

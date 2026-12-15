@@ -90,7 +90,8 @@ class Model:
         return 2 * self.heads * self.head_dim * self.layers
 
     def op_of_shape(self, n: int, k: int) -> str | None:
-        return next((op for op in LINEAR if self.nk(op) == (n, k)), None)
+        matches = [op for op in (*LINEAR, "lm_head") if self.nk(op) == (n, k)]
+        return matches[0] if len(matches) == 1 else None
 
 
 @dataclass
@@ -151,16 +152,20 @@ class RunCoverage:
                     self.tallies[op].reasons["cuda_graph"] += macs
             lm_head = s["reqs"] * math.prod(self.model.nk("lm_head"))
             self.tallies["lm_head"].total += lm_head
-            self.tallies["lm_head"].reasons["format"] += lm_head
             attention = s["pairs"] * self.model.attention_per_pair()
             self.tallies["attention"].total += attention
             self.tallies["attention"].reasons["attention"] += attention
 
     def _count_linear_calls(self) -> None:
         """The plugin's own account of each linear call, and what is left over."""
+        self._unknown_gemms = 0
         for g in self.gemms:
-            op = self.model.op_of_shape(g["n"], g["k"])
+            layer = g.get("layer")
+            op = layer.rsplit(".", 1)[-1] if isinstance(layer, str) else g.get("operation")
             if op is None:
+                op = self.model.op_of_shape(g["n"], g["k"])
+            if op not in (*LINEAR, "lm_head") or self.model.nk(op) != (g["n"], g["k"]):
+                self._unknown_gemms += 1
                 continue
             t, per_row = self.tallies[op], g["n"] * g["k"]
             if g["outcome"] == NOISY:
@@ -168,9 +173,51 @@ class RunCoverage:
                 t.padding += (g["rows"] - g["m"]) * per_row
             else:
                 t.reasons[g["outcome"]] += g["m"] * per_row
-        for op in LINEAR:
+        for op in (*LINEAR, "lm_head"):
             t = self.tallies[op]
-            t.reasons["unlogged"] += max(0.0, t.total - t.noisy - sum(t.reasons.values()))
+            reason = "format" if op == "lm_head" else "unlogged"
+            t.reasons[reason] += max(0.0, t.total - t.noisy - sum(t.reasons.values()))
+
+    def full_coverage_audit(self) -> dict:
+        """Require every modeled multiplication to be noisy; this audits logs, not cryptographic work credit."""
+        errors = []
+        if not self.steps or not self.gemms:
+            errors.append("missing measured forward or multiplication records")
+        if self._unknown_gemms:
+            errors.append(f"{self._unknown_gemms} multiplication records have unknown or mismatched operations")
+        tokens = sum(step["tokens"] for step in self.steps)
+        expected_rows = {"lm_head": sum(step["reqs"] for step in self.steps)}
+        for layer in range(self.model.layers):
+            for op in LINEAR:
+                group = "self_attn" if op in ("qkv_proj", "o_proj") else "mlp"
+                expected_rows[f"model.layers.{layer}.{group}.{op}"] = tokens
+        actual_rows = Counter()
+        for gemm in self.gemms:
+            layer = gemm.get("layer")
+            if layer not in expected_rows:
+                errors.append("multiplication record lacks a recognized model-layer identity")
+                continue
+            actual_rows[layer] += gemm["m"]
+        for layer, expected in expected_rows.items():
+            if actual_rows[layer] != expected:
+                errors.append(f"{layer}: {actual_rows[layer]} logged rows versus {expected} required")
+        for op, tally in self.tallies.items():
+            values = (tally.total, tally.noisy, tally.padding, *tally.reasons.values())
+            if any(not math.isfinite(value) or value < 0 for value in values):
+                errors.append(f"{op}: invalid work count")
+                continue
+            if tally.noisy != tally.total:
+                errors.append(f"{op}: {tally.noisy:g} noisy MACs versus {tally.total:g} required")
+            for reason, count in tally.reasons.items():
+                if count:
+                    errors.append(f"{op}: {count:g} MACs bypassed the noisy path ({reason})")
+        if not sum(t.total for t in self.tallies.values()):
+            errors.append("empty modeled workload")
+        return {
+            "passed": not errors,
+            "errors": list(dict.fromkeys(errors)),
+            "scope": "All modeled decoder matrix multiplications; padding is separate. Log audit only.",
+        }
 
     def _count_winners(self) -> dict[str, int]:
         """Winning tiles by what the plugin did with them, over the whole run, warm-up included."""
@@ -181,7 +228,7 @@ class RunCoverage:
     def _count_proven(self) -> None:
         for v in self.verdicts:
             if v["accepted"]:
-                t = self.tallies[v["weight"].split(".")[-2]]
+                t = self.tallies[v["weight"].split(",", 1)[0].split(".")[-2]]
                 t.proven += v["work"]
                 t.proofs += 1
 
@@ -217,6 +264,7 @@ class RunCoverage:
             if total
             else {},
             "ops": {op: t.shares(total) for op, t in self.tallies.items()},
+            "full_coverage_audit": self.full_coverage_audit(),
         }
 
     @staticmethod

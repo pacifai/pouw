@@ -108,6 +108,84 @@ rule rejects. The verify function itself is unchanged. A verifier that checks
 tiles picked from a commitment needs the hash, to compare with the one the
 prover committed.
 
+## 0007-compact-known-weights-transport.patch
+
+Adds `MINER_COMPACT_KNOWN_WEIGHTS=true` to encode submissions with this
+repository's compact transport. It requires `pouw` on the GPU sender's
+`PYTHONPATH`; `run_e2e.sh` supplies that path. The default remains ordinary
+proofs, and the upstream proof format, arithmetic, and verify function are
+unchanged. Self-verification remains controlled by patch 0005.
+
+`MINER_PROOF_METRICS_PATH` optionally records build, self-check, encoding, RPC,
+and total submission durations, proof payload bytes, dimensions, and outcome
+as JSON lines. `MINER_PROOF_METRICS_LIMIT` caps records per process and path
+at 10000 by default. Metrics failures do not fail a proof submission. A
+`sent` outcome means the RPC returned; verifier acceptance is read from the
+verifier's own log.
+
+## 0008-cpu-winner-handoff.patch
+
+Adds an experimental dense-layer handoff with `PEARL_CPU_WINNER_HANDOFF=true`.
+After the hit reader owns the CPU data and rearms its signal, GPU leases can
+be released before activation commitment construction and submission waiting.
+`PEARL_CPU_WINNER_QUEUE_LIMIT` bounds pending CPU entries (default eight).
+The limit counts entries, not bytes; actual host memory depends on shapes.
+The original completion token remains live until the CPU continuation ends.
+Mixture-of-experts callbacks retain their original behavior.
+
+`PEARL_COMPLETION_METRICS=true` records diagnostic stage timing, lease
+occupancy, and queue information. Keep these high-frequency logs in separate
+diagnostic runs so they do not confound primary throughput comparisons. The
+handoff and diagnostics are off by default. CPU tests cover ownership,
+admission, saturation, and completion. The serving measurements in
+`docs/decisions/0012-serving-ab.md` found no consistent handoff benefit.
+
+## 0009-keep-gil-atomic-poll.patch
+
+Adds `PEARL_KEEP_GIL_ATOMIC_POLL=true` to keep Python's interpreter lock
+while reading the hit signal's single atomic status word. The flag is read
+at module import. The default keeps upstream's `ctypes.CDLL` binding; the
+option uses `ctypes.PyDLL` for this load alone. Both call the same
+`__atomic_load_4` function with acquire ordering. Payload copies, reset
+kernels, and other foreign calls are unchanged.
+
+Releasing the lock for one atomic load can delay the completion thread
+while it waits to reacquire the lock. CPU tests check values, binding
+selection, acquire ordering, and the no-hit path. The serving comparison in
+`docs/decisions/0012-serving-ab.md` found no consistent polling benefit.
+
+## 0010-strict-dense-coverage.patch
+
+Adds `PEARL_STRICT_DENSE_COVERAGE=true` and
+`PEARL_STRICT_DENSE_TIMEOUT_S` (default ten seconds). Strict dense serving
+waits outside the launch-admission locks when bounded completion resources
+are occupied, then refreshes its job before retrying. Unsupported or unavailable
+paths fail explicitly instead of selecting ordinary multiplication. Small
+batches use the configured padded buckets; include a 64-row bucket for them.
+Explicit startup profiling and capture scopes may use the original path.
+Linear records include the exact layer name for per-layer coverage audits.
+
+This implements dense dispatch only. It does not add attention or prove that
+an accepted workload is a complete inference. The normal default remains off.
+
+## 0011-prove-output-head.patch
+
+Adds `PEARL_PROVE_LM_HEAD=true` for an untied BF16 `lm_head.weight`. Its noisy
+output feeds vLLM's logits processing and sampling, and its ordinary proofs
+use the same verifier as transformer projections. Padded/added vocabulary,
+tied weights, and incompatible source formats fail explicitly.
+`PEARL_LM_HEAD_M_BUCKETS` defaults to `64,256,1024`; dispatch, compilation,
+and memory reservation use those head-specific bounds. The former head was
+BF16, so the new path requires numerical validation as well as GPU execution
+tests. Default head execution remains unchanged.
+
+## 0012-strict-log-flush.patch
+
+Flushes step and linear records during strict serving without an extra
+request. The benchmark can set `BENCH_FLUSH_LOGS=0`, avoiding the former
+64-token request that would itself incur protected attention and padding.
+Default buffered logging and explicitly scoped startup behavior remain unchanged.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at

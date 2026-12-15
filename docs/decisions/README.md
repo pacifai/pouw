@@ -19,3 +19,6 @@ it, and the old one says so at the top.
 | [0008](0008-tensor-parallel-shards.md) | A declared shard for each tensor-parallel GPU | It lets a model larger than one GPU earn proofs |
 | [0007](0007-fp8-proofs.md) | fp8 proofs in one fixed format | It sets which proofs count, which weights they bind, and the work each stands for |
 | [0006](0006-verifier-made-weights-keys.md) | Verifier-made headers that key the weight side | It lets upstream's fp8 proofs verify without a blockchain, and sets how long prepared weights last |
+| [0011](0011-known-weights-transport.md) | Compact transport for declared weights | The verifier can restore the weight bytes from the checkpoint |
+| [0012](0012-serving-ab.md) | Serving measurements | Compare proof transport and completion scheduling on the same GPU |
+| [0013](0013-full-matrix-coverage.md) | Strict coverage checks | Detect missing matrix operations in serving benchmarks |

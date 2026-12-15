@@ -1,0 +1,54 @@
+diff --git i/miner/vllm-miner/src/vllm_miner/linear_op.py w/miner/vllm-miner/src/vllm_miner/linear_op.py
+index b6e88ec..980f80c 100644
+--- i/miner/vllm-miner/src/vllm_miner/linear_op.py
++++ w/miner/vllm-miner/src/vllm_miner/linear_op.py
+@@ -49,7 +49,7 @@ class _LinearLog:
+         outcome = "noisy" if mined else self.outcome
+         self.rows.append((time.time(), m, self.padded_rows if mined else m, n, k, outcome, layer))
+         self.outcome = "launch_declined"
+-        if len(self.rows) >= 4096:
++        if len(self.rows) >= 4096 or (layer == "lm_head" and strict_dense_active()):
+             self.flush()
+ 
+     def flush(self) -> None:
+diff --git i/miner/vllm-miner/src/vllm_miner/step_log.py w/miner/vllm-miner/src/vllm_miner/step_log.py
+index c5167cb..4c3c796 100644
+--- i/miner/vllm-miner/src/vllm_miner/step_log.py
++++ w/miner/vllm-miner/src/vllm_miner/step_log.py
+@@ -4,6 +4,8 @@ import atexit
+ import json
+ import time
+ 
++from .strict_coverage import strict_dense_active
++
+ _FLUSH_EVERY_S = 2.0
+ 
+ 
+@@ -35,7 +37,13 @@ class _StepLog:
+                 "graph": shape.cg_mode.name,
+             }
+         )
+-        if time.monotonic() - self.flushed >= _FLUSH_EVERY_S:
++        if strict_dense_active():
++            self.flush()
++            from .linear_op import _linear_log
++
++            if _linear_log is not None:
++                _linear_log.flush()
++        elif time.monotonic() - self.flushed >= _FLUSH_EVERY_S:
+             self.flush()
+ 
+     def flush(self) -> None:
+diff --git i/miner/vllm-miner/src/vllm_miner/strict_coverage.py w/miner/vllm-miner/src/vllm_miner/strict_coverage.py
+index 9a21e53..0fb46d7 100644
+--- i/miner/vllm-miner/src/vllm_miner/strict_coverage.py
++++ w/miner/vllm-miner/src/vllm_miner/strict_coverage.py
+@@ -28,7 +28,7 @@ def startup_fallback() -> Iterator[None]:
+         _startup_fallback.reset(token)
+ 
+ 
+-def strict_dense_active(state: object) -> bool:
++def strict_dense_active(state: object | None = None) -> bool:
+     return (
+         runtime_settings().strict_dense_coverage
+         and not getattr(state, "experts", 0)

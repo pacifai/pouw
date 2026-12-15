@@ -1,0 +1,36 @@
+diff --git i/miner/pearl-gemm/src/pearl_gemm/pow/_hit_signal.py w/miner/pearl-gemm/src/pearl_gemm/pow/_hit_signal.py
+index d5210f5..d69a9aa 100644
+--- i/miner/pearl-gemm/src/pearl_gemm/pow/_hit_signal.py
++++ w/miner/pearl-gemm/src/pearl_gemm/pow/_hit_signal.py
+@@ -15,6 +15,7 @@ protocol are documented inline below.
+ """
+ 
+ import ctypes
++import os
+ import threading
+ import types
+ from dataclasses import dataclass, replace
+@@ -42,6 +43,12 @@ HIT_PAYLOAD_K_ALIGN = 8 * BLOCK_SCALE_GROUP
+ # every ``import pearl_gemm``; failing to load it is a hard error, never a
+ # silent plain-load fallback.
+ _ATOMIC_ACQUIRE = 2  # __ATOMIC_ACQUIRE, gcc/clang atomic builtin ABI
++_KEEP_GIL_ATOMIC_POLL = os.environ.get("PEARL_KEEP_GIL_ATOMIC_POLL", "").strip().lower() in {
++    "1",
++    "true",
++    "yes",
++    "on",
++}
+ _atomic_load_u32 = None
+ 
+ 
+@@ -51,7 +58,9 @@ def _bind_atomic_load_u32():
+     if _atomic_load_u32 is not None:
+         return _atomic_load_u32
+     try:
+-        lib = ctypes.CDLL("libatomic.so.1")
++        # A single atomic load need not yield the GIL to the serving thread.
++        loader = ctypes.PyDLL if _KEEP_GIL_ATOMIC_POLL else ctypes.CDLL
++        lib = loader("libatomic.so.1")
+     except OSError as exc:
+         raise RuntimeError(
+             "HitSignal requires libatomic.so.1 for the doorbell acquire load; "
