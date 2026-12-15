@@ -14,6 +14,7 @@ them.
 
 | Path | Contents |
 |---|---|
+| [`packed_attention/`](packed_attention/README.md) | Local packed query–key experiments, CPU regressions and Hopper benchmarks |
 | `src/pouw/cli.py` | The single entry point, `python -m pouw <command>` |
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |
 | `src/pouw/upstream/calls.py` | The plugin's two calls, and a job as it travels over the socket |
@@ -102,6 +103,9 @@ ordinary, excess, or unsupported modeled multiplication; the analysis keeps
 that audit result. The audit does not implement attention proofs or turn log
 records into authenticated evidence. Experimental attention adapters remain
 unregistered until their protocol scope and GPU validation are complete.
+
+The [packed attention guide](packed_attention/README.md#reproduction) describes its separate
+CPU tests, which also import the pinned plugin source. The GPU tests are opt-in.
 
 To run the verifier and the CPU prover as separate processes inside the
 image:
