@@ -9,7 +9,9 @@ import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
-from .audit import check_launch
+from pouw.verifier.packed_qk import CAUSAL_QK
+
+from .audit import _checked_matrix, _omitted_mask, _validate
 
 _POOL = None
 _LOCK = threading.Lock()
@@ -65,7 +67,7 @@ def _ranges(tiles, workers, sequences):
     return [(i * tiles // chunks, (i + 1) * tiles // chunks) for i in range(chunks)]
 
 
-def _sequence_key(inputs, valid_length, quantum, tensors):
+def _sequence_key(inputs, valid_length, quantum, tensors, *, causal_only=False):
     """Snapshot the exact bytes, never a digest alone or live CUDA graph storage."""
     import torch
 
@@ -81,6 +83,7 @@ def _sequence_key(inputs, valid_length, quantum, tensors):
         length,
         valid_length,
         quantum,
+        causal_only,
         jackpot,
         tuple((x.shape, x.dtype.str, x.tobytes()) for x in arrays),
         tuple(
@@ -90,7 +93,8 @@ def _sequence_key(inputs, valid_length, quantum, tensors):
     )
 
 
-def _replay(task, sample_diagnostics=False):
+def _replay(task, sample_diagnostics=False, *, causal_only=False):
+    import numpy as np
     from miner_base.protocol import a_keys, commitment_keys, noise_seed_b
     from pearl_mining import diagnose_jackpot_policy_v4
 
@@ -113,6 +117,23 @@ def _replay(task, sample_diagnostics=False):
         end,
         valid_length,
     ) = task
+    if type(causal_only) is not bool:
+        raise ValueError("causal_only must be bool")
+    if causal_only:
+        CAUSAL_QK.check_geometry(queries, length, valid_length)
+        if type(begin) is not int or type(end) is not int or not 0 <= begin < end <= CAUSAL_QK.tiles:
+            raise ValueError("invalid causal tile range")
+        for data, shape, dtype in (
+            (ac, (512, 1024), np.int8),
+            (asc, (512, 128), np.uint16),
+            (bc, (128, 1024), np.int8),
+            (bs, (128, 128), np.uint16),
+            (hashes, (128, 2, 32), np.uint8),
+        ):
+            if data.shape != shape or data.dtype != dtype:
+                raise ValueError("invalid causal replay record")
+        if hashes[_omitted_mask()].any():
+            raise RuntimeError("nonzero omitted tile storage")
     header, key = JobHeader(header_bytes), WeightsKey(key_bytes)
     product = CommittedProduct(header, (key,), EncodedMatrix(ac, asc), EncodedMatrix(bc, bs))
     cfg = product._config
@@ -126,8 +147,12 @@ def _replay(task, sample_diagnostics=False):
     mismatches = []
     columns = length // 64
     for tile in range(begin, end):
-        row, column = divmod(tile, columns)
-        i, j = row * 4, column * 64
+        if causal_only:
+            i, j = CAUSAL_QK.corners[tile]
+            row, column = i // 4, j // 64
+        else:
+            row, column = divmod(tile, columns)
+            i, j = row * 4, column * 64
         proof = product.proof(i, j)
         digest, error = proof.tile_hash(header)
         if error:
@@ -136,6 +161,8 @@ def _replay(task, sample_diagnostics=False):
         count += 1
         useful += real
         if digest is None:
+            if causal_only:
+                raise RuntimeError(f"policy rejected required causal tile at {(index, i, j)}")
             # tile_hash already applied the full policy. Only limit the
             # additional diagnostic replay for this chunk's later rejections.
             if sample_diagnostics and rejected:
@@ -153,6 +180,8 @@ def _replay(task, sample_diagnostics=False):
                 rejected.append({"sequence": index, "row": i, "column": j, "useful_macs": real, "policy": text})
         else:
             if digest != hashes[row, column].tobytes():
+                if causal_only:
+                    raise RuntimeError(f"GPU digest differs from verifier at {(index, i, j)}")
                 mismatches.append((index, i, j, real, bytes(digest)))
                 continue
             admitted += 1
@@ -160,49 +189,23 @@ def _replay(task, sample_diagnostics=False):
     return count, admitted, useful, valid, dict(reasons), rejected, failures, skipped, mismatches
 
 
-def audit(pipe, p, total, hashes, queries, length, *, valid_length=None):
-    import torch
-
-    from pouw.upstream import EncodedMatrix
-
+def audit(pipe, p, total, hashes, queries, length, *, valid_length=None, causal_only=False):
     start = time.monotonic()
-    batch, m, n = len(p.proofs), 4 * queries, length
-    if not batch or not 0 < queries <= length or length % 64:
-        raise ValueError("invalid QK audit geometry")
+    batch = len(p.proofs)
     valid_length = length if valid_length is None else valid_length
-    if not queries <= valid_length <= length or (queries != 1 and valid_length != length):
-        raise ValueError("padding only supported for single-token decode")
-    if total.shape != (batch, m, n) or tuple(p.a.shape) != (batch, m, 1024):
-        raise ValueError("unexpected or missing QK result")
-    if tuple(p.b.shape) != (batch, n, 1024) or tuple(p.ready.keys.shape) != (batch, 32):
-        raise ValueError("unexpected or missing QK operands/keys")
-    quantum = getattr(pipe, "physical_row_quantum", 64)
-    if type(quantum) is not int or quantum <= 0:
-        raise ValueError("physical_row_quantum must be a positive integer")
-    check_launch(total, hashes, p.ready.keys)
+    accounting = _validate(pipe, p, total, hashes, queries, length, valid_length, causal_only=causal_only)
+    quantum = accounting["physical_row_quantum"]
     cpu_hashes = hashes.cpu().numpy().copy()
     gpu_keys = p.ready.keys.cpu().numpy().copy()
-    tiles = queries * (length // 64)
+    tiles = CAUSAL_QK.tiles if causal_only else queries * (length // 64)
     cache = getattr(pipe, "sequence_cache", None)
-
-    def checked_matrix(x, codes, scales):
-        packed = x.cpu().contiguous()
-        matrix = EncodedMatrix.encode(packed)
-        for expected, actual in zip(matrix.planes(), (codes, scales), strict=True):
-            if (
-                expected.shape != actual.shape
-                or expected.dtype != actual.dtype
-                or not torch.equal(expected.contiguous().view(torch.uint8), actual.cpu().contiguous().view(torch.uint8))
-            ):
-                raise RuntimeError("GPU encoding differs from actual packed input")
-        return packed, matrix
 
     pending, completed, new_keys = {}, {}, {}
     futures = []
     try:
         for index, (ac, asc, bc, bs) in enumerate(p.proofs):
-            packed_a, a = checked_matrix(p.a[index], ac, asc)
-            packed_b, b = checked_matrix(p.b[index], bc, bs)
+            packed_a, a = _checked_matrix(p.a[index], ac, asc)
+            packed_b, b = _checked_matrix(p.b[index], bc, bs)
             inputs = (
                 index,
                 bytes(pipe.header.raw),
@@ -218,7 +221,7 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None):
             )
             if cache is not None:
                 tensors = (packed_a, packed_b, p.ready.x[index], p.ready.y[index], total[index])
-                key = _sequence_key(inputs, valid_length, quantum, tensors)
+                key = _sequence_key(inputs, valid_length, quantum, tensors, causal_only=causal_only)
                 if key is not None:
                     if key in cache:
                         completed[index] = cache[key]
@@ -233,7 +236,8 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None):
             for index, inputs in pending.items():
                 for begin, end in ranges:
                     task = (*inputs, begin, end, valid_length)
-                    futures.append((index, executor.submit(_replay, task, cache is not None)))
+                    future = executor.submit(_replay, task, cache is not None, causal_only=causal_only)
+                    futures.append((index, future))
                 completed[index] = []
             for index, future in futures:
                 completed[index].append(future.result())
@@ -256,13 +260,15 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None):
                 failures.update(failed)
                 skipped.extend(census)
                 rejected.extend(item.copy() for item in first[: max(0, 8 - len(rejected))])
+        if causal_only and (count != admitted or valid != useful or mismatches or reasons):
+            raise RuntimeError("incomplete causal replay")
     except BaseException:
         for _, future in futures:
             future.cancel()
         # Never leave a failed audit's work racing the next timed benchmark.
         shutdown()
         raise
-    required = batch * 32 * 128 * (queries * (valid_length - queries) + queries * (queries + 1) // 2)
+    required = accounting["useful_causal_qk_macs"]
     if required != useful or count != batch * tiles or sum(reasons.values()) + len(mismatches) != count - admitted:
         raise RuntimeError("missing QK work or rejection diagnoses")
     details = []
@@ -277,12 +283,9 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None):
     for index, key in new_keys.items():
         cache[key] = tuple(completed[index])
     return {
-        "useful_causal_qk_macs": useful,
+        **accounting,
         "eligible_causal_qk_macs": valid + lost,
         "matched_causal_qk_macs": valid,
-        "physical_row_quantum": quantum,
-        "physical_tensor_core_macs": batch * ((m + quantum - 1) // quantum * quantum) * n * 1024,
-        "unmasked_rectangle_macs": batch * m * n * 1024,
         "executed_qk_fraction": useful / required,
         "policy_eligible_qk_fraction": (valid + lost) / required,
         "matched_qk_fraction": valid / required,

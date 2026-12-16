@@ -16,6 +16,46 @@ about remote acceptance, device utilization or the rest of the model.
 [Complete matrix coverage](../docs/decisions/0013-full-matrix-coverage.md)
 remains a separate requirement for serving.
 
+## Causal prefill and verification
+
+[CausalPrefill](causal_prefill.py) uses the masked kernel for all 32 layers
+of a batch of 16 unpadded, 128-token prefills. It overlaps correction
+preparation with the authenticated multiplication and centers keys during
+packing. Pass folded and position-transformed Q and K and unexpanded V in
+token-major order. Consume each output before reusing the graph. The
+adapter snapshots encoded operands and hashes for the later openings.
+An existing direct-buffer graph can call `capture(layer, planes, hashes)`
+before replay instead. A missing or repeated layer fails the commitment.
+
+The [verifier](../docs/decisions/0014-causal-qk.md) derives the tile grid
+from the fixed layout. It requires a trusted ordered list of Q and K roots
+before accepting a packed commitment. The verifier-side caller registers
+those products with `expect_qk(job, products)` after issuing the job.
+The prover uses `prefill.committer().commit_params()` for `commitTiles` and
+the same committer's `openings(picks)` for `openTile`. The ordinary serving
+launcher has no trusted live source for the expected QK roots and leaves
+registration disabled. A prover's declaration alone is insufficient.
+
+| Per batch across all layers | Count |
+|---|---:|
+| Retained proof tiles | 98,304 |
+| Omitted proof tiles | 32,768 |
+| Useful QK multiply-adds | 17,314,086,912 |
+| Masked multiply-adds inside retained tiles | 8,455,716,864 |
+| Total retained multiply-adds before the sampling discount | 25,769,803,776 |
+| Omitted multiply-adds, excluded from credit | 8,589,934,592 |
+
+Two CPU runs checked the first 16 sequences of the pinned H100 capture.
+Both authenticated the archived full records before projecting them onto
+the causal grid. The exhaustive replay matched all 98,304 retained tiles.
+In the sampled replay, 4,414 draws produced 4,329 distinct openings.
+All passed. The statistical discount left about 25.51 billion credited
+multiply-adds, with a conservative bound of 17.06 billion useful ones.
+The local verifier took about 31 seconds just for those openings. The
+base64 proofs alone totaled 498 MiB. These measurements used historical
+jobs with simulated timestamps. The earlier H100 forward timings exclude
+snapshotting, opening proofs, verification and transport.
+
 ## Packing
 
 Each token has 32 query heads and eight key heads, each 128 elements wide.
@@ -119,3 +159,12 @@ Compare each replay entry's `sha256` with the digest at
 `opening_sha256[layer][index]` and require all 256 tiles to match.
 The checked-in hashes support regression testing. They cannot replace
 independent verification of new work.
+
+To reproduce the two causal replays, use the same full archive. The first
+command exhaustively verifies the required tiles. The second tests the
+commitment and sampled openings in process with a historical job.
+
+```sh
+python -m packed_attention.scale_replay /root/scale-export --causal-only --sequences 16 --workers 4
+python -m packed_attention.committed_replay /root/scale-export
+```

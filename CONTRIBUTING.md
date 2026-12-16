@@ -108,6 +108,8 @@ unregistered until their protocol scope and GPU validation are complete.
 
 The [packed attention guide](packed_attention/README.md#reproduction) describes its separate
 CPU tests, which also import the pinned plugin source. The GPU tests are opt-in.
+The [causal prefill tests](packed_attention/README.md#causal-prefill-and-verification)
+also support exhaustive and sampled CPU replay of the archived 128-token inputs.
 
 To run the verifier and the CPU prover as separate processes inside the
 image:
