@@ -33,6 +33,11 @@ class ProtocolSettings:
     attribute_gpus: bool = False
     # GPUs that vLLM splits each weight matrix across.
     tensor_parallel: int = 1
+    # What picks the tiles to prove: each tile's own hash, or a hash of the prover's commitment to every tile.
+    committed_tiles: bool = False
+    # With committed tiles: draws that pick the tiles a commitment opens. A commitment with a share f
+    # of its work false passes (1 - f)^picks of its tries. At 4,414, hiding 1% takes 2^64 tries.
+    picks_per_commitment: int = 4414
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -41,7 +46,8 @@ class ProtocolSettings:
                 raise ValueError(f"{f.name} is {value!r}; it takes a {f.type}")
         if not 0 < self.win_probability <= 1:
             raise ValueError(f"win_probability is {self.win_probability}; it takes a chance above 0, up to 1")
-        for name in ("target_k", "job_interval_s", "max_job_age_s", "weights_key_interval_s", "tensor_parallel"):
+        positive = ("target_k", "job_interval_s", "max_job_age_s", "weights_key_interval_s", "tensor_parallel")
+        for name in (*positive, "picks_per_commitment"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name} is {getattr(self, name)}; it takes a positive, finite number")
 

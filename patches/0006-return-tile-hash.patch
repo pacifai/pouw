@@ -1,0 +1,70 @@
+diff --git a/py-pearl-mining/src/v4.rs b/py-pearl-mining/src/v4.rs
+index 4d604ff..2959278 100644
+--- a/py-pearl-mining/src/v4.rs
++++ b/py-pearl-mining/src/v4.rs
+@@ -30,6 +30,18 @@ pub fn verify_plain_proof_v4(
+     }
+ }
+ 
++/// The tile's jackpot hash, whatever the target, or `None` when the jackpot policy rejects the tile.
++#[pyfunction]
++pub fn tile_hash_v4(
++    py: Python<'_>,
++    block_header: IncompleteBlockHeader,
++    plain_proof: PlainProofV4,
++) -> PyResult<Option<Py<pyo3::types::PyBytes>>> {
++    let hash = fp8_verify::tile_hash(&block_header, &plain_proof)
++        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
++    Ok(hash.map(|h| pyo3::types::PyBytes::new(py, &h).unbind()))
++}
++
+ /// Diagnostic report naming every jackpot policy check for a v4 plain proof.
+ #[pyfunction]
+ pub fn diagnose_jackpot_policy_v4(
+@@ -60,6 +72,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
+ pub fn register_proofs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+     m.add_function(wrap_pyfunction!(verify_plain_proof_v4, m)?)?;
+     m.add_function(wrap_pyfunction!(diagnose_jackpot_policy_v4, m)?)?;
++    m.add_function(wrap_pyfunction!(tile_hash_v4, m)?)?;
+     m.add_class::<PyFp8Prover>()?;
+     m.add_class::<PyFp8Verifier>()?;
+     Ok(())
+diff --git a/zk-pow/src/v4/api/verify.rs b/zk-pow/src/v4/api/verify.rs
+index 964fdcc..459658a3 100644
+--- a/zk-pow/src/v4/api/verify.rs
++++ b/zk-pow/src/v4/api/verify.rs
+@@ -5,7 +5,7 @@ use crate::v4::api::{
+     noise::{OperandNoise, compute_fp8_noise},
+     plain_proof::PlainProofV4,
+     prequant::{BLOCK_SIZE, PrequantOperand, exact_norms, open_prequant},
+-    primitives::IncompleteBlockHeader,
++    primitives::{Hash256, IncompleteBlockHeader},
+     proof_utils::check_jackpot_difficulty,
+     quantization::Fp8E4M3Quant,
+     transcript::compute_jackpot_ticket,
+@@ -102,6 +102,25 @@ pub fn verify_plain_proof(
+     check_jackpot_difficulty(&ticket.jackpot, nbits, public_params.h(), public_params.w(), k as u32)
+ }
+ 
++/// The tile's jackpot hash, or `None` when the jackpot policy rejects the tile. Runs every check of
++/// [`verify_plain_proof`] except the difficulty condition.
++pub fn tile_hash(proposed_header: &IncompleteBlockHeader, plain_proof: &PlainProofV4) -> Result<Option<Hash256>> {
++    let (public_params, tile_a, tile_b) = prepare_policy_inputs(proposed_header, plain_proof)?;
++    let device = public_params.common().device;
++    let k = public_params.common_dim() as usize;
++    let Some(message) = JackpotPolicy::for_device(device).evaluate(
++        &tile_a,
++        &tile_b,
++        k,
++        public_params.h() as usize,
++        public_params.w() as usize,
++    )?
++    else {
++        return Ok(None);
++    };
++    Ok(Some(compute_jackpot_ticket(&public_params.noise_seeds(proposed_header).a, &message).jackpot))
++}
++
+ /// Evaluates every jackpot policy check (including the unpredictable-summand
+ /// census) and formats a multi-line diagnostic report for miner logging.
+ pub fn diagnose_jackpot_policy(proposed_header: &IncompleteBlockHeader, plain_proof: &PlainProofV4) -> Result<String> {
