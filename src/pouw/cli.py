@@ -9,7 +9,7 @@ import signal
 import threading
 from pathlib import Path
 
-from .cheats import all_cheats, load_matrix
+from .cheats.proof_cheats import all_cheats, load_matrix
 from .cheats.relay import Relay
 from .json_rpc import DEFAULT_SOCKET, stop_server
 from .prover import cpu_prover
