@@ -11,8 +11,8 @@ from ..verifier.packed_qk import CAUSAL_QK
 class PackedQKCommitter:
     """Keep both dynamic operands available until the last openTile call.
 
-    Supply one 128 × 2 × 32 byte hash buffer per product, in schedule order.
-    The verifier obtains its expected operand roots independently.
+    Supply one 128 × 2 × 32 byte hash buffer per product in commitment order.
+    Both operand roots are bound before sampling.
     """
 
     def __init__(self, job: JobMessage, products: Sequence[CommittedProduct], slots: Sequence[bytes]):

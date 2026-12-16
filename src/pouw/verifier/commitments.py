@@ -29,6 +29,7 @@ from blake3 import blake3
 
 from ..hash_tree import HashTree
 from ..setup.declared_weights import DeclaredWeights
+from ..setup.protocol_settings import QK_PRODUCTS_PER_BATCH
 from ..upstream import GPU_TILE, JobHeader, Proof, WeightsKey
 from ..upstream.known_weights import PREFIX as KNOWN_WEIGHTS_PREFIX
 from .checks import MAX_REASON_CHARS, Rejection, Submission, Verdict, Verifier
@@ -81,7 +82,7 @@ class ProductClaim:
         if not all(type(size) is int and 0 < size <= MAX_ROWS for size in (m, n, k)):
             raise ValueError("sizes out of range")
         a_roots, b_roots = (tuple(bytes.fromhex(root) for root in claim[name]) for name in ("a_roots", "b_roots"))
-        if [len(root) for root in (*a_roots, *b_roots)] != [HASH_BYTES] * 4:
+        if any(len(roots) != 2 or any(len(r) != HASH_BYTES for r in roots) for roots in (a_roots, b_roots)):
             raise ValueError("each matrix has two 32-byte roots")
         return cls(m, n, k, a_roots, b_roots, WeightsKey(base64.b64decode(claim["weights_key"], validate=True)))
 
@@ -214,7 +215,20 @@ class CommitVerdict:
 class CommittedTilesVerifier(Verifier):
     """Takes commitments and openings of picked tiles in place of proofs of winning tiles."""
 
-    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, attribute_gpus: bool = False, picks: int = 1):
+    def __init__(
+        self,
+        issuer: JobIssuer,
+        weights: DeclaredWeights,
+        attribute_gpus: bool = False,
+        picks: int = 1,
+        *,
+        qk_batches: int = 0,
+        qk_products_per_batch: int = QK_PRODUCTS_PER_BATCH,
+    ):
+        if type(qk_batches) is not int or qk_batches < 0:
+            raise ValueError("qk_batches must be a nonnegative integer")
+        if type(qk_products_per_batch) is not int or not 1 <= qk_products_per_batch <= MAX_PRODUCTS:
+            raise ValueError(f"qk_products_per_batch must be an integer from 1 to {MAX_PRODUCTS}")
         super().__init__(issuer, weights, attribute_gpus)
         if picks < 1:
             raise ValueError("picks_per_commitment must be at least 1")
@@ -222,32 +236,8 @@ class CommittedTilesVerifier(Verifier):
         self._open: dict[str, OpenCommitment] = {}
         # The multiplications already committed under each job, so none is counted twice.
         self._committed: dict[bytes, set[ProductClaim]] = {}
-        self._expected_qk: dict[bytes, tuple[ProductClaim, ...]] = {}
-
-    def expect_qk(self, job: Job, products: tuple[ProductClaim, ...]) -> None:
-        """Bind an ordered prefill to independently trusted Q and K roots. Never an RPC."""
-        if not isinstance(products, tuple) or not 0 < len(products) <= MAX_PRODUCTS:
-            raise ValueError("expected a fixed list of packed QK products")
-        for p in products:
-            if not isinstance(p, ProductClaim) or (p.m, p.n, p.k) != CAUSAL_QK.shape:
-                raise ValueError("expected 512 by 128 packed QK with inner dimension 1024")
-            if p.weights_key not in job.weights_keys or any(
-                not isinstance(roots, tuple)
-                or len(roots) != 2
-                or any(type(r) is not bytes or len(r) != HASH_BYTES for r in roots)
-                for roots in (p.a_roots, p.b_roots)
-            ):
-                raise ValueError("invalid packed QK roots or job key")
-        if len(set(products)) != len(products):
-            raise ValueError("duplicate packed QK product")
-        with self._lock:
-            if self.issuer.lookup(job.header) is not job:
-                raise ValueError("unrecognized QK job")
-            if job.header.raw in self._expected_qk:
-                raise ValueError("QK schedule already fixed")
-            if self._committed.get(job.header.raw, set()).intersection(products):
-                raise ValueError("product already committed")
-            self._expected_qk[job.header.raw] = products
+        self._qk_batches_left = qk_batches
+        self._qk_products_per_batch = qk_products_per_batch
 
     def check(self, encoded_proof: object, job_message: object, now: float | None = None) -> Verdict:
         return Verdict(False, "").reject("issued_job", "this verifier takes committed tiles: commit them first")
@@ -310,11 +300,14 @@ class CommittedTilesVerifier(Verifier):
             return Commitment(job.header, root, tuple(products))
         if params["layout"] != CAUSAL_QK.layout:
             raise Rejection("committed_tiles", "unknown commitment layout")
-        with self._lock:
-            expected = self._expected_qk.get(job.header.raw)
-        if expected is None or tuple(products) != expected:
-            raise Rejection("committed_tiles", "packed QK products differ from the verifier's schedule")
-        return Commitment(job.header, root, expected, layout=CAUSAL_QK.layout)
+        if len(products) != self._qk_products_per_batch:
+            raise Rejection("committed_tiles", f"expected exactly {self._qk_products_per_batch} packed QK products")
+        if any(p.weights_key not in job.weights_keys for p in products):
+            raise Rejection("valid_proof", "weights key is not one the job lists")
+        try:
+            return Commitment(job.header, root, tuple(products), layout=CAUSAL_QK.layout)
+        except ValueError as e:
+            raise Rejection("committed_tiles", str(e)) from e
 
     def _declared_matrix(self, job: Job, product: ProductClaim) -> str:
         if product.weights_key not in job.weights_keys:
@@ -333,16 +326,17 @@ class CommittedTilesVerifier(Verifier):
             if self.issuer.lookup(job.header) is None:
                 raise Rejection("issued_job", "unknown job: forgotten while its commitment was checked")
             committed = self._committed.setdefault(job.header.raw, set())
-            if commitment.layout is None and set(commitment.products).intersection(
-                self._expected_qk.get(job.header.raw, ())
-            ):
-                raise Rejection("committed_tiles", "scheduled QK work requires its causal layout")
             if committed & set(commitment.products):
                 raise Rejection("new_tile", "duplicate: a multiplication was already committed under this job")
             if sum(o.job is job for o in self._open.values()) >= MAX_COMMITMENTS_PER_JOB:
                 raise Rejection("committed_tiles", f"more than {MAX_COMMITMENTS_PER_JOB} commitments under one job")
             if len(committed) + len(commitment.products) > MAX_PRODUCTS_PER_JOB:
                 raise Rejection("committed_tiles", f"more than {MAX_PRODUCTS_PER_JOB} multiplications under one job")
+            if commitment.layout == CAUSAL_QK.layout:
+                # Expiring a job or abandoning its openings never restores a batch.
+                if not self._qk_batches_left:
+                    raise Rejection("committed_tiles", "no packed QK batches remaining")
+                self._qk_batches_left -= 1
             committed.update(commitment.products)
             self._open[v.commitment] = OpenCommitment(commitment, job, dict(zip(commitment.products, v.weights)))
 
@@ -433,5 +427,4 @@ class CommittedTilesVerifier(Verifier):
         with self._lock:
             for header in headers:
                 self._committed.pop(header, None)
-                self._expected_qk.pop(header, None)
             self._open = {i: o for i, o in self._open.items() if o.job.header.raw not in forgotten}

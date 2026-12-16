@@ -9,8 +9,8 @@ from pathlib import Path
 import torch
 
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import CommittedProduct, EncodedMatrix, JobHeader, Target, WeightsKey
-from pouw.verifier.commitments import CommittedTilesVerifier, ProductClaim
+from pouw.upstream import EncodedMatrix, JobHeader, Target, WeightsKey
+from pouw.verifier.commitments import CommittedTilesVerifier
 from pouw.verifier.jobs import Job, JobIssuer
 from pouw.verifier.summary import CommittedWork
 
@@ -30,9 +30,8 @@ def run(folder: Path, draws: int = 4414):
     job = Job(header, target, now, (WeightsKey(bytes.fromhex(B_HEADER)),))
     issuer = JobIssuer(target, 60, 60, 300)
     issuer.remember(job)
-    verifier = CommittedTilesVerifier(issuer, DeclaredWeights({}), picks=draws)
+    verifier = CommittedTilesVerifier(issuer, DeclaredWeights({}), picks=draws, qk_batches=1)
     prefill = CausalPrefill(job.message())
-    trusted = []
     for layer in range(LAYERS):
         data = (folder / f"{layer:02}.bin").read_bytes()
         if len(data) != len(prompts) * N:
@@ -41,19 +40,11 @@ def run(folder: Path, draws: int = 4414):
         for seq in range(BATCH):
             record = data[seq * N : (seq + 1) * N]
             ac, asc, bc, bs, _, hashes = decode_record(record, index[layer, seq]["sha256"])
-            # Only the pinned reference determines the expected job schedule.
             a, b = EncodedMatrix(ac, asc), EncodedMatrix(bc, bs)
-            reference = CommittedProduct(header, job.weights_keys, a, b).proof(508, 64)
-            trusted.append(
-                ProductClaim(
-                    *reference.shape, reference.activation_roots, reference.weight_roots, reference.weights_key
-                )
-            )
             planes.append((*a.planes(), *b.planes()))
             hashes[_omitted_mask()] = 0
             slots.append(torch.from_numpy(hashes))
         prefill.capture(layer, planes, torch.stack(slots))
-    verifier.expect_qk(job, tuple(trusted))
     sender = prefill.committer()
     verdict = verifier.commit(sender.commit_params(), now=now + 1)
     if not verdict.accepted:

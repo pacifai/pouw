@@ -42,7 +42,14 @@ def verify(args: argparse.Namespace) -> None:
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
     if settings.committed_tiles:
-        verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, settings.picks_per_commitment)
+        verifier = CommittedTilesVerifier(
+            issuer,
+            weights,
+            settings.attribute_gpus,
+            settings.picks_per_commitment,
+            qk_batches=settings.qk_batches,
+            qk_products_per_batch=settings.qk_products_per_batch,
+        )
     else:
         verifier = Verifier(issuer, weights, settings.attribute_gpus)
     service = VerifierService(verifier, _ready(args.log))

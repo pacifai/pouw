@@ -16,6 +16,7 @@ from ..upstream import Target
 JOB_INTERVAL_S = 5.0
 MAX_JOB_AGE_S = 15.0
 WEIGHTS_KEY_INTERVAL_S = 300.0
+QK_PRODUCTS_PER_BATCH = 16 * 32
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,13 @@ class ProtocolSettings:
     # With committed tiles: draws that pick the tiles a commitment opens. A commitment with a share f
     # of its work false passes (1 - f)^picks of its tries. At 4,414, hiding 1% takes 2^64 tries.
     picks_per_commitment: int = 4414
+    # One shared allowance for the verifier run, across jobs and GPU IDs.
+    qk_batches: int = 0
+    qk_products_per_batch: int = QK_PRODUCTS_PER_BATCH
+
+    def __post_init__(self) -> None:
+        if self.qk_batches and self.committed_tiles is not True:
+            raise ValueError("qk_batches requires committed_tiles = true")
 
     @classmethod
     def load(cls, path: Path | None) -> ProtocolSettings:

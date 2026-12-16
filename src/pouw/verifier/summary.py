@@ -65,16 +65,25 @@ class CommittedWork:
         return commitment["work"] * (1 - self.bad_share(self.bad_draws[name], commitment["picks"]))
 
     def credited(self) -> float:
+        """Total compute credit, including work on prover-chosen operands."""
         return sum(self.credit(name) for name in self.commitments)
 
+    def declared_credit(self) -> float:
+        """Only ordinary commitments require a declared weight matrix."""
+        return sum(self.credit(name) for name, c in self.commitments.items() if c.get("layout") is None)
+
     def qk_work(self) -> dict[str, int | float]:
-        """Separate useful positions, mixed-tile overcompute and omitted work."""
+        """Count work by position in the causal grid.
+
+        The historical useful_macs and credited_useful_macs keys refer to
+        unmasked positions. The operands can come from any workload.
+        """
         totals = Counter()
         for name, c in self.commitments.items():
             if c.get("layout") != CAUSAL_QK.layout:
                 continue
             # In the worst case all work allowed for by the statistical
-            # discount could have been missing from useful positions.
+            # discount could have been missing from unmasked positions.
             credit = self.credit(name)
             totals.update(
                 tiles=c["tiles"],
@@ -100,11 +109,12 @@ class CommittedWork:
         if qk := self.qk_work():
             lines.extend(
                 [
+                    f"declared-weight credited multiply-adds: {self.declared_credit():.3g}",
+                    f"packed QK credited multiply-adds (compute only): {qk['credited_macs']:.3g}  "
+                    f"unmasked lower bound: {qk['credited_useful_macs']:.3g}",
                     f"packed QK tiles committed: {qk['tiles']}  omitted: {qk['omitted_tiles']}",
-                    f"packed QK multiply-adds committed: {qk['physical_macs']}  useful: {qk['useful_macs']}  "
+                    f"packed QK multiply-adds committed: {qk['physical_macs']}  unmasked: {qk['useful_macs']}  "
                     f"mixed-tile overcompute: {qk['causal_overcompute_macs']}  omitted: {qk['omitted_macs']}",
-                    f"packed QK credited multiply-adds: {qk['credited_macs']:.3g}  "
-                    f"useful lower bound: {qk['credited_useful_macs']:.3g}",
                 ]
             )
         return "\n".join(lines)
