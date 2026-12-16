@@ -17,12 +17,13 @@ from pathlib import Path
 from ..cheats import CHEATS
 from ..cheats.relay import submission_hash
 from ..setup.declared_weights import DeclaredWeights
+from ..upstream import GPU_FORMAT
 from ..verifier.checks import CHECKS, Verdict
 from .recorder import load, replay
 
-FORMAT = "pouw.session.v1"
+FORMAT = "pouw.session.v2"
 CHANGED_MODEL = "changed_model"
-CHANGED_MODEL_DESCRIPTION = "Serves a copy of the declared model with one weight changed in every int8 matrix"
+CHANGED_MODEL_DESCRIPTION = "Serves a copy of the declared model with one weight changed in every declared matrix"
 # run.json fields that scripts/run_e2e.sh always writes.
 RUN_FIELDS = ("description", "model", "declared_model", "changed_model")
 # run.json fields for the code and model a run used, null when the pod couldn't tell.
@@ -46,14 +47,19 @@ def build(run_dirs: list[Path], gpu: str | None, weights: list[Path] | None = No
         model = run_meta(run_dir)["declared_model"]
         if model not in declared:
             declared[model] = DeclaredWeights.from_safetensors(weights or sorted(Path(model).glob("*.safetensors")))
-            if not declared[model].tensors:
+            if not declared[model].matrices:
                 source = "the --weights files" if weights else f"{model}, the declared model in {run_dir / 'run.json'}"
-                raise ValueError(f"no int8 weights in {source}; pass the declared model's files with --weights")
+                raise ValueError(f"no bf16 layer weights in {source}; pass the declared model's files with --weights")
         runs.append(build_run(run_dir, declared[model]))
     return {
         "format": FORMAT,
         "recorded_utc": min(run["started_utc"] for run in runs) if runs else None,
         "gpu": gpu,
+        "proof_format": {
+            "gpu_type": GPU_FORMAT.gpu_type,
+            "tile": [GPU_FORMAT.tile.rows, GPU_FORMAT.tile.cols],
+            "noise_rank": GPU_FORMAT.noise_rank,
+        },
         "checks": CHECKS,
         "cheats": {**CHEATS, CHANGED_MODEL: CHANGED_MODEL_DESCRIPTION},
         "runs": runs,

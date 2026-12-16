@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..setup.declared_weights import DeclaredWeights
-from ..upstream import JobHeader, Target
+from ..upstream import JobHeader, Target, WeightsKey
 from ..verifier.checks import Verdict, Verifier
 from ..verifier.jobs import Job, JobIssuer
 from ..verifier.service import VerifierService
@@ -39,6 +39,7 @@ class Recorder:
                 "nbits": issuer.target.bits,
                 "interval_s": issuer.interval_s,
                 "max_age_s": issuer.max_age_s,
+                "weights_key_interval_s": issuer.weights_key_interval_s,
                 "attribute_gpus": attribute_gpus,
                 "win_probability": win_probability,
             }
@@ -51,6 +52,7 @@ class Recorder:
                 "header_bytes": base64.b64encode(job.header.raw).decode("ascii"),
                 "nbits": job.target.bits,
                 "issued_at": job.issued_at,
+                "weights_keys": [base64.b64encode(key.raw).decode("ascii") for key in job.weights_keys],
                 "cert_version": job.proof_format_version,
                 "gpu_id": job.gpu_id,
             }
@@ -101,6 +103,7 @@ def _job(event: dict) -> Job:
         header=JobHeader(base64.b64decode(event["header_bytes"])),
         target=Target.from_bits(event["nbits"]),
         issued_at=event["issued_at"],
+        weights_keys=tuple(WeightsKey(base64.b64decode(key)) for key in event["weights_keys"]),
         proof_format_version=event["cert_version"],
         gpu_id=event["gpu_id"],
     )
@@ -109,8 +112,10 @@ def _job(event: dict) -> Job:
 class ReplayIssuer(JobIssuer):
     """Knows the recorded jobs, and forgets them as the live issuer did, at the time set by at()."""
 
-    def __init__(self, jobs: list[Job], target: Target, interval_s: float, max_age_s: float):
-        super().__init__(target, interval_s, max_age_s, forget_old=False)
+    def __init__(self, jobs: list[Job], target: Target, settings: dict):
+        super().__init__(
+            target, settings["interval_s"], settings["max_age_s"], settings["weights_key_interval_s"], forget_old=False
+        )
         for job in jobs:
             self.remember(job)
         self._issue_times = sorted(job.issued_at for job in jobs)
@@ -139,7 +144,7 @@ def replay(recording: Recording, weights: DeclaredWeights) -> list[Verdict]:
     issue time at or before the arrival.
     """
     s = recording.settings
-    issuer = ReplayIssuer(recording.jobs, Target.from_bits(s["nbits"]), s["interval_s"], s["max_age_s"])
+    issuer = ReplayIssuer(recording.jobs, Target.from_bits(s["nbits"]), s)
     verifier = Verifier(issuer, weights, attribute_gpus=s["attribute_gpus"])
     verdicts = []
     for arrival, submission in recording.submissions:

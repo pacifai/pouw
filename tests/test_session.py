@@ -6,32 +6,41 @@ import time
 
 import numpy as np
 import pytest
-from safetensors.numpy import save_file
+import torch
+from safetensors.torch import save_file
 
-from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, Skipped, all_cheats
+from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, OtherGpuType, Skipped, all_cheats
 from pouw.cheats.relay import Relay
+from pouw.cli import main
 from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations
 from pouw.record.recorder import Recorder
 from pouw.record.session import FORMAT, GemmWork, build
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import JobHeader, PluginCall, Proof, Target
+from pouw.upstream import EncodedMatrix, JobHeader, JobMessage, PluginCall, Proof, Target
 from pouw.verifier.checks import Verifier
 from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.service import VerifierService
 
-K = 2048
+K = 1024
+M = 128
+WIN = 1 / 8
 NAME = "model.layers.0.self_attn.o_proj.weight"
 EXPECTED = {
     "replay": "new_tile",
     "difficulty": "valid_proof",
+    "gpu_type": "valid_proof",
     "forged": "valid_proof",
     "theft": "valid_proof",
     "precompute": "on_time",
     "edited_target": "issued_job",
 }
-# Easier by a factor that keeps the tests' 1 in 50 chance to win below one.
-EASIER_FACTOR = 10
+# Easier by a factor that keeps the tests' 1 in 8 chance to win below one.
+EASIER_FACTOR = 4
+
+
+def _weights(seed=1):
+    return np.random.default_rng(seed).standard_normal((256, K), dtype=np.float32) * 0.02
 
 
 def _run_dir(path, model, declared, description, changed_model=False):
@@ -47,16 +56,16 @@ def _run_dir(path, model, declared, description, changed_model=False):
     return path
 
 
-def _record(run_dir, Bt_declared, Bt_served, relay_every=None):
-    weights = DeclaredWeights({NAME: Bt_declared})
-    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=1, max_age_s=2)
+def _record(run_dir, declared, served, relay_every=None):
+    weights = DeclaredWeights({NAME: declared})
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=1, max_age_s=2, weights_key_interval_s=300)
     service = VerifierService(Verifier(issuer, weights, attribute_gpus=True))
-    Recorder(run_dir / "recording.jsonl").attach(service, 1 / 50)
+    Recorder(run_dir / "recording.jsonl").attach(service, WIN)
     vsock, rsock = str(run_dir / "v.sock"), str(run_dir / "r.sock")
     server = service.start(vsock)
     relay_server = None
     if relay_every:
-        cheats = all_cheats(max_age_s=2, matrix=Bt_declared, easier_factor=EASIER_FACTOR)
+        cheats = all_cheats(max_age_s=2, matrix=declared, easier_factor=EASIER_FACTOR)
         relay = Relay(vsock, run_dir / "cheats.jsonl", cheats, every=relay_every, start_after=0)
         relay_server = relay.start(rsock)
     (run_dir / "serving_since").write_text(str(time.time()))
@@ -65,8 +74,9 @@ def _record(run_dir, Bt_declared, Bt_served, relay_every=None):
         start = time.time()
         for seed in range(len(CHEATS) if relay_every else 2):
             job = client.call(PluginCall.GET_JOB, {"gpu_id": "GPU-real"})
-            header = base64.b64decode(job["incomplete_header_bytes"])
-            proof, _ = prove(JobHeader(header), random_activations(128, K, seed=seed), Bt_served, seed=seed)
+            message = JobMessage.from_dict(job)
+            A = random_activations(M, K, seed=seed)
+            proof, _ = prove(message.header, message.listed_weights_keys(), A, served, seed=seed)
             client.call(PluginCall.SUBMIT_PROOF, {"plain_proof": proof.encode(), "mining_job": job})
             time.sleep(max(0.0, start + 0.8 * (seed + 1) - time.time()))
         time.sleep(4 if relay_every else 0)
@@ -78,13 +88,14 @@ def _record(run_dir, Bt_declared, Bt_served, relay_every=None):
 
 
 def test_session_marks_every_cheat_with_the_check_that_caught_it(tmp_path):
-    rng = np.random.default_rng(1)
-    Bt = rng.integers(-63, 64, size=(512, K), dtype=np.int8)
-    changed = Bt.copy()
-    changed[0, 0] = Bt[0, 0] + 1 if Bt[0, 0] < 63 else Bt[0, 0] - 1
+    weights = torch.from_numpy(_weights()).to(torch.bfloat16)
+    Bt = EncodedMatrix.encode(weights)
+    codes = Bt.codes.copy()
+    codes[0, 0] ^= 1
+    changed = EncodedMatrix(codes, Bt.scales)
     declared = tmp_path / "declared"
     declared.mkdir()
-    save_file({NAME: Bt}, str(declared / "model.safetensors"))
+    save_file({NAME: weights}, str(declared / "model.safetensors"))
 
     relay = _run_dir(tmp_path / "relay", declared, declared, "A relay sends cheated copies")
     _record(relay, Bt, Bt, relay_every=1)
@@ -93,6 +104,7 @@ def test_session_marks_every_cheat_with_the_check_that_caught_it(tmp_path):
 
     session = build([relay, changed_model], gpu="CPU")
     assert session["format"] == FORMAT
+    assert session["proof_format"] == {"gpu_type": "H100", "tile": [4, 64], "noise_rank": 32}
     relay_run, changed_run = session["runs"]
     assert session["recorded_utc"] == relay_run["started_utc"] <= changed_run["started_utc"]
     assert relay_run["versions"]["pouw_commit"] == "0123abc" and relay_run["versions"]["upstream_commit"] is None
@@ -110,6 +122,25 @@ def test_session_marks_every_cheat_with_the_check_that_caught_it(tmp_path):
         p["cheat"] == "changed_model" and p["check"] == "declared_weights" for p in changed_run["proofs"]
     )
     assert relay_run["noisy_share"] is None and relay_run["proven_share"] is None
+
+
+def test_changed_model_differs_from_the_declared_one_in_every_matrix(tmp_path):
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    layer = "model.layers.0"
+    tensors = {f"{layer}.{p}.weight": torch.from_numpy(_weights(i)).to(torch.bfloat16) for i, p in enumerate("abc")}
+    tensors[f"{layer}.c.weight"][0] = 0
+    tensors["model.embed_tokens.weight"] = torch.ones(4, 8, dtype=torch.bfloat16)
+    save_file(tensors, str(src / "model.safetensors"))
+    (src / "config.json").write_text("{}")
+    main(["changed-model", str(src), str(dst)])
+
+    declared = DeclaredWeights.from_safetensors([src / "model.safetensors"]).matrices
+    changed = DeclaredWeights.from_safetensors([dst / "model.safetensors"]).matrices
+    assert len(declared) == 3 and (dst / "config.json").exists()
+    for name in declared:
+        differing = np.argwhere(declared[name].codes != changed[name].codes)
+        assert len(differing) == 1 and differing[0][0] == 0, name
 
 
 def test_shares_count_only_work_after_serving_started(tmp_path):
@@ -149,8 +180,8 @@ def test_missing_declared_weights_are_an_error(tmp_path):
 
 
 def test_easier_target_proof_is_genuine_except_for_the_win():
-    Bt = np.random.default_rng(1).integers(-63, 64, size=(512, K), dtype=np.int8)
-    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=60, max_age_s=60)
+    Bt = EncodedMatrix.encode(_weights())
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     verifier = Verifier(issuer, DeclaredWeights({NAME: Bt}), attribute_gpus=True)
 
     class Client:
@@ -171,6 +202,24 @@ def test_easier_target_proof_is_genuine_except_for_the_win():
     assert changes
 
 
+def test_other_gpu_type_proof_is_one_upstream_accepts():
+    Bt = EncodedMatrix.encode(_weights())
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
+    verifier = Verifier(issuer, DeclaredWeights({NAME: Bt}))
+
+    class Client:
+        def call(self, method, params):
+            return verifier.issue(params).message().to_dict()
+
+    cheated, changes = OtherGpuType(Bt).apply({}, Context(Client(), 0.0))
+    header = JobMessage.from_dict(cheated["mining_job"]).header
+    assert Proof.decode(cheated["plain_proof"]).wins(header)[0]
+    verdict = verifier.check(cheated["plain_proof"], cheated["mining_job"])
+    assert not verdict.accepted and verdict.check == "valid_proof", verdict
+    assert verdict.reason == "format differs from the GPU prover's: gpu_type"
+    assert changes
+
+
 def test_easier_target_without_a_matrix_is_skipped():
     with pytest.raises(Skipped, match="--weights"):
         EasierTarget().apply({}, Context(None, 0.0))
@@ -178,7 +227,7 @@ def test_easier_target_without_a_matrix_is_skipped():
 
 @pytest.mark.parametrize("attribute_gpus", [False, True])
 def test_theft_is_skipped_when_every_gpu_gets_the_shared_job(attribute_gpus):
-    issuer = JobIssuer(Target.for_win_probability(1 / 50, K), interval_s=60, max_age_s=60)
+    issuer = JobIssuer(Target.for_win_probability(WIN, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
     verifier = Verifier(issuer, DeclaredWeights({}), attribute_gpus=attribute_gpus)
 
     class Client:
