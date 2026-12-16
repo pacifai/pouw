@@ -3,12 +3,36 @@
 Open work, most important first. When an item is done, delete it here and
 record the result in the README or a decision record.
 
+- [ ] **Launch the noisy multiplication without Python's cost.** On an H100
+  a layer's four multiplications take 3.7 times as long noisy as plain
+  inside vLLM, and 1.24 times in GPU time alone (README). The difference is
+  host time: four kernel launches from Python for each call, a copy of the
+  input, and bookkeeping on a second thread. A trial patch that replays the
+  launches from CUDA graphs brought a layer from 11.7 ms to 5.6 ms, of which
+  the GPU needs 4.5 ms. What takes the last millisecond is unmeasured, the
+  patch stalls when it records a graph under load, and the launch code is
+  upstream's to change.
+
+- [ ] **What credit should a verifier require of a GPU?** Credit is a floor
+  on noisy work. On an H100 under MPS, made-up prompts showed all the credit
+  they earn alone, 9 × 10¹³ multiply-adds a second, while a training job
+  that fills the GPU kept 60% of its speed beside them (README). The noisy
+  kernels' GPU time allows about 4 × 10¹⁴, so a required credit bounds what
+  else a GPU did only once the plugin's launches let a server approach that
+  (first item). Until then, which settings and which load make an honest
+  server reach a given bar, and what does it cost them? One process doing
+  both jobs is unmeasured.
+
 - [ ] **Make proofs cheaper for the GPU.** Each proof costs about 0.4 s of
   serving on an H100, so the default win probability keeps proofs rare, and a
-  work estimate needs an hour to settle within about 3%. The plugin builds
-  and checks each proof inside vLLM's engine process. With the 7-bit plugin,
-  building proof trees outside Python's global interpreter lock cut the cost
-  by a third.
+  work estimate needs an hour to settle within about 3%. Skipping the
+  plugin's own check of each proof (`patches/0005`) halves that. For the
+  0.2 s left, the plugin took 0.02 s to build a proof and 0.18 s to send it
+  and wait for the verifier's answer, on a side thread. The verifier's use
+  of the pod's CPU is not the cause: with the verifier and vLLM on separate
+  cores a proof still cost 0.21 s. What holds vLLM up during that wait is
+  unmeasured; Python's global interpreter lock while the proof is encoded is
+  the candidate left.
 
 - [ ] **Does the prover hold the whole declared model?** A proof binds one
   matrix, any declared matrix earns the same credit, and tensors the plugin
@@ -22,8 +46,25 @@ record the result in the README or a decision record.
   noise bases come from the weights key, which lasts up to 20 minutes, so
   only the activation side's commitment and 32 noise coefficients per row
   wait for the job. That a tile still costs its full multiply-adds rests on
-  upstream's acceptance rule for winning tiles, which pouw applies but
-  hasn't examined.
+  upstream's acceptance rule for winning tiles. A search over fifteen kinds
+  of structured activations found none cheaper (README), at an inner
+  dimension of 1,024 on the CPU. Structured weights, larger dimensions, and
+  the B200's format, where the noise is half the signal, are untested.
+
+- [ ] **Does upstream's acceptance rule match its paper?** The paper lists
+  four checks: entry liveness, a noise floor, tamed products, and a cap of
+  1/16 on unpredictable summands. The pinned code
+  (`zk-pow/src/v4/api/jackpot_policy.rs`) drops tamed products, adds a
+  per-row noise coverage check, and caps unpredictable summands at 1/20.
+  The paper calls the implementation authoritative. Tamed products was its
+  answer to activation rows aligned with weight rows; copies of weight rows
+  cost the full multiplication in the search above, which is one test of
+  the replacement and not an argument for it.
+
+- [ ] **Hide the activations an opening shows.** A proof opens four rows of
+  activations to the verifier in the clear. Upstream hides them behind a
+  zero-knowledge proof of the same check (`zk-pow/src/v4/api/zk.rs`), which
+  pouw doesn't use. What does that proof cost the prover and the verifier?
 
 - [ ] **Prove mixture-of-experts layers.** The fp8 plugin proves only the
   first grouped multiplication of such a layer, and its proofs carry a
@@ -41,27 +82,47 @@ record the result in the README or a decision record.
   for each job's inputs until the verifier picks. How much storage, and for
   how long, is unmeasured.
 
-- [ ] **Measure coverage on real loads.** The share of a model's work that
-  earns proofs depends on the load. On one H100 serving the 7-bit Llama 3.1
-  8B on 2026-12-02, 63% of all multiply-adds ran the noisy multiplication
-  with long prompts, 46% with mixed lengths, and under 1% with short prompts
-  and long answers. The tooling that counts every multiplication by kind,
-  format, and batch size is on the `coverage-measurement` branch. Land it,
-  rerun it after the fp8 move, and compare the credited work with the GPU's
-  peak rate.
+- [ ] **Choose the plugin's settings for coverage.** Three settings raised
+  the noisy share on an H100: 16 or 32 noisy calls waiting at once in place
+  of 8, four batch sizes in place of two, and a minimum batch of 256 or 64
+  tokens in place of 1,024. The README gives what each bought and cost. A
+  limit of 64 reserved 42 GiB and vLLM could not start. Which of them should
+  `scripts/run_e2e.sh` set, and should the verifier's operator require
+  them? The prover chooses them today, and nothing tells the verifier which
+  it chose.
+
+- [ ] **Count padding apart from useful work.** The plugin pads each noisy
+  batch to 2,048 or 8,192 rows and proves the padding, which doubled the
+  proven work at 3 prompts a second. A prover could earn credit on padding
+  alone. Crediting only rows that tokens asked for needs the proof, or the
+  plugin, to say how many rows were real. Four batch sizes in place of two
+  halved the padding; the effect on serving speed is unmeasured.
+
+- [ ] **Explain the gap between proven and noisy work.** Across four loads,
+  accepted proofs added up to between 75% and 93% of the noisy work with its
+  padding. Winning tiles that arrived after their job expired account for a
+  few percent, and each run's statistical spread is 7% to 21%. The rest is
+  unexplained.
+
+- [ ] **Measure coverage on real loads.** With recorded chat conversations,
+  13% of the linear layers' work ran the noisy multiplication and 62% sat in
+  batches under the plugin's 1,024-token minimum. The credited work hasn't
+  been compared with the H100's peak, about 280 trillion multiply-adds a
+  second of noisy multiplication.
 
 - [ ] **Prove decode steps.** Decode adds one row per running request to each
-  multiplication, so its batches fall below the 1,024 tokens the plugin needs,
-  and vLLM replays most of them from CUDA graphs, which skip the noisy path.
-  Both have to change to prove decode, which was 61% of the work in the
-  decode-heavy coverage run.
+  multiplication, so its batches fall below the 1,024 tokens the plugin
+  needs. A minimum of 64 tokens covered 12% of a decode-heavy load, 19%
+  slower. vLLM's default mode replays decode from CUDA graphs, which the
+  plugin leaves plain: none of that load's decode was noisy, and it ran 2.5
+  times as fast as without the graphs. Covering decode at vLLM's default
+  speed needs the plugin's noisy path inside the graphs, which is upstream's
+  to build.
 
-- [ ] **Accept proofs from matrices split across GPUs.** With tensor
-  parallelism, each GPU's proofs commit to its own slice of a weight matrix,
-  and the verifier holds only whole matrices, so honest proofs fail the
-  declared-weights check. The verifier has to split the declared weights the
-  way the engine does and keep a root for each slice. The fp8 plugin already
-  commits per slice under tensor, data, and expert parallelism.
+- [ ] **Run a model too large for one GPU.** The verifier declares each
+  tensor-parallel shard of a matrix, and Llama 3.1 8B split across two H100s
+  earned proofs. A model that needs the split, such as Llama 3.1 70B, hasn't
+  run, and neither has a split across four or more GPUs.
 
 - [ ] **Keep the verifier up with the GPUs.** With 7-bit proofs the verifier
   hashed every declared matrix of a proof's shape for each new job, and on a

@@ -1,0 +1,56 @@
+diff --git a/miner/miner-base/src/miner_base/async_loop_manager.py b/miner/miner-base/src/miner_base/async_loop_manager.py
+index e878157..fd277cd 100644
+--- a/miner/miner-base/src/miner_base/async_loop_manager.py
++++ b/miner/miner-base/src/miner_base/async_loop_manager.py
+@@ -466,7 +466,12 @@ class AsyncLoopManager:
+             self._inflight_clients.add(client)
+         try:
+             with client:
+-                proof = submit_opened_block(opened_block_info, mining_job, client)
++                proof = submit_opened_block(
++                    opened_block_info,
++                    mining_job,
++                    client,
++                    self_check=not self._conf.skip_proof_self_check,
++                )
+         finally:
+             with self._inflight_lock:
+                 self._inflight_clients.discard(client)
+diff --git a/miner/miner-base/src/miner_base/block_submission.py b/miner/miner-base/src/miner_base/block_submission.py
+index 3f8741f..b16ff6b 100644
+--- a/miner/miner-base/src/miner_base/block_submission.py
++++ b/miner/miner-base/src/miner_base/block_submission.py
+@@ -428,8 +428,12 @@ def submit_opened_block(
+     opened_block_info: OpenedBlockInfo,
+     mining_job: MiningJob,
+     client: Any,
++    self_check: bool = True,
+ ) -> PlainProofV4 | None:
+-    """Verify and hand one cert-v4 FP8 proof to the gateway. Returns ``None`` if policy-filtered."""
++    """Verify and hand one cert-v4 FP8 proof to the gateway. Returns ``None`` if policy-filtered.
++
++    Without ``self_check`` the proof goes out unverified, and policy filtering is left to the gateway.
++    """
+     if not is_plain_fp8_job(mining_job):
+         raise ValueError(
+             "FP8 proof submission requires certificate version "
+@@ -445,6 +449,9 @@ def submit_opened_block(
+     plain_proof = create_proof(
+         opened_block_info, header, ancestor, mining_job.ancestor_chain_to(ancestor)
+     )
++    if not self_check:
++        client.submit_plain_proof(plain_proof, mining_job)
++        return plain_proof
+     # Check against the job's own target: in pool mode that is the share target,
+     # which most shares meet without meeting the network target in the header.
+     is_valid, message = verify_plain_proof_for_cert_version(
+diff --git a/miner/miner-base/src/miner_base/settings.py b/miner/miner-base/src/miner_base/settings.py
+index 2957c06..c5ed2d9 100644
+--- a/miner/miner-base/src/miner_base/settings.py
++++ b/miner/miner-base/src/miner_base/settings.py
+@@ -13,3 +13,5 @@ class MinerSettings(BaseSettings):
+     register_quantization: bool = True
+     # Send this process's GPU UUID with each job request. Upstream's gateway rejects the parameter.
+     send_gpu_id: bool = False
++    # Send each proof without checking it here first. The receiver has to check it anyway.
++    skip_proof_self_check: bool = False

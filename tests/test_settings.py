@@ -25,6 +25,7 @@ def test_settings_load_with_whole_numbers_for_floats(tmp_path):
         "max_job_age_s = -1",
         "job_interval_s = 0",
         "weights_key_interval_s = 0",
+        "tensor_parallel = 0",
         "win_probability = 0",
         "win_probability = 2",
     ],

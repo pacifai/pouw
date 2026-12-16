@@ -31,6 +31,8 @@ class ProtocolSettings:
     weights_key_interval_s: float = WEIGHTS_KEY_INTERVAL_S
     # Give each self-reported GPU ID its own jobs.
     attribute_gpus: bool = False
+    # GPUs that vLLM splits each weight matrix across.
+    tensor_parallel: int = 1
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -39,7 +41,7 @@ class ProtocolSettings:
                 raise ValueError(f"{f.name} is {value!r}; it takes a {f.type}")
         if not 0 < self.win_probability <= 1:
             raise ValueError(f"win_probability is {self.win_probability}; it takes a chance above 0, up to 1")
-        for name in ("target_k", "job_interval_s", "max_job_age_s", "weights_key_interval_s"):
+        for name in ("target_k", "job_interval_s", "max_job_age_s", "weights_key_interval_s", "tensor_parallel"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name} is {getattr(self, name)}; it takes a positive, finite number")
 

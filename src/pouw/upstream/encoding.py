@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from blake3 import blake3
-from miner_base.prequant import PrequantMatrix
+from miner_base.prequant import DEFAULT_BLOCK_SIZE, PrequantMatrix
 from miner_base.protocol import HashId
 
 from .job_header import WeightsKey
@@ -38,6 +38,26 @@ class EncodedMatrix:
     def stack(cls, parts: list[EncodedMatrix]) -> EncodedMatrix:
         """The encoding of the parts' rows stacked into one matrix. Rows encode independently."""
         return cls(np.concatenate([p.codes for p in parts]), np.concatenate([p.scales for p in parts]))
+
+    def shard(self, index: int, count: int, along_inputs: bool) -> EncodedMatrix:
+        """The part one of `count` tensor-parallel GPUs holds: an equal slice of the inputs, or of the outputs.
+
+        A slice of the inputs starts on a block of codes, so it encodes as the
+        matrix does there.
+        """
+        rows, k = self.shape
+        size = k if along_inputs else rows
+        if size % (count * DEFAULT_BLOCK_SIZE if along_inputs else count):
+            raise ValueError(
+                f"a {rows} x {k} matrix doesn't split {count} ways along its {'in' if along_inputs else 'out'}puts"
+            )
+        start, stop = index * size // count, (index + 1) * size // count
+        if not along_inputs:
+            return EncodedMatrix(self.codes[start:stop], self.scales[start:stop])
+        blocks = slice(start // DEFAULT_BLOCK_SIZE, stop // DEFAULT_BLOCK_SIZE)
+        return EncodedMatrix(
+            np.ascontiguousarray(self.codes[:, start:stop]), np.ascontiguousarray(self.scales[:, blocks])
+        )
 
     @property
     def shape(self) -> tuple[int, int]:

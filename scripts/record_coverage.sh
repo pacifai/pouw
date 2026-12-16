@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Record the coverage runs on this pod: each forward pass and int7 GEMM, and
+# Record the coverage runs on this pod: each forward pass and linear call, and
 # every verdict, under several loads.
 #
 # Runs on the pod after setup_pod.sh. A short warm-up run compiles the kernels
@@ -7,9 +7,10 @@
 #   prompt-heavy  2,048-token prompts, 64-token outputs, 3 requests per second
 #   decode-heavy  64 to 192-token prompts, 512 to 1,536-token outputs, 32 in flight
 #   mixed         100 to 1,950-token prompts, 26 to 486-token outputs, 64 in flight
+#   saturated     2,048-token prompts, 64-token outputs, 400 sent at once
 # and the decode-heavy load again with CUDA graphs for decode-only batches
-# (decode-heavy-graphs). vLLM's default compiled mode isn't run: torch.compile
-# can't trace the plugin's 7-bit quantization, so vLLM fails at startup.
+# (decode-heavy-graphs). vLLM's default compiled mode isn't run: it is untested
+# with the fp8 plugin.
 # Read the runs with python -m pouw coverage.
 #
 # Usage: bash scripts/record_coverage.sh
@@ -44,5 +45,6 @@ decode_heavy=(INPUT_LEN=128 OUTPUT_LEN=1024 RANGE_RATIO=0.5 IGNORE_EOS=1 PROMPTS
 run prompt-heavy INPUT_LEN=2048 OUTPUT_LEN=64 PROMPTS=360 RATE=3 WIN=2e-8
 run decode-heavy "${decode_heavy[@]}"
 run mixed INPUT_LEN=1024 OUTPUT_LEN=256 RANGE_RATIO=0.9 IGNORE_EOS=1 PROMPTS=400 MAX_CONCURRENCY=64 WIN=1e-7
+run saturated INPUT_LEN=2048 OUTPUT_LEN=64 PROMPTS=400 WIN=2e-8
 run decode-heavy-graphs "${decode_heavy[@]}" COMPILATION_CONFIG='{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}'
 exit "$failed"

@@ -146,10 +146,10 @@ def test_changed_model_differs_from_the_declared_one_in_every_matrix(tmp_path):
 def test_shares_count_only_work_after_serving_started(tmp_path):
     shapes = tmp_path / "gemm_shapes.jsonl"
     rows = [
-        {"time": 1.0, "m": 4096, "n": 10, "k": 10, "noisy": True},
-        {"time": 3.0, "m": 2048, "n": 10, "k": 10, "noisy": True},
-        {"time": 4.0, "m": 512, "n": 10, "k": 10, "noisy": False},
-        {"time": 5.0, "m": 1536, "n": 10, "k": 10, "noisy": False},
+        {"time": 1.0, "m": 4096, "n": 10, "k": 10, "outcome": "noisy"},
+        {"time": 3.0, "m": 2048, "n": 10, "k": 10, "outcome": "noisy"},
+        {"time": 4.0, "m": 512, "n": 10, "k": 10, "outcome": "small_batch"},
+        {"time": 5.0, "m": 1536, "n": 10, "k": 10, "outcome": "small_batch"},
     ]
     shapes.write_text("\n".join(json.dumps(r) for r in rows))
     work = GemmWork.read(shapes, since=2.0)
@@ -175,6 +175,7 @@ def test_run_json_without_changed_model_is_an_error(tmp_path):
 
 def test_missing_declared_weights_are_an_error(tmp_path):
     run = _run_dir(tmp_path / "honest", "/root/model", "/root/model", "Downloaded from a pod")
+    (run / "recording.jsonl").write_text(json.dumps({"type": "settings", "tensor_parallel": 1}))
     with pytest.raises(ValueError, match="--weights"):
         build([run], gpu="CPU")
 

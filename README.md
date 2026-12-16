@@ -67,7 +67,12 @@ H100, builds upstream's plugin, and records three runs: honest, with cheated
 proofs, and with a changed model. It saves a session file to
 `results/sessions/` and the raw runs to `runs/`, then terminates the pod. A
 session takes about an hour, half of it building upstream and downloading
-the model. Add `--name` to name the pod.
+the model. Add `--name` to name the pod. Add `--shapes` to log every linear
+call, which the session file needs for each run's noisy and proven shares.
+Add `--coverage` to record the coverage runs instead: several loads, each
+with every forward pass and linear call logged. `python -m pouw coverage
+runs/<time>/runs/*` then breaks each run's multiply-adds down by operation
+and by what kept them from earning proofs.
 
 ## How it works
 
@@ -177,11 +182,11 @@ Four cheats pass. All are known limits:
   comes from attestation in confidential computing mode
   ([ADR 0005](docs/decisions/0005-gpu-id-in-the-job.md)).
 
-One honest setup fails. With tensor parallelism, vLLM splits each matrix
-across several GPUs, and each GPU's proofs commit to its slice. Their Merkle
-roots match no declared matrix, so honest proofs fail the declared-weights
-check. Upstream accepts them because it doesn't check which weights a proof
-used.
+With tensor parallelism, vLLM splits each matrix across several GPUs, and each
+GPU's proofs commit to its shard. Set `tensor_parallel` in the settings file
+to the number of GPUs, and the verifier declares each shard in place of the
+whole matrix ([ADR 0008](docs/decisions/0008-tensor-parallel-shards.md)).
+With Llama 3.1 8B split across two H100s, all 110 proofs passed.
 
 ## Results
 
@@ -225,13 +230,233 @@ Cost, for 200 prompts of 2,048 tokens sent at once:
 | Proofs on, 88 proofs | 44.2 s |
 
 Each proof costs the GPU about 0.4 s of serving, and the verifier about 0.2 s
-of upstream's verify function. The default `win_probability` of 1e-9 keeps a
-fully loaded H100 to at most about one proof in four seconds, a tenth of its
-time. At that rate an hour of full load gives about 900 proofs, and a work
-estimate with a spread of about 3%.
+of upstream's verify function. About half of the GPU's cost is the plugin
+checking its own proof before sending it; with that check skipped
+([`patches/0005`](patches/README.md)), a proof costs it about 0.2 s. The
+default `win_probability` of 1e-9 keeps a fully loaded H100 to at most about
+one proof in four seconds, a tenth of its time. At that rate an hour of full
+load gives about 900 proofs, and a work estimate with a spread of about 3%.
 
 Upstream's acceptance rule dropped 7 of 521 winning tiles before they were
 sent, so the work estimate runs about 1% low.
+
+### Coverage
+
+Coverage is the share of a model's multiply-adds that ran the noisy
+multiplication, the only work proofs can stand for. The plugin logs each
+linear call's outcome (`patches/0003`) and each forward pass (`patches/0004`),
+and `python -m pouw coverage` reads both. Shares of all multiply-adds, with
+Llama 3.1 8B on one H100 on 2026-12-03:
+
+| Load | Noisy | Plugin still busy | Under 1,024 tokens | Padding added | Proven |
+|---|---:|---:|---:|---:|---:|
+| 2,048-token prompts at 3 per second | 52% | 41% | 3% | 101% | 116% |
+| The same, with four batch sizes | 70% | 23% | 3% | 54% | 115% |
+| 2,048-token prompts, 400 sent at once | 20% | 74% | 2% | 1% | 20% |
+| Prompts of 100 to 1,950 tokens, 64 in flight | 45% | 25% | 26% | 18% | 58% |
+| Outputs of 512 to 1,536 tokens, 32 in flight | 0.3% | 1% | 91% | 0.3% | 0.5% |
+
+The rest is attention, about 3%, and the lm_head, which the proof format
+leaves out. With CUDA graphs for decode-only batches, the last load ran 80%
+of its work inside a captured graph, where the plugin serves plain.
+
+The plugin starts a noisy call only while fewer than eight earlier ones wait
+for their results to be read back, and that limit is what turns away large
+batches: three quarters of the work when 400 prompts arrive at once. The
+plugin reserves GPU memory for the waiting calls, so the limit trades against
+vLLM's cache for requests: at 256 it reserved 163 GiB and vLLM could not
+start.
+
+The plugin pads each noisy batch up to 2,048 or 8,192 rows and proves the
+padding. At 3 prompts a second a batch averaged 2,700 rows, so padding
+doubled the noisy work, and accepted proofs added up to more than the model's
+real work while covering half of it. Four batch sizes (`PEARL_M_BUCKETS`
+of 2,048, 4,096, 6,144, and 8,192) halved the padding and raised the noisy
+share to 70%. Proven work is a
+measure of useful work only with the padding subtracted, which the report
+does.
+
+With other models at 3 prompts a second, Qwen 2.5 7B ran 48% of its linear
+work noisy and Mistral 7B 50%. With recorded chat conversations at 64 in
+flight, Llama 3.1 8B ran 13% noisy and 62% in batches under 1,024 tokens.
+
+### What coverage costs
+
+Three of the plugin's settings raise the noisy share, and each costs serving
+speed. Measured with Llama 3.1 8B on one H100 on 2026-12-07, in vLLM's eager
+mode unless a row says otherwise. Each load ran once.
+
+With 400 prompts of 2,048 tokens sent at once:
+
+| Setting | Noisy | Time |
+|---|---:|---:|
+| Noise off | 0% | 17.6 s |
+| Defaults: 8 noisy calls waiting, batches of 2,048 or 8,192 rows | 20% | 24.8 s |
+| 16 waiting | 37% | 29.2 s |
+| 32 waiting | 57% | 45.6 s |
+| Four batch sizes | 18% | 21.8 s |
+| Four batch sizes, 32 waiting | 56% | 37.7 s |
+
+With the same prompts at 3 per second, which the GPU keeps up with, the
+load takes the same time under every setting, and the wait for a request's
+first token shows the cost:
+
+| Setting | Noisy | Padding added | Median time to first token |
+|---|---:|---:|---:|
+| Noise off | 0% | 0% | 76 ms |
+| Defaults | 60% | 118% | 399 ms |
+| 16 waiting | 67% | 126% | 460 ms |
+| 32 waiting | 81% | 152% | 504 ms |
+| Four batch sizes | 78% | 62% | 357 ms |
+| Four batch sizes, 32 waiting | 88% | 65% | 447 ms |
+| Defaults, in vLLM's default mode | 60% | 93% | 448 ms |
+
+With prompts of 100 to 1,950 tokens and outputs of 26 to 486, 64 in flight:
+
+| Setting | Noisy | Time |
+|---|---:|---:|
+| Noise off | 0% | 37.6 s |
+| Defaults: batches of at least 1,024 tokens | 56% | 74.1 s |
+| At least 256 tokens | 70% | 86.5 s |
+| At least 64 tokens | 79% | 176.9 s |
+
+With outputs of 512 to 1,536 tokens, 32 in flight:
+
+| Setting | Noisy | Time |
+|---|---:|---:|
+| Noise off | 0% | 154.8 s |
+| Defaults | 1% | 158.1 s |
+| At least 256 tokens | 1% | 153.3 s |
+| At least 64 tokens | 12% | 188.6 s |
+| Noise off, in vLLM's default mode | 0% | 61.6 s |
+| Defaults, in vLLM's default mode | 0% | 62.6 s |
+
+The noisy multiplication is far from free on a loaded GPU: each point of
+coverage added about 2.5% to the time of the 400 prompts, and the mixed load
+took twice as long at 56% coverage as with the noise off. Four batch sizes
+are the one setting that raised coverage and lowered the cost. The plugin
+reserves GPU memory for the calls that wait, 0.6 GiB each, and at 64 vLLM
+had none left to start with.
+
+Most of that cost is host time, not GPU time. A second H100 session on
+2026-12-09 timed each GPU stage of a noisy call against the plain call,
+waiting for the GPU after each stage, under the same 400 prompts. A third
+session that day ran the plugin's launch code outside vLLM and replayed the
+same four kernel launches from a CUDA graph, which leaves their GPU time
+alone. For batches of 8,192 rows:
+
+| Weight matrix | Plain | Noisy, in vLLM | Noisy, GPU time alone |
+|---|---:|---:|---:|
+| gate_up_proj, 28,672 × 4,096 | 1.57 ms | 3.96 ms | 1.97 ms |
+| down_proj, 4,096 × 14,336 | 0.88 ms | 3.64 ms | 1.26 ms |
+| qkv_proj, 6,144 × 4,096 | 0.40 ms | 2.30 ms | 0.51 ms |
+| o_proj, 4,096 × 4,096 | 0.30 ms | 1.84 ms | 0.41 ms |
+
+A layer's four multiplications took 3.2 ms plain and 11.7 ms noisy in vLLM,
+3.7 times as long. The four kernels' GPU time was 4.15 ms, 1.24 times the
+plain multiplications in the same test, and the copy of each input into its
+batch buffer adds 0.3 ms. The rest is the host: a noisy call launches four
+kernels from Python, about 1,600 function calls and 30 tensor wrappings,
+which took 0.5 to 1 ms on an idle machine and more inside a busy server.
+Replayed from a graph, the launches took 0.004 ms of host time and gave the
+same bytes.
+
+A trial patch to the plugin, kept with that session and not in this
+repository, replays each layer's launches from a graph over shared buffers.
+Shared buffers also lift the memory cost of waiting calls, so it ran with
+256 waiting. Under the 400 prompts:
+
+| Launches | Noisy | Requests a second |
+|---|---:|---:|
+| Noise off | 0% | 21.8 |
+| Upstream's, defaults | 25% | 16.6 |
+| Upstream's, 32 waiting | 81% | 8.9 |
+| Replayed, 256 waiting | 95% | 12.1 |
+
+With the patch a noisy layer took 5.6 ms in vLLM. Each run was made once.
+The patch records a graph at a layer's first use, and with more than two
+batch sizes that stalled serving mid-load.
+
+vLLM's default mode compiles the model and replays decode steps from CUDA
+graphs, which the plugin serves plain. It decoded 2.5 times as fast as eager
+mode, with none of the decode work noisy. The earlier tables on this page
+are from eager mode.
+
+The prover chooses all of these settings, and a proof doesn't say which were
+in force.
+
+### What credit leaves unaccounted
+
+Credit counts the noisy work a GPU did. It doesn't say what the GPU did
+with the rest of its time, and no check ties a proof's activations to a
+request. On an H100 on 2026-12-09, vLLM earned credit from made-up prompts
+of exactly one batch size, with one output token, while a second process on
+the same GPU trained a LoRA copy of the same checkpoint by policy gradient:
+16 sampled completions and one update at a time.
+
+| Made-up prompts a second | Credit shown, multiply-adds a second | Training speed kept |
+|---|---:|---:|
+| None | 0 | 100%, 1.34 updates a second |
+| 1 | 1.2 × 10¹³ | 100% |
+| 2 | 2.2 × 10¹³ | 97% |
+| 3 | 3.3 × 10¹³ | 98% |
+| 5 | 3.3 × 10¹³ | 99% |
+| 8 | 3.6 × 10¹³ | 93% |
+| 400 at once | 3.0 × 10¹³ | 82% |
+
+By the same count, which includes padding, honest servers at the default
+settings showed 5.4 × 10¹³ to 6.1 × 10¹³ fully loaded and 8.2 × 10¹³ at 3
+prompts a second, and the made-up prompts with no training beside them
+showed 9.1 × 10¹³. So the training kept 93% of its speed while the GPU
+showed about 60% of a fully loaded honest server's credit, and nothing in
+the proofs tells the two apart from an honest server at a lighter load.
+The training's reward went from 0.03 to 1.00 within 55 updates.
+
+Each row ran once, for two minutes. That training job is light on the GPU,
+with much of its time in Python. A later session the same day used one that
+fills the GPU: each update is a forward and backward pass of next-token
+loss over 2,048 tokens, 5.7 updates a second alone. It ran beside the same
+made-up prompts under time slicing, and under MPS, which runs both
+processes' kernels at once:
+
+| Sharing | Made-up prompts | Credit shown | Training speed kept |
+|---|---|---:|---:|
+| Time slicing | 2 a second | 1.3 × 10¹³ | 85% |
+| Time slicing | 5 a second | 2.0 × 10¹³ | 71% |
+| Time slicing | 600 at once | 2.4 × 10¹³ | 57% |
+| MPS | 2 a second | 2.8 × 10¹³ | 92% |
+| MPS | 5 a second | 6.3 × 10¹³ | 80% |
+| MPS | 600 at once | 9.2 × 10¹³ | 60% |
+
+The made-up prompts alone showed 8.7 × 10¹³ to 9.9 × 10¹³. Under time
+slicing, credit cost the training at least its share of that. Under MPS the
+GPU showed all of it and still trained at 60% of full speed, because
+serving noisy work doesn't fill the GPU: the noisy kernels' GPU time allows
+about 4.3 × 10¹⁴ multiply-adds a second at 8,192 rows, and the plugin's
+host-side launches hold it to a quarter of that (see "What coverage
+costs"). Each row ran once; credit over the four quarters of a run varied
+by about 10%.
+
+Credit is therefore a floor on the noisy work. The GPU's remaining time is
+bounded only if the required credit is near what the hardware can do, and
+the plugin reaches a quarter of that fully loaded with made-up prompts, and
+less when it serves.
+
+A search for activations that earn credit cheaply found none. Fifteen kinds
+of structured activations, among them all zeros, identical rows, low rank,
+sparse, and copies of weight rows, went through a bit-exact copy of
+upstream's H100 arithmetic on the CPU, 2,048 tiles each at an inner
+dimension of 1,024. Twelve passed upstream's acceptance rule on every tile,
+and the three sparse kinds lost between 3% and half of their tiles to it.
+Every kind needed every multiply-add of the tiles that passed:
+on an H100 the noise is as large as the signal and drawn anew for each row
+and commitment, so the noisy activations are full rank whatever the
+activations are. Made-up activations cost a prover the multiplication and
+nothing else.
+
+On the H100, eleven such kinds went through the plugin's four kernels at
+three of Llama's shapes, and none ran more than 2% faster than random
+activations.
 
 ### 7-bit proofs, v0.1.0
 
