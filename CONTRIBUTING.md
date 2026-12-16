@@ -31,7 +31,7 @@ them.
 | `src/pouw/verifier/checks.py` | The five checks, and the work an accepted proof stands for |
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
 | `src/pouw/verifier/commitments.py` | Committed tiles: commitments, the picks their hashes make, and openings of picked tiles |
-| `src/pouw/verifier/packed_qk.py` | Fixed 128-token causal tile geometry and work counts for verifier-authorized packed query–key products |
+| `src/pouw/verifier/packed_qk.py` | Fixed 128-token causal tile geometry and work counts for packed query–key products |
 | `src/pouw/prover/packed_qk.py` | Commits the retained query–key hashes and sends full openings of both dynamic operands |
 | `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
@@ -80,6 +80,8 @@ enforces. A key left out keeps its default:
 | `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |
 | `committed_tiles` | `false` | Have the prover commit to every tile's hash, and the commitment's hash pick the tiles to open |
 | `picks_per_commitment` | `4414` | With committed tiles: draws that pick the tiles a commitment opens ([ADR 0010](docs/decisions/0010-picks-per-commitment.md)) |
+| `qk_batches` | `0` | Number of compute-only packed QK commitments allowed per verifier process across all jobs and GPU IDs. Requires committed tiles ([ADR 0015](docs/decisions/0015-qk-compute-budget.md)) |
+| `qk_products_per_batch` | `512` | Exact product count per QK commitment, from 1 to 1,024. The default covers 16 sequences across 32 layers |
 
 ## Build and test
 

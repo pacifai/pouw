@@ -113,8 +113,13 @@ The [decision records](docs/decisions/) give the reasoning behind each check.
 By default a tile is proven when its own hash wins. With `committed_tiles =
 true` in the settings file, the prover commits to every tile's hash, and a
 hash of the commitment picks the tiles it has to open
-([ADR 0009](docs/decisions/0009-committed-tiles.md)). Only the CPU prover
-commits tiles so far: `python -m pouw prove --commit-tiles`.
+([ADR 0009](docs/decisions/0009-committed-tiles.md)). The CPU prover
+uses this mode with `python -m pouw prove --commit-tiles`.
+
+The experimental [packed query–key verifier](packed_attention/README.md#causal-prefill-and-verification)
+also accepts a limited number of commitments on prover-chosen inputs.
+This is disabled by default. When enabled, `summarize` reports this work
+separately. Use the declared-weight subtotal for claims about model weights.
 
 ## Supported models
 

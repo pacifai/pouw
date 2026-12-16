@@ -1,6 +1,7 @@
 # 0014. Causal packed query–key commitments
 
-**Status** Accepted for the packed prefill prototype.
+**Status** [ADR 0015](0015-qk-compute-budget.md) replaces the trusted
+operand requirement. The tile geometry and sampling rules still apply.
 
 ## Decision
 

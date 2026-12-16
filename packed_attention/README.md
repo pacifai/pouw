@@ -27,32 +27,46 @@ adapter snapshots encoded operands and hashes for the later openings.
 An existing direct-buffer graph can call `capture(layer, planes, hashes)`
 before replay instead. A missing or repeated layer fails the commitment.
 
-The [verifier](../docs/decisions/0014-causal-qk.md) derives the tile grid
-from the fixed layout. It requires a trusted ordered list of Q and K roots
-before accepting a packed commitment. The verifier-side caller registers
-those products with `expect_qk(job, products)` after issuing the job.
-The prover uses `prefill.committer().commit_params()` for `commitTiles` and
-the same committer's `openings(picks)` for `openTile`. The ordinary serving
-launcher has no trusted live source for the expected QK roots and leaves
-registration disabled. A prover's declaration alone is insufficient.
+The [verifier](../docs/decisions/0015-qk-compute-budget.md) derives the tile
+grid from the fixed layout. The prover commits both operands and the
+retained tile hashes before sampling. The verifier needs no reference copy
+of Q or K. Use these settings in the TOML file passed to `python -m pouw verify`
+to allow one batch of 16 sequences across 32 layers.
+
+```toml
+committed_tiles = true
+qk_batches = 1
+qk_products_per_batch = 512
+```
+
+The default allowance is zero. All jobs and GPU IDs share one allowance
+per verifier process. An accepted QK commitment spends one batch even if
+the prover abandons it. A restart resets the allowance. The prover uses
+`prefill.committer().commit_params()` for `commitTiles` and the same
+committer's `openings(picks)` for `openTile`. The normal serving launcher
+does not submit these calls automatically.
+
+`summarize` includes QK in total compute and reports declared-weight credit
+separately. Compatible training products could earn QK credit. The verifier
+checks the amount of work without establishing its origin or purpose.
 
 | Per batch across all layers | Count |
 |---|---:|
 | Retained proof tiles | 98,304 |
 | Omitted proof tiles | 32,768 |
-| Useful QK multiply-adds | 17,314,086,912 |
+| Multiply-adds at unmasked positions | 17,314,086,912 |
 | Masked multiply-adds inside retained tiles | 8,455,716,864 |
 | Total retained multiply-adds before the sampling discount | 25,769,803,776 |
 | Omitted multiply-adds, excluded from credit | 8,589,934,592 |
 
-Two CPU runs checked the first 16 sequences of the pinned H100 capture.
-Both authenticated the archived full records before projecting them onto
-the causal grid. The exhaustive replay matched all 98,304 retained tiles.
-In the sampled replay, 4,414 draws produced 4,329 distinct openings.
-All passed. The statistical discount left about 25.51 billion credited
-multiply-adds, with a conservative bound of 17.06 billion useful ones.
-The local verifier took about 31 seconds just for those openings. The
-base64 proofs alone totaled 498 MiB. These measurements used historical
+CPU replays checked the first 16 sequences of the pinned H100 capture.
+The replay harness checked the archived full records before projecting
+them onto the causal grid. The exhaustive replay matched all 98,304
+retained tiles. In the compute-only replay, 4,414 draws produced 4,329
+distinct openings. All passed. The statistical discount left about 25.51
+billion credited multiply-adds, with a conservative bound of 17.06 billion
+at unmasked positions. The local verifier spent about 29 seconds checking
+the openings. The base64 proofs totaled 498 MiB. These measurements used historical
 jobs with simulated timestamps. The earlier H100 forward timings exclude
 snapshotting, opening proofs, verification and transport.
 

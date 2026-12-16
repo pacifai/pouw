@@ -1,15 +1,20 @@
 """The packed QK prover and the verifier agree on the compact leaf order."""
 
 import json
+from contextlib import closing
 
 import numpy as np
 import pytest
+import torch
+from safetensors.torch import save_file
 
+from pouw import cli
 from pouw.hash_tree import HashTree
+from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import random_activations
 from pouw.prover.packed_qk import PackedQKCommitter
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import CommittedProduct, Proof, Target
+from pouw.upstream import CommittedProduct, JobMessage, PluginCall, Proof, Target
 from pouw.upstream.known_weights import PREFIX as KNOWN_WEIGHTS_PREFIX
 from pouw.verifier.commitments import (
     NO_HASH,
@@ -20,6 +25,7 @@ from pouw.verifier.commitments import (
 from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.packed_qk import CAUSAL_QK
 from pouw.verifier.service import VerifierService
+from pouw.verifier.summary import CommittedWork
 
 
 def verifier(**kwargs):
@@ -99,6 +105,43 @@ def test_qk_prover_binds_chosen_operands_before_picks(monkeypatch):
         assert not v.open(payload).accepted
         opened.append(index)
     assert opened == sorted(set(prover.commitment.picks(v.picks)))
+
+
+def test_configured_verifier_accepts_compute_only_work_over_socket(tmp_path, monkeypatch):
+    weights, settings, log = (tmp_path / name for name in ("w.safetensors", "verify.toml", "log.jsonl"))
+    save_file({"model.layers.0.self_attn.o_proj.weight": torch.ones(128, 1024, dtype=torch.bfloat16)}, str(weights))
+    settings.write_text(
+        "committed_tiles = true\npicks_per_commitment = 64\nqk_batches = 1\nqk_products_per_batch = 1\n"
+    )
+    monkeypatch.setattr("pouw.upstream.job_header.os.urandom", np.random.default_rng(42).bytes)
+    monkeypatch.setattr("pouw.verifier.jobs.time.time", lambda: 1_800_000_000.0)
+
+    def exercise(server, address):
+        try:
+            with closing(RpcClient(address)) as client:
+                job = JobMessage.from_dict(client.call(PluginCall.GET_JOB))
+                matrix = CommittedProduct(
+                    job.header,
+                    job.listed_weights_keys(),
+                    random_activations(512, 1024, 0),
+                    random_activations(128, 1024, 1),
+                )
+                sender = PackedQKCommitter(job, [matrix], [captured(matrix)])
+                params = sender.commit_params()
+                dense = {k: v for k, v in params.items() if k != "layout"}
+                assert not client.call(CommitmentCall.COMMIT, dense)["accepted"]
+                assert client.call(CommitmentCall.COMMIT, params)["accepted"]
+                for payload in sender.openings(64):
+                    assert client.call(CommitmentCall.OPEN, payload)["accepted"]
+        finally:
+            stop_server(server)
+
+    monkeypatch.setattr(cli, "_serve_until_stopped", exercise)
+    socket = str(tmp_path / "qk.sock")
+    cli.main(["verify", "--weights", str(weights), "--settings", str(settings), "--log", str(log), "--socket", socket])
+    work = CommittedWork([json.loads(line) for line in log.read_text().splitlines()])
+    assert work.refused == 1 and work.declared_credit() == 0
+    assert work.credited() == work.qk_work()["credited_macs"] > 0
 
 
 def test_qk_prover_rejects_wrong_inputs():

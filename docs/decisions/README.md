@@ -23,3 +23,4 @@ it, and the old one says so at the top.
 | [0012](0012-serving-ab.md) | Serving measurements | Compare proof transport and completion scheduling on the same GPU |
 | [0013](0013-full-matrix-coverage.md) | Strict coverage checks | Detect missing matrix operations in serving benchmarks |
 | [0014](0014-causal-qk.md) | Causal packed query–key commitments | Derive eligible tiles and exclude all skipped work from sampling and credit |
+| [0015](0015-qk-compute-budget.md) | Bounded compute credit for packed QK | Cap work on prover-chosen operands separately from work on declared weights |
