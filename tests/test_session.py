@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from safetensors.numpy import save_file
 
-from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, Skipped, all_cheats
+from pouw.cheats.proof_cheats import CHEATS, Context, EasierTarget, OtherGpuJob, Skipped, all_cheats
 from pouw.cheats.relay import Relay
 from pouw.json_rpc import RpcClient, stop_server
 from pouw.prover.cpu_prover import prove, random_activations

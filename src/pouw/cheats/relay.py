@@ -18,7 +18,7 @@ from typing import BinaryIO
 
 from ..json_rpc import RpcClient, answer, start_server
 from ..upstream import PluginCall
-from . import Cheat, Context, Skipped
+from .proof_cheats import Cheat, Context, Skipped
 
 # The cheated copy follows the honest proof, so the verifier sees the honest one first.
 CHEAT_DELAY_S = 0.2
