@@ -37,13 +37,20 @@ def position_maps(cos, sin, rotation):
     return (rotation.T @ (p @ rotation)).to(cos.dtype)
 
 
-def apply_maps(x, table):
+def apply_maps(x, table, *, slot=None):
     # Stack heads of all sequences at each position. Each table is read-only
     # and shared across the entire batch, Q and K, and all layers.
     b, h, t, d = x.shape
     if table.shape != (t, d, d) or table.dtype != x.dtype:
         raise ValueError("wrong position map for this forward")
-    y = torch.bmm(x.permute(2, 0, 1, 3).reshape(t, b * h, d), table)
+    inputs = x.permute(2, 0, 1, 3).reshape(t, b * h, d)
+    if slot is None:
+        y = torch.bmm(inputs, table)
+    else:
+        dest = slot.transpose(0, 1)
+        if dest.shape != (t, b, h, d) or dest.dtype != x.dtype or not dest.is_contiguous():
+            raise ValueError("unexpected position-map target")
+        y = torch.bmm(inputs, table, out=dest.view(t, b * h, d))
     return y.view(t, b, h, d).permute(1, 2, 0, 3)
 
 
@@ -101,6 +108,9 @@ class Fold:
 
         return invoke
 
+    def map_pair(self, q, k):
+        return apply_maps(q, self.table), apply_maps(k, self.table)
+
     @contextmanager
     def install(self, llama):
         native = llama.apply_rotary_pos_emb
@@ -113,7 +123,7 @@ class Fold:
                 raise ValueError("expected fixed unpadded prefill only")
             if self.check and (not torch.equal(cos, self.cos) or not torch.equal(sin, self.sin)):
                 raise RuntimeError("unexpected position IDs or RoPE tables")
-            return apply_maps(q, self.table), apply_maps(k, self.table)
+            return self.map_pair(q, k)
 
         with ExitStack() as ctx:
             ctx.enter_context(patch.object(llama, "apply_rotary_pos_emb", rotary))

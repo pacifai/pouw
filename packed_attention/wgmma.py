@@ -17,7 +17,7 @@ from functools import lru_cache
 _CPP = r"""
 #include <torch/extension.h>
 std::vector<torch::Tensor> packed_launch(torch::Tensor a, torch::Tensor b,
-                                       torch::Tensor key);
+                                       torch::Tensor key, bool causal_only);
 """
 
 _CUDA = r"""
@@ -171,6 +171,7 @@ __global__ void decode_kernel(const uint8_t* a, const uint8_t* b,
     if(tid==0) blake3_64(message,keys+int64_t(batch)*32,hashes+(int64_t(batch)*(n/64)+blockIdx.x)*32);
 }
 
+template<bool causal_only>
 __global__ void packed_kernel(const uint8_t* a, const uint8_t* b,
                               const uint8_t* keys, float* windows,
                               float* totals, uint8_t* hashes, int m, int n) {
@@ -180,6 +181,27 @@ __global__ void packed_kernel(const uint8_t* a, const uint8_t* b,
     __shared__ uint32_t tile_messages[16*16];
     const int tid=threadIdx.x, lane=tid%32, warp=tid/32;
     const int batch=blockIdx.z, row0=int(blockIdx.y)*64, col0=int(blockIdx.x)*64;
+    // Four packed rows share one token. Only queries 0..63 against keys 64..127
+    // have no causal output at all in their 64x64 block. Clear their slots on
+    // every replay without reading operands, issuing WGMMA or hashing.
+    if (causal_only && col0 == 64 && row0 < 256) {
+        const float4 zero = make_float4(0.f, 0.f, 0.f, 0.f);
+        const int col = col0 + (tid % 16)*4;
+        #pragma unroll 1
+        for (int h=0; h<8; ++h) {
+            #pragma unroll
+            for (int r=tid/16; r<64; r+=8)
+                *reinterpret_cast<float4*>(windows + ((int64_t(batch)*8+h)*512+row0+r)*128 + col) = zero;
+        }
+        #pragma unroll
+        for (int r=tid/16; r<64; r+=8)
+            *reinterpret_cast<float4*>(totals + (int64_t(batch)*512+row0+r)*128 + col) = zero;
+        if (tid<32) {
+            int offset = ((batch*128+row0/4+tid/2)*2+1)*32 + (tid%2)*16;
+            *reinterpret_cast<uint4*>(hashes + offset) = make_uint4(0,0,0,0);
+        }
+        return;
+    }
     a += int64_t(batch)*m*1024;
     b += int64_t(batch)*n*1024;
     float total[32];
@@ -246,7 +268,7 @@ __global__ void packed_kernel(const uint8_t* a, const uint8_t* b,
     }
 }
 std::vector<torch::Tensor> packed_launch(torch::Tensor a, torch::Tensor b,
-                                       torch::Tensor key) {
+                                       torch::Tensor key, bool causal_only) {
     TORCH_CHECK(a.is_cuda() && b.is_cuda() && key.is_cuda(), "all inputs must be CUDA");
     TORCH_CHECK(a.device() == b.device() && a.device() == key.device(), "devices differ");
     TORCH_CHECK(a.is_contiguous() && b.is_contiguous() && key.is_contiguous(), "inputs must be contiguous");
@@ -254,6 +276,7 @@ std::vector<torch::Tensor> packed_launch(torch::Tensor a, torch::Tensor b,
                 "extension inputs must be uint8 views");
     TORCH_CHECK(a.dim()==3 && b.dim()==3 && key.dim()==2, "extension expects batched tensors");
     const int64_t batch=a.size(0), m=a.size(1), n=b.size(1);
+    TORCH_CHECK(!causal_only || (m==512 && n==128), "causal prefill requires M=512, N=128");
     TORCH_CHECK(batch > 0 && batch <= 65535 && b.size(0)==batch && key.size(0)==batch, "invalid batch");
     TORCH_CHECK(a.size(2)==1024 && b.size(2)==1024 && key.size(1)==32, "K must be 1024 and key width 32");
     TORCH_CHECK(m > 0 && m%4==0 && (m+63)/64<=65535, "M must be a positive multiple of 4, <=1048560");
@@ -270,8 +293,12 @@ std::vector<torch::Tensor> packed_launch(torch::Tensor a, torch::Tensor b,
         decode_kernel<<<grid,128,0,at::cuda::getCurrentCUDAStream(a.get_device())>>>(
             a.data_ptr<uint8_t>(), b.data_ptr<uint8_t>(), key.data_ptr<uint8_t>(),
             windows.data_ptr<float>(), totals.data_ptr<float>(), hashes.data_ptr<uint8_t>(), int(n));
+    } else if (causal_only) {
+      packed_kernel<true><<<grid,128,0,at::cuda::getCurrentCUDAStream(a.get_device())>>>(
+        a.data_ptr<uint8_t>(), b.data_ptr<uint8_t>(), key.data_ptr<uint8_t>(),
+        windows.data_ptr<float>(), totals.data_ptr<float>(), hashes.data_ptr<uint8_t>(), int(m), int(n));
     } else {
-      packed_kernel<<<grid,128,0,at::cuda::getCurrentCUDAStream(a.get_device())>>>(
+      packed_kernel<false><<<grid,128,0,at::cuda::getCurrentCUDAStream(a.get_device())>>>(
         a.data_ptr<uint8_t>(), b.data_ptr<uint8_t>(), key.data_ptr<uint8_t>(),
         windows.data_ptr<float>(), totals.data_ptr<float>(), hashes.data_ptr<uint8_t>(), int(m), int(n));
     }
@@ -310,13 +337,17 @@ def _extension():
     )
 
 
-def launch(a, b, key):
+def launch(a, b, key, *, causal_only=False):
     """Return raw head windows, ordered total, and keyed 4x64 lottery hashes.
 
     Enqueues a single CUDA kernel on PyTorch's current stream; no synchronize.
     Batch size is at most 65,535; M at most 1,048,560; N fits a signed 32-bit index.
     CUDA toolkit, NVCC, a host C++ compiler, and Ninja are needed on first use.
     No upstream Pearl Python packages are needed.
+
+    causal_only requires aligned 128-token prefill and four consecutive query
+    rows per token. It omits 64 of 256 proof tiles. Their zero output slots
+    are placeholders and must never be submitted or counted as proofs.
     """
     import torch
 
@@ -342,9 +373,33 @@ def launch(a, b, key):
     if b.shape[0] != batch or tuple(key.shape) != (batch, 32) or k != 1024 or b.shape[2] != 1024:
         raise ValueError("batch dimensions must match, K must be 1024, and each key 32 bytes")
     n = b.shape[1]
+    if not isinstance(causal_only, bool) or (causal_only and (m, n) != (512, 128)):
+        raise ValueError("causal_only must be bool and requires aligned 128-token prefill when enabled")
     if not 0 < batch <= 65535 or not 0 < m <= 1048560 or m % 4 or not 0 < n <= 2147483647 or n % 64:
         raise ValueError("invalid launch shape: B in 1..65535, positive M%4=0, positive N%64=0 within index limits")
     if torch.cuda.get_device_capability(a.device)[0] != 9:
         raise ValueError("Hopper SM90 is required")
-    outputs = _extension().packed_launch(a.view(torch.uint8), b.view(torch.uint8), key)
+    outputs = _extension().packed_launch(a.view(torch.uint8), b.view(torch.uint8), key, causal_only)
     return tuple(t[0] for t in outputs) if unbatched else tuple(outputs)
+
+
+def check_causal(ref_total, ref_hashes, total, hashes):
+    """Check all 192 retained tiles and every byte of the 64 omitted slots."""
+    import torch
+
+    batch = ref_total.shape[:-2]
+    if len(batch) > 1 or (batch and not batch[0]):
+        raise ValueError("unexpected batch shape")
+    for name, ref, actual, shape, dtype in (
+        ("totals", ref_total, total, (*batch, 512, 128), torch.float32),
+        ("hashes", ref_hashes, hashes, (*batch, 128, 2, 32), torch.uint8),
+    ):
+        if ref.device != actual.device or any(t.shape != shape or t.dtype != dtype for t in (ref, actual)):
+            raise ValueError(f"unexpected {name} layout")
+        expected = ref.contiguous().clone()
+        if name == "totals":
+            expected[..., :256, 64:] = 0
+        else:
+            expected[..., :64, 1, :] = 0
+        if not torch.equal(expected.view(torch.uint8), actual.contiguous().view(torch.uint8)):
+            raise RuntimeError(f"causal {name} differ from masked reference")

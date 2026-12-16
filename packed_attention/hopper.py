@@ -122,8 +122,8 @@ class Prepared:
     ready: Ready
     sa: torch.Tensor | None
     sb: torch.Tensor | None
-    a: torch.Tensor
-    b: torch.Tensor
+    a: torch.Tensor | None
+    b: torch.Tensor | None
     proofs: list
 
 

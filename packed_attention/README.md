@@ -6,6 +6,10 @@ product in every attention layer of Llama 3.1 8B Instruct. At batch 32,
 with ordinary BF16 attention and 117.88 ms with folded BF16 attention.
 See the [H100 measurements](PREP_SWEEP.md) for all six batch sizes,
 including accuracy, the two baseline comparisons and the scope of the checks.
+The [graph and projection study](GRAPH_AB.md) retimes that combined path
+alongside direct graph buffer writes and fused correction projections.
+The [batch-16 comparison](FACTORIAL.md) measures stream overlap, centering
+during packing, optional diagnostic buffers and a separate causal tile grid.
 
 The experiment uses local diagnostic jobs. It makes no submissions or claims
 about remote acceptance, device utilization or the rest of the model.
@@ -84,6 +88,10 @@ export PYTHONPATH=/root/pouw/src:/root/pouw:/opt/upstream/miner/vllm-miner/src
 export CUDA_HOME=/usr/local/cuda
 python -m packed_attention.benchmark --suite=prep-sweep --model /root/model --out /root/runs/packed
 ```
+
+Use `--suite=graph-ab` in place of `--suite=prep-sweep` in the plan and
+benchmark commands to run the graph and projection comparison.
+Use `--suite=factorial` for all 16 batch-16 combinations and both controls.
 
 Analyze a single completed JSONL file from the repository root with
 `python3 -m packed_attention.analyze_prep_sweep path/to/measurement.jsonl`.

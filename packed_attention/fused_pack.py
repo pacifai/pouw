@@ -1,9 +1,10 @@
 """One SM90 launch for GQA packing, head balancing and Pearl prequantization.
 
-Inputs are already in the proof basis, with K centered and rounded to BF16.
+Inputs are already in the proof basis. Optional centering uses the original
+FP32 mean reduction, then subtracts and rounds to BF16 while loading K.
 Each warp owns one 128-wide head. All output addresses are sequence-local.
-Preserve the intermediate packed BF16 tensors as well as the committed planes
-so the caller can independently re-encode what it actually sent to the prover.
+The intermediate BF16 matrices are optional. The committed planes and the
+balance factors required by downstream operations are always retained.
 Warm up before graph capture. This implementation has no eager fallback.
 """
 
@@ -14,7 +15,7 @@ import torch
 
 _CPP = """
 #include <torch/extension.h>
-std::vector<torch::Tensor> fused_pack_cuda(torch::Tensor, torch::Tensor);
+std::vector<torch::Tensor> fused_pack_cuda(torch::Tensor, torch::Tensor, bool, bool);
 """
 
 _CUDA = r"""
@@ -44,7 +45,8 @@ __device__ __forceinline__ float real32(unsigned x) {
     return __uint_as_float(x << 16);
 }
 
-__global__ void pack_both(Input q, Input k, Output a, Output b) {
+template<bool Center, bool Retain>
+__global__ void pack_both(Input q, Input k, Output a, Output b, const float4 *means) {
     constexpr unsigned mask = 0xffffffffu;
     int lane = threadIdx.x & 31;
     int tile = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
@@ -61,6 +63,15 @@ __global__ void pack_both(Input q, Input k, Output a, Output b) {
     const auto *start = x.base + seq*x.batch + token*x.token + head*x.head;
     uint2 in = reinterpret_cast<const uint2 *>(start)[lane];
     float v[4] = {real32(in.x), real32(in.x >> 16), real32(in.y), real32(in.y >> 16)};
+    if constexpr (Center) {
+        if (!query) {
+            float4 m = means[(seq * 8 + head) * 32 + lane];
+            v[0] = real32(bf16(__fsub_rn(v[0], m.x)));
+            v[1] = real32(bf16(__fsub_rn(v[1], m.y)));
+            v[2] = real32(bf16(__fsub_rn(v[2], m.z)));
+            v[3] = real32(bf16(__fsub_rn(v[3], m.w)));
+        }
+    }
 
     // Keep square and sum separate. Match the contiguous FP32 mean's
     // reduction order for 128 elements: four adjacent values per lane,
@@ -87,7 +98,9 @@ __global__ void pack_both(Input q, Input k, Output a, Output b) {
         v[j] = real32(bits[j]);
         peak = fmaxf(peak, fabsf(v[j]));
     }
-    y.packed[dst*32 + lane] = make_uint2(bits[0] | (bits[1] << 16), bits[2] | (bits[3] << 16));
+    if constexpr (Retain) {
+        y.packed[dst*32 + lane] = make_uint2(bits[0] | (bits[1] << 16), bits[2] | (bits[3] << 16));
+    }
 
     // One shared BF16 maximum-derived scale per pair of adjacent lanes.
     // Pearl's code rounding uses reciprocal-then-multiply, not x / scale.
@@ -109,13 +122,19 @@ Input source(torch::Tensor x) {
     return {reinterpret_cast<const unsigned short *>(x.data_ptr()), x.stride(0), x.stride(1), x.stride(2)};
 }
 Output target(torch::Tensor x, torch::Tensor balance, torch::Tensor codes, torch::Tensor scales) {
-    return {reinterpret_cast<uint2 *>(x.data_ptr()), balance.data_ptr<float>(),
+    return {x.defined() ? reinterpret_cast<uint2 *>(x.data_ptr()) : nullptr, balance.data_ptr<float>(),
             reinterpret_cast<unsigned *>(codes.data_ptr()),
             reinterpret_cast<unsigned short *>(scales.data_ptr())};
 }
+template<bool Center, bool Retain>
+void launch(int batch, cudaStream_t stream, Input q, Input k, Output a, Output b, const float4 *means) {
+    constexpr int threads = 128;
+    dim3 grid(128*40/(threads/32), batch);
+    pack_both<Center, Retain><<<grid, threads, 0, stream>>>(q, k, a, b, means);
+}
 }
 
-std::vector<torch::Tensor> fused_pack_cuda(torch::Tensor q, torch::Tensor k) {
+std::vector<torch::Tensor> fused_pack_cuda(torch::Tensor q, torch::Tensor k, bool center, bool retain) {
     TORCH_CHECK(q.is_cuda() && q.device() == k.device());
     TORCH_CHECK(q.dim() == 4 && k.dim() == 4 && q.size(0) > 0 && q.size(0) <= 64);
     TORCH_CHECK(k.size(0) == q.size(0) && q.size(2) == 32 && k.size(2) == 8);
@@ -127,19 +146,28 @@ std::vector<torch::Tensor> fused_pack_cuda(torch::Tensor q, torch::Tensor k) {
     c10::cuda::CUDAGuard guard(q.device());
     auto opts = q.options();
     int n = int(q.size(0));
-    auto a = torch::empty({n,512,1024}, opts);
-    auto b = torch::empty({n,128,1024}, opts);
+    torch::Tensor a, b, mean;
+    if (retain) {
+        a = torch::empty({n,512,1024}, opts);
+        b = torch::empty({n,128,1024}, opts);
+    }
+    if (center) {
+        mean = k.to(at::kFloat).mean({1}, true);
+        TORCH_CHECK(mean.is_contiguous());
+    }
     auto sa = torch::empty({n,512,8}, opts.dtype(at::kFloat));
     auto sb = torch::empty({n,128,8}, opts.dtype(at::kFloat));
     auto ac = torch::empty({n,512,1024}, opts.dtype(at::kChar));
     auto bc = torch::empty({n,128,1024}, opts.dtype(at::kChar));
     auto asc = torch::empty({n,512,128}, opts);
     auto bs = torch::empty({n,128,128}, opts);
-    constexpr int threads = 128;
-    dim3 grid(128*40/(threads/32), n);
-    pack_both<<<grid, threads, 0, at::cuda::getCurrentCUDAStream(q.get_device())>>>(
-        source(q), source(k), target(a,sa,ac,asc), target(b,sb,bc,bs));
+    auto run = center ? (retain ? launch<true,true> : launch<true,false>)
+                      : (retain ? launch<false,true> : launch<false,false>);
+    run(n, at::cuda::getCurrentCUDAStream(q.get_device()), source(q), source(k),
+        target(a,sa,ac,asc), target(b,sb,bc,bs),
+        center ? reinterpret_cast<const float4 *>(mean.data_ptr<float>()) : nullptr);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (!retain) return {sa.transpose(1,2),sb.transpose(1,2),ac,asc,bc,bs};
     return {a,b,sa.transpose(1,2),sb.transpose(1,2),ac,asc,bc,bs};
 }
 """
@@ -166,12 +194,15 @@ def _extension():
     )
 
 
-def prepare(q, k):
-    """Pack BF16 Q and pre-centered BF16 K. Return a,b,sa,sb,ac,asc,bc,bs."""
+def prepare(q, k, *, center=False, retain_packed=True):
+    """Pack BF16 Q and K. Pass raw K only with center=True.
+
+    Return a,b,sa,sb,ac,asc,bc,bs with a,b set to None if retain_packed=False.
+    """
     if q.ndim != 4 or q.shape[1:] != (128, 32, 128) or not 1 <= q.shape[0] <= 64:
         raise ValueError("expected 128-token prefill Q with 32 heads and batch in 1..64")
     if k.shape != (q.shape[0], 128, 8, 128) or q.device != k.device:
-        raise ValueError("expected pre-centered K with 8 heads and the same tokens and device")
+        raise ValueError("expected K with 8 heads and the same tokens and device")
     for x in (q, k):
         if x.dtype != torch.bfloat16 or x.stride(-1) != 1 or (x.data_ptr() % 8):
             raise ValueError("expected aligned BF16 channel vectors")
@@ -179,4 +210,5 @@ def prepare(q, k):
             raise ValueError("head bases must be aligned to at least 8 bytes")
     if not q.is_cuda or torch.cuda.get_device_capability(q.device) != (9, 0):
         raise RuntimeError("Hopper required for fused pack")
-    return tuple(_extension().fused_pack_cuda(q, k))
+    outputs = tuple(_extension().fused_pack_cuda(q, k, center, retain_packed))
+    return outputs if retain_packed else (None, None, *outputs)

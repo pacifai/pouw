@@ -215,7 +215,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
-    suites = ("rotation", "prep", "cache", "fusion", "profile", "fold", "scale", "prep-sweep")
+    suites = ("rotation", "prep", "cache", "fusion", "profile", "fold", "scale", "prep-sweep", "graph-ab", "factorial")
     parser.add_argument("--suite", choices=("smoke", "full", *suites), default="full")
     parser.add_argument("--repeats", type=int, default=11)
     parser.add_argument(
@@ -265,6 +265,10 @@ def main():
     from .wgmma import launch
 
     torch.manual_seed(20261213)
+    if args.suite == "factorial":
+        from .factorial import build_extensions
+
+        build_extensions()
     # Preflight the commitment path independently of the integrated GPU kernel.
     for queries in (1, 16):
         pipe = Pipeline(128, torch.device("cuda:0"))
@@ -355,10 +359,10 @@ def main():
         if relative(total, a.float() @ b.float().transpose(1, 2)) > 0.02:
             raise RuntimeError("kernel product layout check failed")
     log({"event": "synthetic_layout_ok"})
-    if args.suite == "prep-sweep":
+    if args.suite in ("prep-sweep", "graph-ab", "factorial"):
         from .prep_sweep import run
 
-        run(args.model, log)
+        run(args.model, log, graph_ab=args.suite == "graph-ab", factorial=args.suite == "factorial")
         return
     if args.suite in ("fusion", "profile", "fold", "scale"):
         from .fusion_ab import run

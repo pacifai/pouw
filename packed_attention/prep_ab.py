@@ -31,8 +31,10 @@ def same(a, b, tag):
         raise RuntimeError(f"bitwise disagreement in {tag}")
 
 
-def compare_prepared(ref, candidate, arm):
-    for field in ("a", "b", "sa", "sb"):
+def compare_prepared(ref, candidate, arm, *, lean=False):
+    if lean and (candidate.a is not None or candidate.b is not None):
+        raise RuntimeError("diagnostic BF16 copies unexpectedly present")
+    for field in ("sa", "sb") if lean else ("a", "b", "sa", "sb"):
         same(getattr(ref, field), getattr(candidate, field), arm + "." + field)
     for field in vars(ref.ready):
         same(getattr(ref.ready, field), getattr(candidate.ready, field), arm + "." + field)
@@ -41,7 +43,7 @@ def compare_prepared(ref, candidate, arm):
             same(r, c, arm + ".opening")
 
 
-def time_calls(calls, repeats):
+def time_calls(calls, repeats, *, orders=None):
     for f in calls.values():
         for _ in range(2):
             f()
@@ -50,7 +52,8 @@ def time_calls(calls, repeats):
     results = {n: {"wall_us": [], "gpu_us": []} for n in names}
     begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
     for i in range(repeats):
-        for name in names[i % len(names) :] + names[: i % len(names)]:
+        order = orders[i] if orders is not None else names[i % len(names) :] + names[: i % len(names)]
+        for name in order:
             start = time.perf_counter_ns()
             begin.record()
             value = calls[name]()

@@ -14,9 +14,15 @@ from .noise_regression import A_HEADER, B_HEADER
 ROOT = Path(__file__).resolve().parent
 REVISION = "a2856192dd7c25b842431f39c179a6c2c2f627d1"
 SHAPES = {"streams": [32, 16], "kernels": [32, 16, 8, 4, 2, 1]}
+GRAPH_SHAPES = {"graph": [32, 16, 8, 4, 2, 1]}
+FACTORIAL_SHAPES = {"factorial": [16]}
+FEATURES = ("overlap", "center", "lean", "causal")
+DIRECT_INPUTS = {"inputs", "direct", "both"}
 CHECKS = {
     "streams": {"CudaReadout", "GpuStats", "CudaSeed"},
     "kernels": {"GpuPack", "CudaCommit", "GpuNoise"},
+    "graph": {"GpuProjections"},
+    "factorial": {"GpuMasked", "GpuProjections"},
 }
 
 
@@ -54,11 +60,18 @@ def load_index():
     return data["prompts"], mapping
 
 
-def count_work(checked, batch, mapping):
+def count_work(checked, batch, mapping, *, require_full=False):
     c = Counter()
     for i, ev in enumerate(checked):
         if batch <= 2:
             a = ev["audit"]
+            if require_full:
+                require(
+                    a["tiles_checked"] == a["matched_admissible"] == 256 * batch
+                    and a["mismatched_tiles"] == a["rejected"] == 0
+                    and a["matched_causal_qk_macs"] == a["useful_causal_qk_macs"] == 8256 * 4096 * batch,
+                    f"incomplete QK coverage at batch {batch}, layer {i}",
+                )
             c.update(
                 checked=a["tiles_checked"],
                 accepted=a["matched_admissible"],
@@ -81,75 +94,128 @@ def count_work(checked, batch, mapping):
     return c
 
 
+def expected_arms(phase, batch):
+    arms = ["sdpa", "fold_sdpa"]
+    if phase == "factorial":
+        return arms + [
+            "_".join(f for bit, f in enumerate(FEATURES) if mask & (1 << bit)) or "previous"
+            for mask in range(1 << len(FEATURES))
+        ]
+    if phase == "graph":
+        return arms + ["combined", "inputs", "output", "direct", "projections", "both"]
+    if phase == "streams":
+        return arms + [f"streams{n}" for n in (8, 16, 32) if n <= batch]
+    return arms + ["streams8", "pack", "commit", "noise", "combined"]
+
+
+def check_capture(x, batch, graph, *, factorial=False):
+    name = x["arm"]
+    cap = int(name[7:]) if name.startswith("streams") else 8
+    config = {
+        "name": name,
+        "stream_limit": cap,
+        "fuse": graph or name in ("pack", "combined"),
+        "batch_commit": graph or name in ("commit", "noise", "combined"),
+        "batch_noise": graph or name in ("noise", "combined"),
+    }
+    if factorial:
+        config.update(direct_inputs=True, direct_output=True, fuse_projections=True)
+        config.update({feature: feature in name.split("_") for feature in FEATURES})
+        require(x.get("correction_streams") == int(config["overlap"]), "wrong correction stream count")
+    elif graph:
+        config.update(
+            direct_inputs=name in DIRECT_INPUTS,
+            direct_output=name in ("output", "direct", "both"),
+            fuse_projections=name in ("projections", "both"),
+        )
+    streams = 0 if batch == 1 or config["batch_noise"] else min(batch, cap)
+    require(x["streams"] == streams and x["config"] == config, "wrong graph configuration")
+
+
+def trial_orders(trial):
+    arms = trial["arms"]
+    if trial["phase"] != "factorial":
+        rotation = [arms[i:] + arms[:i] for i in range(len(arms))]
+        return [rotation[i % len(arms)] for i in range(trial["rounds"])]
+    orders = trial.get("orders", [])
+    require(
+        len(orders) == trial["rounds"] == 3 * len(arms) and all(Counter(order) == Counter(arms) for order in orders),
+        "invalid timing order",
+    )
+    expected = Counter({arm: 3 for arm in arms})
+    require(all(Counter(slot) == expected for slot in zip(*orders, strict=True)), "unbalanced timing order")
+    return orders
+
+
 def report(rows):
-    require(rows[0]["suite"] == "prep-sweep" and rows[0]["layers"] == list(range(32)), "scope")
-    require(rows[-1] == {"event": "complete", "cases": 8}, "incomplete sweep")
+    suite = rows[0]["suite"]
+    designs = {"prep-sweep": SHAPES, "graph-ab": GRAPH_SHAPES, "factorial": FACTORIAL_SHAPES}
+    require(suite in designs and rows[0]["layers"] == list(range(32)), "scope")
+    graph = suite in ("graph-ab", "factorial")
+    factorial = suite == "factorial"
+    shapes = designs[suite]
+    require(rows[-1] == {"event": "complete", "cases": sum(map(len, shapes.values()))}, "incomplete sweep")
     require(not any(e["event"] == "failed_equivalence" for e in rows), "failed candidate")
     (design,) = [r for r in rows if r["event"] == "sweep_design"]
-    require(design["cases"] == SHAPES and design["checkpoint"]["download_commit"] == REVISION, "design")
+    require(design["cases"] == shapes and design["checkpoint"]["download_commit"] == REVISION, "design")
     require((design["a_header"], design["b_header"]) == (A_HEADER, B_HEADER), "wrong job")
     require(
         [(e["phase"], e["batch"]) for e in rows if e["event"] == "case"]
-        == [(p, b) for p, bb in SHAPES.items() for b in bb],
+        == [(p, b) for p, bb in shapes.items() for b in bb],
         "case order",
     )
     prompts, mapping = load_index()
     summary = []
-    for phase, batches in SHAPES.items():
+    for phase, batches in shapes.items():
         for batch in batches:
             entries = [e for e in rows if e.get("phase") == phase and e.get("batch") == batch]
             (case,) = [e for e in entries if e["event"] == "case"]
             gates = {x["name"] for x in rows[: rows.index(case)] if x["event"] == "preflight"}
-            require(CHECKS["streams"] | CHECKS[phase] <= gates, "required preflight missing")
-            arms = ["sdpa", "fold_sdpa", "streams8"]
-            arms += (
-                [f"streams{n}" for n in (16, 32) if n <= batch]
-                if phase == "streams"
-                else ["pack", "commit", "noise", "combined"]
-            )
+            required = CHECKS["streams"] | CHECKS[phase]
+            if graph:
+                required |= CHECKS["kernels"]
+            require(required <= gates, "required preflight missing")
+            arms = expected_arms(phase, batch)
+            baseline = arms[2]
             require(case["prompts"] == prompts[:batch] and case["arms"] == arms, "wrong prompts or arms")
             captures = [x for x in entries if x["event"] == "captured"]
             require([x["arm"] for x in captures] == arms[2:], "arm missing")
             for x in captures:
-                name = x["arm"]
-                cap = int(name[7:]) if name.startswith("streams") else 8
-                expect = 0 if batch == 1 or name in ("noise", "combined") else min(batch, cap)
-                require(
-                    x["streams"] == expect
-                    and x["config"]
-                    == {
-                        "name": name,
-                        "stream_limit": cap,
-                        "fuse": name in ("pack", "combined"),
-                        "batch_commit": name in ("commit", "noise", "combined"),
-                        "batch_noise": name in ("noise", "combined"),
-                    },
-                    "wrong graph configuration",
-                )
+                check_capture(x, batch, graph, factorial=factorial)
             checks = [x for x in entries if x["event"] == "checked"]
             require(
                 [x["layer"] for x in checks] == list(range(32)) and all(x["arms"] == arms[2:] for x in checks),
                 "missing layers",
             )
-            c = count_work(checks, batch, mapping)
+            c = count_work(checks, batch, mapping, require_full=graph)
+            if factorial:
+                # The full opening records establish the reference for each retained subset.
+                per_layer = {arm: batch * (192 if "causal" in arm.split("_") else 256) for arm in arms[2:]}
+                require(all(x.get("retained_tiles") == per_layer for x in checks), "wrong retained tile counts")
             (acc,) = [e for e in entries if e["event"] == "accuracy"]
             require(acc["checked"] == arms[2:] and acc["proof"]["predictions"] == batch * 128, "prediction count")
+            if graph:
+                direct = arms[2:] if factorial else DIRECT_INPUTS
+                require(acc.get("direct_verified") == sorted(direct), "direct inputs unverified")
             (trials,) = [e for e in entries if e["event"] == "timings"]
             require(trials["arms"] == arms and set(trials["times"]) == set(arms), "timing arms changed")
+            if factorial:
+                trial_orders(trials)
             times = {k: v["wall_us"] for k, v in trials["times"].items()}
             for name in arms:
                 for unit in ("wall_us", "gpu_us"):
                     t = trials["times"][name][unit]
                     require(
-                        len(t) == trials["rounds"] == len(arms) * (5 if phase == "streams" else 3)
+                        len(t) == trials["rounds"] == len(arms) * (5 if phase in ("streams", "graph") else 3)
                         and all(math.isfinite(x) and x > 0 for x in t)
                         and median(t) == trials["times"][name][unit + "_median"],
                         "invalid timings",
                     )
                 ms = median(times[name]) / 1000
                 proof = name in arms[2:]
+                omitted = c["checked"] - len(checks) * per_layer[name] if factorial and proof else 0
                 metric = acc["proof" if proof else "clean"]
-                control = "commit" if name == "noise" else "streams8"
+                control = "commit" if name == "noise" else baseline
                 differences = [(a - b) / 1000 for a, b in zip(times[control], times[name], strict=True)]
                 q1, _, q3 = quantiles(differences, n=4, method="inclusive")
                 summary.append(
@@ -162,8 +228,8 @@ def report(rows):
                         "gap_to_10pct_ms": ms - 1.10 * median(times["sdpa"]) / 1000,
                         "overhead_pct": 100 * (1000 * ms / median(times["sdpa"]) - 1),
                         "overhead_vs_folded_pct": 100 * (1000 * ms / median(times["fold_sdpa"]) - 1),
-                        "speedup_vs_streams8": median(times["streams8"]) / (1000 * ms),
-                        "wins_vs_streams8": sum(x < y for x, y in zip(times[name], times["streams8"], strict=True)),
+                        f"speedup_vs_{baseline}": median(times[baseline]) / (1000 * ms),
+                        f"wins_vs_{baseline}": sum(x < y for x, y in zip(times[name], times[baseline], strict=True)),
                         "rounds": trials["rounds"],
                         "paired_control": control if proof else None,
                         "paired_wins": sum(v > 0 for v in differences) if proof else None,
@@ -172,8 +238,8 @@ def report(rows):
                         "paired_saved_q3_ms": q3 if proof else None,
                         "tokens_per_second": batch * 128000 / ms,
                         "matched_pct": 100 * c["matched"] / c["useful"] if proof else None,
-                        "tiles": c["checked"] if proof else None,
-                        "matched_tiles": c["accepted"] if proof else None,
+                        "tiles": c["checked"] - omitted if proof else None,
+                        "matched_tiles": c["accepted"] - omitted if proof else None,
                         "useful_qk_macs": c["useful"] if proof else None,
                         "matched_qk_macs": c["matched"] if proof else None,
                         "rejected": c["rejected"] if proof else None,
@@ -187,6 +253,14 @@ def report(rows):
                         "delta_nll_nats": metric.get("delta_nll_nats") if name != "sdpa" else 0,
                     }
                 )
+                if factorial:
+                    retained = c["checked"] - omitted
+                    summary[-1].update(
+                        rectangular_tiles=c["checked"] if proof else None,
+                        omitted_tiles=omitted if proof else None,
+                        rectangular_pct=100 * retained / c["checked"] if proof else None,
+                        physical_qk_macs=retained * 4 * 64 * 1024 if proof else None,
+                    )
     return summary
 
 
@@ -200,10 +274,8 @@ if __name__ == "__main__":
         writer = csv.writer(f)
         writer.writerow(["phase", "batch", "round", "order", "arm", "wall_ms", "gpu_ms"])
         for trial in (t for t in rows if t["event"] == "timings"):
-            arms = trial["arms"]
-            for i in range(trial["rounds"]):
-                offset = i % len(arms)
-                for j, arm in enumerate(arms[offset:] + arms[:offset]):
+            for i, order in enumerate(trial_orders(trial)):
+                for j, arm in enumerate(order):
                     times = trial["times"][arm]
                     writer.writerow(
                         [

@@ -63,6 +63,7 @@ if triton is not None:
         V2: tl.constexpr,
         V3: tl.constexpr,
         BM: tl.constexpr,
+        TOKEN_MAJOR: tl.constexpr,
     ):
         row = tl.program_id(0) * BM + tl.arange(0, BM)
         head = tl.program_id(1)
@@ -93,7 +94,10 @@ if triton is not None:
         value = tl.load(VALUE + batch * V0 + key[:, None] * V1 + head * V2 + dim[None, :] * V3)
         output = tl.dot(probability_bf16, value, out_dtype=tl.float32, input_precision="ieee")
         output_head = 4 * head + row % 4
-        offset = ((batch * 32 + output_head[:, None]) * 128 + token[:, None]) * 128 + dim[None, :]
+        if TOKEN_MAJOR:
+            offset = ((batch * 128 + token[:, None]) * 32 + output_head[:, None]) * 128 + dim[None, :]
+        else:
+            offset = ((batch * 32 + output_head[:, None]) * 128 + token[:, None]) * 128 + dim[None, :]
         tl.store(OUT + offset, output.to(tl.bfloat16))
 
 
@@ -113,7 +117,7 @@ def _check_shapes(shapes):
     return batch
 
 
-def fused_readout(local, left, right, inv_a, inv_b, v):
+def fused_readout(local, left, right, inv_a, inv_b, v, *, token_major=False):
     """Launch one fused kernel and return BF16 [B,32,128,128].
 
     Use inv_a = reciprocal(alpha)[:,None,:] and inv_b =
@@ -121,7 +125,8 @@ def fused_readout(local, left, right, inv_a, inv_b, v):
     enabled, exactly as in hopper.recover. No inference fallback is performed.
     This is only full causal t=n=128 prefill; decode/prefix masks are rejected
     by the fixed shape contract. Values are supplied after their usual model
-    projection, without KV-head repetition.
+    projection, without KV-head repetition. token_major writes directly into
+    the next layer's layout, returning a head-major view with identical shape.
     """
     import torch
 
@@ -149,7 +154,8 @@ def fused_readout(local, left, right, inv_a, inv_b, v):
     a_stride = (inv_a.stride(0), inv_a.stride(1) if inv_a.shape[1] == 8 else 0, inv_a.stride(2))
     b_stride = (inv_b.stride(0), inv_b.stride(1) if inv_b.shape[1] == 8 else 0, inv_b.stride(2))
     with torch.cuda.device(local.device):
-        output = torch.empty((batch, 32, 128, 128), device=local.device, dtype=torch.bfloat16)
+        shape = (batch, 128, 32, 128) if token_major else (batch, 32, 128, 128)
+        output = torch.empty(shape, device=local.device, dtype=torch.bfloat16)
         _readout_kernel[(32, 8, batch)](
             local,
             left,
@@ -165,8 +171,9 @@ def fused_readout(local, left, right, inv_a, inv_b, v):
             *b_stride,
             *v.stride(),
             BM=16,
+            TOKEN_MAJOR=token_major,
             num_warps=4,
             num_stages=2,
             enable_fp_fusion=False,
         )
-    return output
+    return output.transpose(1, 2) if token_major else output

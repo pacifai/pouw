@@ -1,6 +1,7 @@
 """Two independent Pearl products, with a sealed prefix and a mutable last page."""
 
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -197,27 +198,44 @@ class Split:
         return self.warm[index](q, k[:, self.prefix.n :], v, self.valid)
 
 
-def fused_product(pipe, q, k, v, *, mark=None):
+def fused_product(pipe, q, k, v, *, mark=None, **options):
     if mark:
         mark("start")
     p = pipe.batched(q, k, mark=mark)
-    return read_prepared(pipe, p, v, mark=mark)
+    return read_prepared(pipe, p, v, mark=mark, **options)
 
 
-def read_prepared(pipe, p, v, *, mark=None):
+def read_prepared(
+    pipe, p, v, *, mark=None, token_major=False, fuse_projections=False, retain_factors=False, correction_stream=None
+):
     from .fused_readout import fused_readout
 
+    if correction_stream is not None:
+        owner = torch.cuda.current_stream()
+        if owner == correction_stream or mark is not None:
+            raise ValueError("overlap needs an independent stream and no serial trace")
+        # Both consumers depend on completed noising. Fork before enqueuing the core.
+        correction_stream.wait_stream(owner)
     local, total, hashes = pipe.core(p)
     if mark:
         mark("wgmma_hash")
-    left, right = projections(p.ready)
-    if mark:
-        mark("projections")
-    inv_a = p.ready.alpha.float().reciprocal()[:, None, :] * p.sa
-    inv_b = p.ready.gamma.float().reciprocal()[:, None, :] * p.sb
+    with torch.cuda.stream(correction_stream) if correction_stream is not None else nullcontext():
+        if fuse_projections:
+            from .fused_projections import fused_projections
+
+            left, right = fused_projections(p.ready)
+        else:
+            left, right = projections(p.ready)
+        if mark:
+            mark("projections")
+        inv_a = p.ready.alpha.float().reciprocal()[:, None, :] * p.sa
+        inv_b = p.ready.gamma.float().reciprocal()[:, None, :] * p.sb
+    if correction_stream is not None:
+        owner.wait_stream(correction_stream)
     if mark:
         mark("rescaling")
-    output = fused_readout(local, left, right, inv_a, inv_b, v)
+    output = fused_readout(local, left, right, inv_a, inv_b, v, token_major=token_major)
     if mark:
         mark("correction_softmax_pv")
-    return ((p, None, total, hashes),), output
+    result = ((p, None, total, hashes),), output
+    return (*result, (left, right)) if retain_factors else result

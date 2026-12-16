@@ -99,6 +99,34 @@ class GpuPack(unittest.TestCase):
             for x, y in ((q, k), (q.contiguous(), k.contiguous())):
                 check(prepare(x, y), reference(x, y))
 
+    def test_centering_and_optional_packed_matrices(self):
+        stream = torch.cuda.Stream()
+        with torch.cuda.stream(stream):
+            q, k = inputs(16, "cuda")
+            k[:, :, 0, 3] = 9.0
+            k[:, :, 0, 4] = -0.0
+
+            def variants():
+                return (
+                    prepare(q, k, center=True),
+                    prepare(q, k, center=True, retain_packed=False),
+                    prepare(q, k, retain_packed=False),
+                )
+
+            variants()
+        stream.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=stream):
+            centered, lean_centered, lean_raw = variants()
+        for _ in range(2):
+            graph.replay()
+            expected = prepare(q, (k.float() - k.float().mean(dim=1, keepdim=True)).bfloat16())
+            check(centered, expected)
+            for lean, ref in ((lean_centered, expected), (lean_raw, prepare(q, k))):
+                self.assertEqual(lean[:2], (None, None))
+                check((*ref[:2], *lean[2:]), ref)
+            k[:, 32:64].add_(2.25)
+
     def test_replay(self):
         from vllm_miner.runtime import apply_cutlass_46_compat
 
