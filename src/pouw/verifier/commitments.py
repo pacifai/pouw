@@ -32,6 +32,7 @@ from ..setup.declared_weights import DeclaredWeights
 from ..upstream import GPU_TILE, JobHeader, Proof, WeightsKey
 from .checks import MAX_REASON_CHARS, Rejection, Submission, Verdict, Verifier
 from .jobs import Job, JobIssuer
+from .packed_qk import CAUSAL_QK
 
 HASH_BYTES = 32
 # The leaf of a tile that upstream's acceptance rule rejects, which has no hash and earns no credit.
@@ -119,14 +120,23 @@ class Commitment:
     header: JobHeader
     root: bytes
     products: tuple[ProductClaim, ...]
+    layout: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.layout is None:
+            return
+        if self.layout != CAUSAL_QK.layout or (GPU_TILE.rows, GPU_TILE.cols) != (4, 64):
+            raise ValueError("unsupported tile layout")
+        if not self.products or any((p.m, p.n, p.k) != CAUSAL_QK.shape for p in self.products):
+            raise ValueError("unexpected packed QK product")
 
     @cached_property
     def _tiles_through(self) -> list[int]:
-        return list(accumulate(p.tiles for p in self.products))
+        return list(accumulate(CAUSAL_QK.tiles if self.layout else p.tiles for p in self.products))
 
     @cached_property
     def _work_through(self) -> list[int]:
-        return list(accumulate(p.work for p in self.products))
+        return list(accumulate(CAUSAL_QK.work if self.layout else p.work for p in self.products))
 
     @property
     def tiles(self) -> int:
@@ -138,11 +148,14 @@ class Commitment:
             raise IndexError(index)
         at = bisect_right(self._tiles_through, index)
         product = self.products[at]
-        return product, *product.corner(index - (self._tiles_through[at] - product.tiles))
+        local = index - (self._tiles_through[at - 1] if at else 0)
+        corner = CAUSAL_QK.corners[local] if self.layout else product.corner(local)
+        return product, *corner
 
     def digest(self) -> bytes:
         """A hash of everything the prover fixes by committing, which names the commitment and picks its tiles."""
-        return blake3(COMMITMENT + self.header.raw + self.root + b"".join(p.packed() for p in self.products)).digest()
+        domain = COMMITMENT if self.layout is None else b"pouw " + self.layout.encode("ascii") + b"\x00"
+        return blake3(domain + self.header.raw + self.root + b"".join(p.packed() for p in self.products)).digest()
 
     @property
     def work(self) -> int:
@@ -161,8 +174,9 @@ class Commitment:
     def _tile_of(self, multiply_add: int) -> int:
         at = bisect_right(self._work_through, multiply_add)
         product = self.products[at]
-        within = multiply_add - (self._work_through[at] - product.work)
-        return self._tiles_through[at] - product.tiles + within // (GPU_TILE.outputs * product.k)
+        within = multiply_add - (self._work_through[at - 1] if at else 0)
+        before = self._tiles_through[at - 1] if at else 0
+        return before + within // (GPU_TILE.outputs * product.k)
 
 
 @dataclass
@@ -189,6 +203,11 @@ class CommitVerdict:
     picks: int = 0
     weights: list[str] = field(default_factory=list)
     gpu_id: str | None = None
+    layout: str | None = None
+    useful_qk_macs: int = 0
+    causal_overcompute_macs: int = 0
+    omitted_tiles: int = 0
+    omitted_macs: int = 0
 
 
 class CommittedTilesVerifier(Verifier):
@@ -202,6 +221,32 @@ class CommittedTilesVerifier(Verifier):
         self._open: dict[str, OpenCommitment] = {}
         # The multiplications already committed under each job, so none is counted twice.
         self._committed: dict[bytes, set[ProductClaim]] = {}
+        self._expected_qk: dict[bytes, tuple[ProductClaim, ...]] = {}
+
+    def expect_qk(self, job: Job, products: tuple[ProductClaim, ...]) -> None:
+        """Bind an ordered prefill to independently trusted Q and K roots. Never an RPC."""
+        if not isinstance(products, tuple) or not 0 < len(products) <= MAX_PRODUCTS:
+            raise ValueError("expected a fixed list of packed QK products")
+        for p in products:
+            if not isinstance(p, ProductClaim) or (p.m, p.n, p.k) != CAUSAL_QK.shape:
+                raise ValueError("expected 512 by 128 packed QK with inner dimension 1024")
+            if p.weights_key not in job.weights_keys or any(
+                not isinstance(roots, tuple)
+                or len(roots) != 2
+                or any(type(r) is not bytes or len(r) != HASH_BYTES for r in roots)
+                for roots in (p.a_roots, p.b_roots)
+            ):
+                raise ValueError("invalid packed QK roots or job key")
+        if len(set(products)) != len(products):
+            raise ValueError("duplicate packed QK product")
+        with self._lock:
+            if self.issuer.lookup(job.header) is not job:
+                raise ValueError("unrecognized QK job")
+            if job.header.raw in self._expected_qk:
+                raise ValueError("QK schedule already fixed")
+            if self._committed.get(job.header.raw, set()).intersection(products):
+                raise ValueError("product already committed")
+            self._expected_qk[job.header.raw] = products
 
     def check(self, encoded_proof: object, job_message: object, now: float | None = None) -> Verdict:
         return Verdict(False, "").reject("issued_job", "this verifier takes committed tiles: commit them first")
@@ -216,7 +261,15 @@ class CommittedTilesVerifier(Verifier):
             v.job_id, v.gpu_id = s.verdict.job_id, s.verdict.gpu_id
             self._check_on_time(s)
             commitment = self._claims(s.job, params)
-            v.weights = [self._declared_matrix(s.job, product) for product in commitment.products]
+            if commitment.layout is None:
+                v.weights = [self._declared_matrix(s.job, product) for product in commitment.products]
+            else:
+                size = len(commitment.products)
+                v.layout = commitment.layout
+                v.useful_qk_macs = size * CAUSAL_QK.useful
+                v.causal_overcompute_macs = size * (CAUSAL_QK.work - CAUSAL_QK.useful)
+                v.omitted_tiles = size * CAUSAL_QK.omitted_tiles
+                v.omitted_macs = size * (CAUSAL_QK.rectangle - CAUSAL_QK.work)
             v.tiles = commitment.tiles
             if v.tiles > MAX_TILES:
                 raise Rejection("committed_tiles", f"more than {MAX_TILES} tiles in one commitment")
@@ -252,7 +305,15 @@ class CommittedTilesVerifier(Verifier):
             raise Rejection(
                 "committed_tiles", f"malformed commitment: one root and 1 to {MAX_PRODUCTS} distinct products"
             )
-        return Commitment(job.header, root, tuple(products))
+        if "layout" not in params:
+            return Commitment(job.header, root, tuple(products))
+        if params["layout"] != CAUSAL_QK.layout:
+            raise Rejection("committed_tiles", "unknown commitment layout")
+        with self._lock:
+            expected = self._expected_qk.get(job.header.raw)
+        if expected is None or tuple(products) != expected:
+            raise Rejection("committed_tiles", "packed QK products differ from the verifier's schedule")
+        return Commitment(job.header, root, expected, layout=CAUSAL_QK.layout)
 
     def _declared_matrix(self, job: Job, product: ProductClaim) -> str:
         if product.weights_key not in job.weights_keys:
@@ -271,6 +332,10 @@ class CommittedTilesVerifier(Verifier):
             if self.issuer.lookup(job.header) is None:
                 raise Rejection("issued_job", "unknown job: forgotten while its commitment was checked")
             committed = self._committed.setdefault(job.header.raw, set())
+            if commitment.layout is None and set(commitment.products).intersection(
+                self._expected_qk.get(job.header.raw, ())
+            ):
+                raise Rejection("committed_tiles", "scheduled QK work requires its causal layout")
             if committed & set(commitment.products):
                 raise Rejection("new_tile", "duplicate: a multiplication was already committed under this job")
             if sum(o.job is job for o in self._open.values()) >= MAX_COMMITMENTS_PER_JOB:
@@ -309,6 +374,8 @@ class CommittedTilesVerifier(Verifier):
         encoded = params.get(WITHOUT_WEIGHT_ROWS)
         if encoded is None:
             return params.get("plain_proof")
+        if opened.commitment.layout:
+            raise Rejection("valid_proof", "packed QK requires the complete opening for both operands")
         product, _, col = opened.commitment.tile(index)
         tree = self.weights.tree(product.weights_key, opened.weights[product])
         try:
@@ -320,6 +387,10 @@ class CommittedTilesVerifier(Verifier):
         commitment = opened.commitment
         product, row, col = commitment.tile(index)
         proof, v = s.proof, s.verdict
+        if commitment.layout and (
+            proof.rows != list(range(row, row + GPU_TILE.rows)) or proof.cols != list(range(col, col + GPU_TILE.cols))
+        ):
+            raise Rejection("committed_tiles", "opening does not cover the exact packed QK tile")
         proven = (proof.shape, proof.corner, proof.activation_roots, proof.weight_roots, proof.weights_key)
         if proven != (
             (product.m, product.n, product.k),
@@ -332,13 +403,15 @@ class CommittedTilesVerifier(Verifier):
         tile_hash, problem = proof.tile_hash(s.job.header)
         if problem:
             raise Rejection("valid_proof", f"proof verification failed: {problem}")
+        if commitment.layout and tile_hash is None:
+            raise Rejection("valid_proof", "inadmissible retained QK tile")
         try:
             siblings = [bytes.fromhex(sibling) for sibling in path]
         except (ValueError, TypeError) as e:
             raise Rejection("committed_tiles", "malformed path") from e
         if HashTree.root_of(tile_hash or NO_HASH, index, commitment.tiles, siblings) != commitment.root:
             raise Rejection("committed_tiles", "the tile's hash is not the committed one")
-        v.weight = opened.weights[product]
+        v.weight = opened.weights.get(product)
         v.hashed = tile_hash is not None
 
     def _claim_pick(self, s: Submission, opened: OpenCommitment, index: int) -> None:
@@ -356,4 +429,5 @@ class CommittedTilesVerifier(Verifier):
         with self._lock:
             for header in headers:
                 self._committed.pop(header, None)
+                self._expected_qk.pop(header, None)
             self._open = {i: o for i, o in self._open.items() if o.job.header.raw not in forgotten}

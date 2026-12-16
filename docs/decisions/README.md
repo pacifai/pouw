@@ -22,3 +22,4 @@ it, and the old one says so at the top.
 | [0011](0011-known-weights-transport.md) | Compact transport for declared weights | The verifier can restore the weight bytes from the checkpoint |
 | [0012](0012-serving-ab.md) | Serving measurements | Compare proof transport and completion scheduling on the same GPU |
 | [0013](0013-full-matrix-coverage.md) | Strict coverage checks | Detect missing matrix operations in serving benchmarks |
+| [0014](0014-causal-qk.md) | Causal packed query–key commitments | Derive eligible tiles and exclude all skipped work from sampling and credit |

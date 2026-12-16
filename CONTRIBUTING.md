@@ -31,6 +31,8 @@ them.
 | `src/pouw/verifier/checks.py` | The five checks, and the work an accepted proof stands for |
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
 | `src/pouw/verifier/commitments.py` | Committed tiles: commitments, the picks their hashes make, and openings of picked tiles |
+| `src/pouw/verifier/packed_qk.py` | Fixed 128-token causal tile geometry and work counts for verifier-authorized packed query–key products |
+| `src/pouw/prover/packed_qk.py` | Commits the retained query–key hashes and sends full openings of both dynamic operands |
 | `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
 | `src/pouw/prover/cpu_prover.py` | The CPU prover, for the tests and local runs. The GPU prover is upstream's vLLM plugin |

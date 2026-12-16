@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .commitments import GRINDING_BITS
+from .packed_qk import CAUSAL_QK
 
 TERA = 1e12
 BISECTIONS = 60
@@ -66,6 +67,27 @@ class CommittedWork:
     def credited(self) -> float:
         return sum(self.credit(name) for name in self.commitments)
 
+    def qk_work(self) -> dict[str, int | float]:
+        """Separate useful positions, mixed-tile overcompute and omitted work."""
+        totals = Counter()
+        for name, c in self.commitments.items():
+            if c.get("layout") != CAUSAL_QK.layout:
+                continue
+            # In the worst case all work allowed for by the statistical
+            # discount could have been missing from useful positions.
+            credit = self.credit(name)
+            totals.update(
+                tiles=c["tiles"],
+                physical_macs=int(c["work"]),
+                useful_macs=c["useful_qk_macs"],
+                causal_overcompute_macs=c["causal_overcompute_macs"],
+                omitted_tiles=c["omitted_tiles"],
+                omitted_macs=c["omitted_macs"],
+                credited_macs=credit,
+                credited_useful_macs=max(0.0, credit - c["causal_overcompute_macs"]),
+            )
+        return dict(totals)
+
     def summary(self) -> str:
         committed = self.commitments.values()
         lines = [
@@ -75,6 +97,16 @@ class CommittedWork:
             f"fully opened: {len(self.complete)}  tiles opened: {len(self.opened)}  rejected openings: {self.rejected}",
             f"credited multiply-adds: {self.credited():.3g}",
         ]
+        if qk := self.qk_work():
+            lines.extend(
+                [
+                    f"packed QK tiles committed: {qk['tiles']}  omitted: {qk['omitted_tiles']}",
+                    f"packed QK multiply-adds committed: {qk['physical_macs']}  useful: {qk['useful_macs']}  "
+                    f"mixed-tile overcompute: {qk['causal_overcompute_macs']}  omitted: {qk['omitted_macs']}",
+                    f"packed QK credited multiply-adds: {qk['credited_macs']:.3g}  "
+                    f"useful lower bound: {qk['credited_useful_macs']:.3g}",
+                ]
+            )
         return "\n".join(lines)
 
 
