@@ -30,6 +30,7 @@ from blake3 import blake3
 from ..hash_tree import HashTree
 from ..setup.declared_weights import DeclaredWeights
 from ..upstream import GPU_TILE, JobHeader, Proof, WeightsKey
+from ..upstream.known_weights import PREFIX as KNOWN_WEIGHTS_PREFIX
 from .checks import MAX_REASON_CHARS, Rejection, Submission, Verdict, Verifier
 from .jobs import Job, JobIssuer
 from .packed_qk import CAUSAL_QK
@@ -372,10 +373,13 @@ class CommittedTilesVerifier(Verifier):
         """The opening's proof as upstream decodes it. One sent without its weight rows gets them from the
         declared matrix, so the prover need not send what the verifier holds."""
         encoded = params.get(WITHOUT_WEIGHT_ROWS)
-        if encoded is None:
-            return params.get("plain_proof")
-        if opened.commitment.layout:
+        plain = params.get("plain_proof")
+        if opened.commitment.layout and (
+            encoded is not None or (isinstance(plain, str) and plain.startswith(KNOWN_WEIGHTS_PREFIX))
+        ):
             raise Rejection("valid_proof", "packed QK requires the complete opening for both operands")
+        if encoded is None:
+            return plain
         product, _, col = opened.commitment.tile(index)
         tree = self.weights.tree(product.weights_key, opened.weights[product])
         try:

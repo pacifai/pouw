@@ -45,10 +45,13 @@ class CausalPrefill:
         self.products = []
         self.slots = []
 
-    @torch.no_grad()
-    def __call__(self, layer, q, k, v):
+    def _check_layer(self, layer):
         if type(layer) is not int or not 0 <= layer < LAYERS or layer * BATCH != len(self.products):
             raise ValueError("expected each layer once in order")
+
+    @torch.no_grad()
+    def __call__(self, layer, q, k, v):
+        self._check_layer(layer)
         if q.shape != (BATCH, 128, 32, 128) or k.shape != (BATCH, 128, 8, 128) or v.shape != k.shape:
             raise ValueError("expected 16 unpadded 128-token sequences")
         if self.graph is None:
@@ -71,8 +74,7 @@ class CausalPrefill:
 
     def capture(self, layer, planes, hashes):
         """Also accept the same outputs from the direct-buffer graph."""
-        if type(layer) is not int or not 0 <= layer < LAYERS or layer * BATCH != len(self.products):
-            raise ValueError("expected each layer once in order")
+        self._check_layer(layer)
         products, slots = snapshot(self.job, planes, hashes)
         if len(products) != BATCH:
             raise RuntimeError("missing packed products")

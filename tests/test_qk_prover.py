@@ -10,6 +10,7 @@ from pouw.prover.cpu_prover import random_activations
 from pouw.prover.packed_qk import PackedQKCommitter
 from pouw.setup.declared_weights import DeclaredWeights
 from pouw.upstream import CommittedProduct, Proof, Target
+from pouw.upstream.known_weights import PREFIX as KNOWN_WEIGHTS_PREFIX
 from pouw.verifier.commitments import (
     NO_HASH,
     WITHOUT_WEIGHT_ROWS,
@@ -78,7 +79,25 @@ def test_qk_prover_uses_full_dynamic_proofs_and_only_authorized_products(monkeyp
         proof = Proof.decode(payload["plain_proof"])
         assert proof.weight_roots == trusted[index // 192].b_roots == claim.b_roots
         assert proof.corner == (row, col) and col <= row // 4
+        if not opened:
+            # None of these attempts may consume a pick or complete the commitment.
+            masked = products[index // 192].proof(0, 64).encode()
+            for changed in (
+                dict(plain_proof=masked),
+                dict(plain_proof=payload["plain_proof"][:-8]),
+                dict(plain_proof=KNOWN_WEIGHTS_PREFIX + payload["plain_proof"]),
+                {WITHOUT_WEIGHT_ROWS: proof.encode_without_weight_rows()},
+                dict(path=payload["path"][:-1]),
+                dict(index=prover.commitment.tiles),
+            ):
+                rejected = v.open({**payload, **changed})
+                assert not rejected.accepted and not rejected.completes and not rejected.work
+            with monkeypatch.context() as m:
+                m.setattr(Proof, "tile_hash", lambda self, header: (None, ""))
+                denied = v.open(payload)
+                assert not denied.accepted and "inadmissible" in denied.reason
         assert service.dispatch(CommitmentCall.OPEN, json.loads(json.dumps(payload)))["accepted"]
+        assert not v.open(payload).accepted
         opened.append(index)
     assert opened == sorted(set(prover.commitment.picks(v.picks)))
 
