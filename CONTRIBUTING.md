@@ -52,12 +52,15 @@ them.
 | `summarize` | Count a verifier log's verdicts and the work they imply |
 | `coverage` | Break a run's multiply-adds down by operation, and by what covered them |
 | `fetch-tensors` | Download single tensors from a Hugging Face checkpoint |
+| `settings` | Print the config file's values, for the scripts |
 | `changed-model` | Copy a checkpoint with one weight changed in every declared matrix |
 
 `python -m pouw <command> --help` lists each command's options. `verify` and
 `relay` read the protocol settings from one TOML file, passed with
 `--settings`, so the relay's late cheat waits for the maximum age the verifier
-enforces. A key left out keeps its default:
+enforces. `pouw.toml` at the repository's root is that file with every
+default, and the scripts read it unless `CONFIG` names another. A key left
+out keeps its default:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -70,6 +73,10 @@ enforces. A key left out keeps its default:
 | `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |
 | `committed_tiles` | `false` | Have the prover commit to every tile's hash, and the commitment's hash pick the tiles to open |
 | `picks_per_commitment` | `4414` | With committed tiles: draws that pick the tiles a commitment opens ([ADR 0010](docs/decisions/0010-picks-per-commitment.md)) |
+
+The file's `[model]` table names the checkpoint that `setup_pod.sh` downloads
+and `fetch-tensors` reads: `repo`, a Hugging Face repository, and `revision`,
+the commit it is pinned to.
 
 ## Build and test
 
@@ -104,7 +111,8 @@ bash /root/pouw/scripts/setup_pod.sh     # builds upstream and downloads the mod
 bash /root/pouw/scripts/run_e2e.sh       # one run: the verifier, vLLM, and a benchmark
 ```
 
-`run_e2e.sh` reads its settings from environment variables, listed at its top.
+`run_e2e.sh` reads the protocol settings from the config file and its other
+settings from environment variables, listed at its top.
 `NO_MINING=1` runs plain inference, and `MINER_SKIP_BLOCK_SUBMISSION=true`
 runs the noisy multiplication without sending proofs. The first run on a pod
 compiles kernels, so its time is not comparable with later runs.
