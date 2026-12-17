@@ -1,8 +1,16 @@
 """The settings file: a value of the wrong type or out of range stops the verifier from starting."""
 
+import tomllib
+from dataclasses import asdict, fields
+from pathlib import Path
+
 import pytest
 
+from pouw.cli import main
+from pouw.setup.checkpoint_download import Checkpoint
 from pouw.setup.protocol_settings import ProtocolSettings
+
+CONFIG = Path(__file__).parents[1] / "pouw.toml"
 
 
 def test_settings_load_with_whole_numbers_for_floats(tmp_path):
@@ -36,3 +44,31 @@ def test_wrong_type_or_range_is_an_error_that_names_the_file(tmp_path, line):
     path.write_text(line + "\n")
     with pytest.raises(ValueError, match=f"settings.toml: {line.split()[0]}"):
         ProtocolSettings.load(path)
+
+
+def test_config_file_lists_every_setting_at_its_default():
+    listed = tomllib.loads(CONFIG.read_text())
+    assert set(listed.pop("model")) == {f.name for f in fields(Checkpoint)}
+    assert set(listed) == {f.name for f in fields(ProtocolSettings)}
+    assert ProtocolSettings.load(CONFIG) == ProtocolSettings()
+    assert Checkpoint.load(CONFIG) == Checkpoint()
+
+
+def test_settings_command_prints_a_file_with_replaced_values_that_loads_back(tmp_path, capsys):
+    main(["settings", "--settings", str(CONFIG), "--set", "win_probability=1e-6", "--set", "attribute_gpus=true"])
+    path = tmp_path / "settings.toml"
+    path.write_text(capsys.readouterr().out)
+    expected = {**asdict(ProtocolSettings()), "win_probability": 1e-6, "attribute_gpus": True}
+    assert asdict(ProtocolSettings.load(path)) == expected
+    assert Checkpoint.load(path) == Checkpoint()
+    main(["settings", "--settings", str(path), "--get", "attribute_gpus", "tensor_parallel", "model.repo"])
+    assert capsys.readouterr().out.split() == ["true", "1", Checkpoint().repo]
+
+
+def test_replaced_value_out_of_range_and_unknown_model_key_are_errors(tmp_path):
+    with pytest.raises(ValueError, match="win_probability"):
+        ProtocolSettings.load(CONFIG, {"win_probability": 2})
+    path = tmp_path / "settings.toml"
+    path.write_text('[model]\nname = "x"\n')
+    with pytest.raises(ValueError, match="unknown .model. keys name"):
+        Checkpoint.load(path)

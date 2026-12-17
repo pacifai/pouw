@@ -1,0 +1,38 @@
+# pouw's config file: the protocol settings, and the model that scripts download.
+#
+# Every value here is the default. To change one, edit a copy and pass it with
+# --settings, or with CONFIG= to the scripts. A key left out keeps its default.
+# CONTRIBUTING.md describes each key.
+
+# Chance that one of the GPU prover's tiles wins. A higher chance gives more
+# proofs and a tighter work estimate, and each proof costs serving time.
+win_probability = 1e-9
+# Inner dimension the target is set for.
+target_k = 4096
+
+# Seconds between new jobs, and the oldest job a proof may use. Longer jobs
+# date the work more coarsely.
+job_interval_s = 5.0
+max_job_age_s = 15.0
+
+# Seconds between new weights keys. A proof may use any of the last four, so
+# a prover prepares its noisy weights this long before the jobs that use them.
+# A shorter interval costs the prover and the verifier more preparation.
+weights_key_interval_s = 300.0
+
+# Give each self-reported GPU ID its own jobs.
+attribute_gpus = false
+# GPUs that vLLM splits each weight matrix across.
+tensor_parallel = 1
+
+# Have the prover commit to every tile's hash, and the commitment's hash pick
+# the tiles to open. With more picks, less of a commitment's work can be
+# false, and the prover opens more tiles.
+committed_tiles = false
+picks_per_commitment = 4414
+
+# The checkpoint that setup_pod.sh downloads and fetch-tensors reads, pinned
+# to one commit of its Hugging Face repository.
+[model]
+repo = "unsloth/Meta-Llama-3.1-8B-Instruct"
+revision = "a2856192dd7c25b842431f39c179a6c2c2f627d1"
