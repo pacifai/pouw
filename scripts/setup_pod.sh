@@ -7,15 +7,16 @@
 # proof library, and vLLM. It then installs pouw's dependencies from
 # pyproject.toml into upstream's environment. You can rerun it safely.
 #
-# MODEL_REPO names the Hugging Face checkpoint to download, a bf16 one.
+# CONFIG names the config file, by default the repository's pouw.toml. Its
+# [model] table names the Hugging Face checkpoint to download, a bf16 one.
 #
 # Expects an nvidia/cuda:13.0.x-devel image on a host whose driver supports
 # CUDA 13, because upstream builds against PyTorch for CUDA 13.0.
 set -euo pipefail
 
 UPSTREAM_DIR=/opt/upstream
-MODEL_REPO="${MODEL_REPO:-unsloth/Meta-Llama-3.1-8B-Instruct}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG="${CONFIG:-$REPO/pouw.toml}"
 
 if ! command -v uv >/dev/null; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -38,7 +39,10 @@ uv pip install -q --python "$UPSTREAM_DIR/.venv/bin/python" -r "$REPO/pyproject.
 
 MODEL=/root/model
 if [ ! -f "$MODEL/config.json" ]; then
-  uvx --from huggingface_hub hf download "$MODEL_REPO" --local-dir "$MODEL"
+  model=$(PYTHONPATH="$REPO/src" "$UPSTREAM_DIR/.venv/bin/python" -m pouw settings --settings "$CONFIG" \
+    --get model.repo model.revision)
+  read -r MODEL_REPO MODEL_REVISION <<< "$model"
+  uvx --from huggingface_hub hf download "$MODEL_REPO" --revision "$MODEL_REVISION" --local-dir "$MODEL"
 fi
 
 uv run python -c "import torch, vllm, pearl_gemm, pearl_mining; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.get_device_name(0)); print('vllm', vllm.__version__)"
