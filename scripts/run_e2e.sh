@@ -14,7 +14,13 @@
 #   QUANTIZATION= bash scripts/run_e2e.sh      # vLLM alone, on the bf16 weights
 #   MINER_SKIP_PROOF_SELF_CHECK=true bash scripts/run_e2e.sh   # proofs sent unchecked (patches/0005)
 #   WIN=1e-8 PROMPTS=400 bash scripts/run_e2e.sh
+#   CONFIG=runs/my.toml bash scripts/run_e2e.sh
 #   RECORD=1 ATTRIBUTE=1 SHAPES=1 RATE=3 bash scripts/run_e2e.sh
+#
+# CONFIG names the config file, by default the repository's pouw.toml. WIN,
+# MAX_AGE, KEY_INTERVAL, ATTRIBUTE, and TENSOR_PARALLEL each replace one of
+# its protocol settings for this run, and the run's folder keeps the result
+# as settings.toml.
 #
 # RECORD=1 saves every job and proof for the session file, ATTRIBUTE=1
 # turns on GPU attribution on both sides, SHAPES=1 logs every linear call's
@@ -40,14 +46,14 @@ MODEL="${MODEL:-/root/model}"
 UPSTREAM=/opt/upstream
 PY="$UPSTREAM/.venv/bin/python"
 POUW="env PYTHONPATH=/root/pouw/src $PY -m pouw"
-WIN="${WIN:-1e-8}"
+WIN="${WIN:-}"
 PROMPTS="${PROMPTS:-200}"
 INPUT_LEN="${INPUT_LEN:-2048}"
 OUTPUT_LEN="${OUTPUT_LEN:-64}"
 NO_MINING="${NO_MINING:-0}"
 QUANTIZATION="${QUANTIZATION-pearl}"
 RECORD="${RECORD:-0}"
-ATTRIBUTE="${ATTRIBUTE:-0}"
+ATTRIBUTE="${ATTRIBUTE:-}"
 SHAPES="${SHAPES:-0}"
 RATE="${RATE:-inf}"
 STEPS="${STEPS:-0}"
@@ -59,12 +65,13 @@ RELAY="${RELAY:-0}"
 RELAY_ARGS="${RELAY_ARGS:-}"
 MAX_AGE="${MAX_AGE:-}"
 KEY_INTERVAL="${KEY_INTERVAL:-}"
-TENSOR_PARALLEL="${TENSOR_PARALLEL:-1}"
+TENSOR_PARALLEL="${TENSOR_PARALLEL:-}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-8192}"
 DATASET="${DATASET:-}"
 VERIFY_WEIGHTS="${VERIFY_WEIGHTS:-$MODEL}"
 CHANGED_MODEL="${CHANGED_MODEL:-0}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG="${CONFIG:-$REPO/pouw.toml}"
 LABEL="${LABEL:-$([ "$NO_MINING" = 1 ] && echo plain || echo noisy)-$(date +%H%M%S)}"
 OUT="${RUNS:-/root/pouw/runs}/$LABEL"
 SOCKET=/tmp/pearlgw.sock
@@ -97,14 +104,19 @@ pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
 trap cleanup EXIT
 
+replaced=()
+[ -n "$WIN" ] && replaced+=(--set "win_probability=$WIN")
+[ -n "$MAX_AGE" ] && replaced+=(--set "max_job_age_s=$MAX_AGE")
+[ -n "$KEY_INTERVAL" ] && replaced+=(--set "weights_key_interval_s=$KEY_INTERVAL")
+[ -n "$ATTRIBUTE" ] && replaced+=(--set "attribute_gpus=$([ "$ATTRIBUTE" = 1 ] && echo true || echo false)")
+[ -n "$TENSOR_PARALLEL" ] && replaced+=(--set "tensor_parallel=$TENSOR_PARALLEL")
+$POUW settings --settings "$CONFIG" "${replaced[@]}" > "$OUT/settings.toml"
+resolved=$($POUW settings --settings "$OUT/settings.toml" --get win_probability attribute_gpus tensor_parallel)
+read -r WIN ATTRIBUTE_GPUS TENSOR_PARALLEL <<< "$resolved"
+
 echo "== verifier (win probability $WIN)"
 VERIFIER_SOCKET=$([ "$RELAY" = 1 ] && echo /tmp/verifier.sock || echo "$SOCKET")
 rm -f "$SOCKET" /tmp/verifier.sock  # a socket file left by an earlier run would look ready
-echo "win_probability = $WIN" > "$OUT/settings.toml"
-if [ -n "$MAX_AGE" ]; then echo "max_job_age_s = $MAX_AGE" >> "$OUT/settings.toml"; fi
-if [ "$ATTRIBUTE" = 1 ]; then echo "attribute_gpus = true" >> "$OUT/settings.toml"; fi
-if [ -n "$KEY_INTERVAL" ]; then echo "weights_key_interval_s = $KEY_INTERVAL" >> "$OUT/settings.toml"; fi
-echo "tensor_parallel = $TENSOR_PARALLEL" >> "$OUT/settings.toml"
 verifier_args=()
 [ "$RECORD" = 1 ] && verifier_args+=(--record "$OUT/recording.jsonl")
 $POUW verify --socket "$VERIFIER_SOCKET" --weights "$VERIFY_WEIGHTS"/*.safetensors --settings "$OUT/settings.toml" \
@@ -139,7 +151,7 @@ eager_args=(--enforce-eager)
 [ -n "$QUANTIZATION" ] && eager_args+=(--quantization "$QUANTIZATION")
 echo "== vLLM (MINER_NO_MINING=$NO_MINING, ${eager_args[*]})"
 MINER_NO_MINING=$([ "$NO_MINING" = 1 ] && echo true || echo false) \
-  MINER_SEND_GPU_ID=$([ "$ATTRIBUTE" = 1 ] && echo true || echo false) \
+  MINER_SEND_GPU_ID="$ATTRIBUTE_GPUS" \
   MINER_LOG_GEMM_SHAPES=$([ "$SHAPES" = 1 ] && echo "$OUT/gemm_shapes.jsonl" || true) \
   MINER_LOG_STEPS=$([ "$STEPS" = 1 ] && echo "$OUT/steps.jsonl" || true) \
   vllm serve "$MODEL" --port 8000 --max-model-len "$MAX_MODEL_LEN" --gpu-memory-utilization 0.85 \

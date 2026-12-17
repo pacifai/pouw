@@ -1,17 +1,40 @@
-"""Download single tensors from a safetensors checkpoint on Hugging Face, with HTTP range requests."""
+"""The checkpoint the config file names, and the download of single tensors from it with HTTP range requests."""
 
 from __future__ import annotations
 
 import json
 import struct
+import tomllib
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
+
+from .protocol_settings import MODEL_TABLE
 
 # Meta's meta-llama/Llama-3.1-8B-Instruct needs an approved Hugging Face account.
 # This copy needs none, and its four weight files have the same SHA-256 hashes.
 MODEL_REPO = "unsloth/Meta-Llama-3.1-8B-Instruct"
+MODEL_REVISION = "a2856192dd7c25b842431f39c179a6c2c2f627d1"
 HEADER_LEN_BYTES = 8
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    """A Hugging Face repository at one commit, from the config file's [model] table."""
+
+    repo: str = MODEL_REPO
+    revision: str = MODEL_REVISION
+
+    @classmethod
+    def load(cls, path: Path | None) -> Checkpoint:
+        table = {} if path is None else tomllib.loads(path.read_text()).get(MODEL_TABLE, {})
+        known = [f.name for f in fields(cls)]
+        unknown = sorted(set(table) - set(known))
+        if unknown:
+            raise ValueError(f"{path}: unknown [{MODEL_TABLE}] keys {', '.join(unknown)}; known: {', '.join(known)}")
+        if not all(isinstance(value, str) and value for value in table.values()):
+            raise ValueError(f"{path}: every [{MODEL_TABLE}] key takes a string")
+        return cls(**table)
 
 
 @dataclass(frozen=True)
@@ -29,8 +52,8 @@ def _get(url: str, start: int, end: int) -> bytes:
         return r.read()
 
 
-def fetch(repo: str, names: list[str]) -> dict[str, Tensor]:
-    base = f"https://huggingface.co/{repo}/resolve/main/"
+def fetch(checkpoint: Checkpoint, names: list[str]) -> dict[str, Tensor]:
+    base = f"https://huggingface.co/{checkpoint.repo}/resolve/{checkpoint.revision}/"
     with urllib.request.urlopen(base + "model.safetensors.index.json") as r:
         shard_of = json.load(r)["weight_map"]
     out = {}
@@ -45,9 +68,9 @@ def fetch(repo: str, names: list[str]) -> dict[str, Tensor]:
     return out
 
 
-def save(out: Path, names: list[str], repo: str = MODEL_REPO) -> None:
+def save(out: Path, names: list[str], checkpoint: Checkpoint) -> None:
     """Writes the tensors to one safetensors file: a length, a JSON header, then each tensor's bytes."""
-    tensors = fetch(repo, names)
+    tensors = fetch(checkpoint, names)
     header, offset = {}, 0
     for name, t in tensors.items():
         header[name] = {"dtype": t.dtype, "shape": t.shape, "data_offsets": [offset, offset + len(t.data)]}
