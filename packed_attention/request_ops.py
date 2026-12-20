@@ -170,6 +170,9 @@ def canonical_weights(ext, prep):
 class Products:
     mark = None
     dense_only = False
+    dense_gemm = None
+    fused_attention = False
+    check_kernels = False
 
     def __init__(self, model, log, *, rotation="all"):
         rotated = ROTATIONS[rotation]
@@ -282,15 +285,24 @@ class Products:
         ax = ax.flatten(0, 1)
         if mark:
             mark(name, "commit_noise")
-        total, hashes = self.multiply(ax, buf.b_prime, keys)
-        if mark:
-            mark(name, "multiply_hash")
-        self.records[tag, 0] = Record(c, s, keys, hashes.view(B, m // 4, p.n // 64, 32))
+        if self.dense_gemm is None or self.check_kernels:
+            raw, ref_hashes = self.multiply(ax, buf.b_prime, keys)
+            if mark:
+                mark(name, "multiply_hash")
         left = torch.cat((u.flatten(0, 1), ax.bfloat16() @ buf.f2.bfloat16().T), 1)
-        total.add_(torch.mm(left, buf.b_peel.T, out_dtype=torch.float32))
-        if mark:
-            mark(name, "correction")
-        total.mul_(alpha.float().reciprocal().reshape(-1, 1)).mul_(buf.inv_alpha_b.reshape(1, -1))
+        if self.dense_gemm is None or self.check_kernels:
+            raw.add_(torch.mm(left, buf.b_peel.T, out_dtype=torch.float32))
+            if mark:
+                mark(name, "correction")
+            raw.mul_(alpha.float().reciprocal().reshape(-1, 1)).mul_(buf.inv_alpha_b.reshape(1, -1))
+        if self.dense_gemm is not None:
+            total, hashes = self.dense_gemm(ax, buf.b_prime, left, buf.b_peel, alpha.reshape(-1), buf.inv_alpha_b, keys)
+            if self.check_kernels:
+                check_same(hashes, ref_hashes, (i, name, self.step, "hash"))
+                check_same(total, raw.to(total.dtype), (i, name, self.step, "dense"))
+        else:
+            total, hashes = raw, ref_hashes
+        self.records[tag, 0] = Record(c, s, keys, hashes.view(B, m // 4, p.n // 64, 32))
         if t == 1:
             total = total.view(B, 4, p.n).mean(1)
         out = total.bfloat16()
@@ -307,16 +319,30 @@ class Products:
         tag = TAGS[i, name]
         ka = self.own(tag, lane)
         ext = self.ext
-        a, b, sa, sb = pack(a, b)
-        ac, asc = encode(a)
-        bc, bs = encode(b)
+        if self.fused_attention:
+            from .fused_pack import prepare
+
+            _, _, sa, sb, ac, asc, bc, bs = prepare(a, b, retain_packed=False, allow_decode=True)
+            if self.check_kernels:
+                x0, y0, sa0, sb0 = pack(a, b)
+                for z, ref, label in zip(
+                    (sa, sb, ac, asc, bc, bs),
+                    (sa0, sb0, *encode(x0), *encode(y0)),
+                    ("sa", "sb", "ac", "asc", "bc", "bs"),
+                    strict=True,
+                ):
+                    check_same(z, ref, (i, name, self.step, lane, label))
+        else:
+            a, b, sa, sb = pack(a, b)
+            ac, asc = encode(a)
+            bc, bs = encode(b)
         if mark:
             mark(name, "pack_encode")
         br, bsr = ext.roots(bc, self.kb), ext.roots(bs, self.kb)
         seed, nb = torch.empty_like(br), torch.empty_like(br)
         derive_b(self.kb, br, bsr, self.pb, seed, nb)
         f1, f2 = ext.factors(nb, 0), ext.factors(nb, 1)
-        pa = device_bytes(self.cfg.p_a(a.size(1)), self.device)
+        pa = device_bytes(self.cfg.p_a(ac.size(1)), self.device)
         if mark:
             mark(name, "right_commit_factors")
         x, u, alpha, keys = noisy_a(ext, ac, asc, ka, pa, seed, f1)
@@ -329,7 +355,14 @@ class Products:
         if mark:
             mark(name, "multiply_hash")
         self.records[tag, lane] = Record(ac, asc, keys, hashes, (bc, bs, total))
-        out = recover(ready, windows, sa, sb)
+        if self.fused_attention:
+            from .request_attention import fused_recover
+
+            out = fused_recover(ready, windows, sa, sb)
+            if self.check_kernels:
+                check_same(out, recover(ready, windows, sa, sb), (i, name, self.step, lane, "recover"))
+        else:
+            out = recover(ready, windows, sa, sb)
         if mark:
             mark(name, "correction")
         return out
@@ -374,3 +407,12 @@ class Products:
         if mark:
             mark("attention", "merge")
         return merged
+
+
+def check_same(value, ref, where):
+    if value.dtype != ref.dtype or value.shape != ref.shape:
+        raise RuntimeError(f"layout mismatch at {where}")
+    a = value.contiguous().view(torch.uint8)
+    b = ref.contiguous().view(torch.uint8)
+    if not torch.equal(a, b):
+        raise RuntimeError(f"kernel mismatch at {where}, differing bytes {int((a != b).sum())}")

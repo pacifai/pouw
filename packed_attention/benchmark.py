@@ -224,6 +224,7 @@ def main():
         "request-profile",
         "request-five",
         "request-rotation",
+        "request-kernel-ab",
     )
     parser.add_argument("--suite", choices=("smoke", "full", *suites), default="full")
     parser.add_argument("--repeats", type=int, default=11)
@@ -270,11 +271,24 @@ def main():
                 if args.suite == "request-five"
                 else "packed QK and PV, dense and full head, local diagnostic job"
                 if args.suite
-                in ("integrated", "isolation", "isolation-pad", "request-vllm", "request-profile", "request-rotation")
+                in (
+                    "integrated",
+                    "isolation",
+                    "isolation-pad",
+                    "request-vllm",
+                    "request-profile",
+                    "request-rotation",
+                    "request-kernel-ab",
+                )
                 else "packed QK only, unprotected BF16 PV, diagnostic jobs and local exhaustive opening replay"
             ),
         }
     )
+    if args.suite == "request-kernel-ab":
+        from .request_kernel_ab import run
+
+        run(args.model, log)
+        return
     if args.suite == "request-rotation":
         from .request_rotation import run
 

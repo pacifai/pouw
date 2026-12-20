@@ -10,6 +10,8 @@ The [five-way comparison](REQUEST_FIVE.md) measures actual mining coverage
 and accuracy alongside prefill and decode latency.
 The [Hadamard comparison](ROTATION_AB.md) varies which operands are
 rotated while covering every scheduled model matrix product.
+The [Hopper kernel comparison](REQUEST_KERNEL_AB.md) tests Pearl's dense
+kernel with per-request keys and fused attention preparation and correction.
 The [Blackwell comparison](PEARL_REPRO.md) tests the public plugin on
 short and long requests with dense and mixture-of-experts models.
 The QK timings below apply only to the earlier experiments.

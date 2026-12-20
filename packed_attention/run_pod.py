@@ -145,6 +145,7 @@ def commands(args):
                     ["--suite=request-profile"],
                     ["--suite=request-five"],
                     ["--suite=request-rotation"],
+                    ["--suite=request-kernel-ab"],
                 )
                 else []
             ),
@@ -235,6 +236,7 @@ def run(args):
         ["--suite=request-profile"],
         ["--suite=request-five"],
         ["--suite=request-rotation"],
+        ["--suite=request-kernel-ab"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"], ["--suite=pearl-repro"]):

@@ -50,16 +50,17 @@ __global__ void pack_both(Input q, Input k, Output a, Output b, const float4 *me
     constexpr unsigned mask = 0xffffffffu;
     int lane = threadIdx.x & 31;
     int tile = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-    bool query = tile < 4096;
+    int q_heads = gridDim.x * (blockDim.x / 32) - 1024;
+    bool query = tile < q_heads;
     Input x = query ? q : k;
     Output y = query ? a : b;
     int seq = blockIdx.y;
-    int index = query ? tile : tile - 4096;
+    int index = query ? tile : tile - q_heads;
     // Q row 4*t+g concatenates Q[t,4*h+g] across h=0..7.
     // K row t concatenates K[t,h] in that same order.
     int token = query ? (index >> 5) : (index >> 3);
     int head = query ? ((index & 7) * 4 + ((index >> 3) & 3)) : (index & 7);
-    int dst = seq * (query ? 4096 : 1024) + index;
+    int dst = seq * (query ? q_heads : 1024) + index;
     const auto *start = x.base + seq*x.batch + token*x.token + head*x.head;
     uint2 in = reinterpret_cast<const uint2 *>(start)[lane];
     float v[4] = {real32(in.x), real32(in.x >> 16), real32(in.y), real32(in.y >> 16)};
@@ -127,9 +128,9 @@ Output target(torch::Tensor x, torch::Tensor balance, torch::Tensor codes, torch
             reinterpret_cast<unsigned short *>(scales.data_ptr())};
 }
 template<bool Center, bool Retain>
-void launch(int batch, cudaStream_t stream, Input q, Input k, Output a, Output b, const float4 *means) {
+void launch(int batch, int rows, cudaStream_t stream, Input q, Input k, Output a, Output b, const float4 *means) {
     constexpr int threads = 128;
-    dim3 grid(128*40/(threads/32), batch);
+    dim3 grid((rows*8+1024)/(threads/32), batch);
     pack_both<Center, Retain><<<grid, threads, 0, stream>>>(q, k, a, b, means);
 }
 }
@@ -138,32 +139,34 @@ std::vector<torch::Tensor> fused_pack_cuda(torch::Tensor q, torch::Tensor k, boo
     TORCH_CHECK(q.is_cuda() && q.device() == k.device());
     TORCH_CHECK(q.dim() == 4 && k.dim() == 4 && q.size(0) > 0 && q.size(0) <= 64);
     TORCH_CHECK(k.size(0) == q.size(0) && q.size(2) == 32 && k.size(2) == 8);
+    TORCH_CHECK((q.size(1)==1 || q.size(1)==128) && k.size(1)==128);
     for (const auto& x : {q, k}) {
-        TORCH_CHECK(x.scalar_type() == at::kBFloat16 && x.size(1) == 128 && x.size(3) == 128);
+        TORCH_CHECK(x.scalar_type() == at::kBFloat16 && x.size(3) == 128);
         TORCH_CHECK(x.stride(3) == 1 && !(reinterpret_cast<uintptr_t>(x.data_ptr()) & 7));
         for (int d = 0; d < 3; ++d) TORCH_CHECK(x.stride(d) % 4 == 0);
     }
     c10::cuda::CUDAGuard guard(q.device());
     auto opts = q.options();
     int n = int(q.size(0));
+    int rows = int(q.size(1))*4;
     torch::Tensor a, b, mean;
     if (retain) {
-        a = torch::empty({n,512,1024}, opts);
+        a = torch::empty({n,rows,1024}, opts);
         b = torch::empty({n,128,1024}, opts);
     }
     if (center) {
         mean = k.to(at::kFloat).mean({1}, true);
         TORCH_CHECK(mean.is_contiguous());
     }
-    auto sa = torch::empty({n,512,8}, opts.dtype(at::kFloat));
+    auto sa = torch::empty({n,rows,8}, opts.dtype(at::kFloat));
     auto sb = torch::empty({n,128,8}, opts.dtype(at::kFloat));
-    auto ac = torch::empty({n,512,1024}, opts.dtype(at::kChar));
+    auto ac = torch::empty({n,rows,1024}, opts.dtype(at::kChar));
     auto bc = torch::empty({n,128,1024}, opts.dtype(at::kChar));
-    auto asc = torch::empty({n,512,128}, opts);
+    auto asc = torch::empty({n,rows,128}, opts);
     auto bs = torch::empty({n,128,128}, opts);
     auto run = center ? (retain ? launch<true,true> : launch<true,false>)
                       : (retain ? launch<false,true> : launch<false,false>);
-    run(n, at::cuda::getCurrentCUDAStream(q.get_device()), source(q), source(k),
+    run(n, rows, at::cuda::getCurrentCUDAStream(q.get_device()), source(q), source(k),
         target(a,sa,ac,asc), target(b,sb,bc,bs),
         center ? reinterpret_cast<const float4 *>(mean.data_ptr<float>()) : nullptr);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -194,13 +197,14 @@ def _extension():
     )
 
 
-def prepare(q, k, *, center=False, retain_packed=True):
+def prepare(q, k, *, center=False, retain_packed=True, allow_decode=False):
     """Pack BF16 Q and K. Pass raw K only with center=True.
 
     Return a,b,sa,sb,ac,asc,bc,bs with a,b set to None if retain_packed=False.
     """
-    if q.ndim != 4 or q.shape[1:] != (128, 32, 128) or not 1 <= q.shape[0] <= 64:
-        raise ValueError("expected 128-token prefill Q with 32 heads and batch in 1..64")
+    rows = (1, 128) if allow_decode else (128,)
+    if q.ndim != 4 or q.size(1) not in rows or q.shape[2:] != (32, 128) or not 1 <= q.shape[0] <= 64:
+        raise ValueError("expected 1 or 128 query rows with 32 heads and batch in 1..64")
     if k.shape != (q.shape[0], 128, 8, 128) or q.device != k.device:
         raise ValueError("expected K with 8 heads and the same tokens and device")
     for x in (q, k):
