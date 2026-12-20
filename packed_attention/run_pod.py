@@ -137,7 +137,8 @@ def commands(args):
                     "OMP_NUM_THREADS=2",
                     "RAYON_NUM_THREADS=2",
                 ]
-                if args.benchmark_arg in (["--suite=request-vllm"], ["--suite=request-profile"])
+                if args.benchmark_arg
+                in (["--suite=request-vllm"], ["--suite=request-profile"], ["--suite=request-five"])
                 else []
             ),
             f"PYTHONPATH={REMOTE}/src:{REMOTE}:/opt/upstream/miner/vllm-miner/src",
@@ -225,6 +226,7 @@ def run(args):
         ["--suite=isolation"],
         ["--suite=request-vllm"],
         ["--suite=request-profile"],
+        ["--suite=request-five"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"]):

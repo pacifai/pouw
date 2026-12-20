@@ -100,11 +100,11 @@ def planes(r):
     return tuple(cpu_array(x) for x in (r.codes, r.scales, r.owners, r.hashes))
 
 
-def replay(prover, frames, log):
+def replay(prover, frames, log, *, report_rejections=False):
     if len(frames) != STEPS:
         raise RuntimeError("incomplete reference")
     for t, frame in enumerate(frames):
-        guard(t, frame)
+        guard(t, frame, prover.dense_only)
     start = perf_counter()
     workers = min(audit_workers(), 22)
     log(dict(event="audit_start", workers=workers))
@@ -139,7 +139,7 @@ def replay(prover, frames, log):
     ) as pool:
         # Interleave prefill and decode by layer. Never infer decode coverage
         # from a prefill or credit padded positions as live.
-        for i in range(32):
+        for i in range(0 if prover.dense_only else 32):
             for t, frame in enumerate(frames):
                 for (tag, lane), r in frame.items():
                     p = EXPECTED[tag]
@@ -178,7 +178,9 @@ def replay(prover, frames, log):
         dense_prefill=B * len(DENSE),
         dense_decode=B * len(DENSE) * (STEPS - 1),
     )
-    if checked != expected or fail:
+    if prover.dense_only:
+        expected = {k: v for k, v in expected.items() if k.startswith("dense_")}
+    if checked != expected or (fail and not report_rejections):
         raise RuntimeError(f"unsatisfied audit: {checked=} {fail=} {examples=}")
     return dict(
         checked=dict(checked),

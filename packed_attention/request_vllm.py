@@ -78,7 +78,7 @@ def compare(ref, other, peers=B):
 
 
 class Serving:
-    def __init__(self, llm, log):
+    def __init__(self, llm, log, *, make_products=True):
         self.llm = llm
         self.engine = llm.llm_engine
         self.runner = self.engine.model_executor.driver_worker.worker.model_runner
@@ -88,7 +88,7 @@ class Serving:
             raise RuntimeError("requires the V2 GPU model runner")
         if self.model.__class__.__name__ != "LlamaForCausalLM":
             raise RuntimeError("unsupported model")
-        self.prover = Products(self.model, log)
+        self.prover = Products(self.model, log) if make_products else None
         from vllm import SamplingParams
 
         self.params = SamplingParams(temperature=0.0, max_tokens=STEPS, ignore_eos=True, detokenize=False)
@@ -111,9 +111,10 @@ class Serving:
 
             return call
 
-        for i, layer in enumerate(self.model.model.layers):
-            module = layer.self_attn.attn
-            stack.enter_context(patch.object(module, "forward", attend(i, module)))
+        if not prod.dense_only:
+            for i, layer in enumerate(self.model.model.layers):
+                module = layer.self_attn.attn
+                stack.enter_context(patch.object(module, "forward", attend(i, module)))
 
         def head(lm_head, hidden_states, embedding_bias=None):
             if lm_head is not self.model.lm_head or embedding_bias is not None or hidden_states.shape != (B, 4096):
@@ -289,10 +290,10 @@ def study(serving, tokens, log):
     )
 
 
-def run(path, log, *, profile=False):
+def build(path, log):
     from concurrent.futures import ThreadPoolExecutor
 
-    from vllm import LLM, __version__
+    from vllm import __version__
 
     from . import gpu_seed, wgmma
     from .request_cuda import extension
@@ -317,8 +318,14 @@ def run(path, log, *, profile=False):
         for build in builds:
             build.result()
     log(dict(event="built"))
-    llm = LLM(
+
+
+def engine(path, *, plugin=False, mining_reserve_mib=0):
+    from vllm import LLM
+
+    return LLM(
         model=path,
+        quantization="pearl" if plugin else None,
         dtype="bfloat16",
         load_format="safetensors",
         trust_remote_code=False,
@@ -330,12 +337,18 @@ def run(path, log, *, profile=False):
         max_num_seqs=B,
         max_model_len=256,
         max_num_batched_tokens=B * TOKENS,
-        kv_cache_memory_bytes=2 * 1024**3,
+        # The plugin deducts its temporary workspace before vLLM allocates the KV cache.
+        kv_cache_memory_bytes=(2048 + mining_reserve_mib) * 1024**2,
         attention_config={"backend": "FLASH_ATTN"},
         seed=471,
         disable_log_stats=True,
         generation_config="vllm",
     )
+
+
+def run(path, log, *, profile=False):
+    build(path, log)
+    llm = engine(path)
     tokens, prompts = _token_ids(llm.get_tokenizer(), B, TOKENS + STEPS)
     log(dict(event="prompts", hashes=prompts))
     with torch.no_grad():

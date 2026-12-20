@@ -29,10 +29,15 @@ def coords(step, lane, request):
 
 
 @lru_cache
-def plan(step):
+def plan(step, dense_only=False):
     if step not in range(STEPS):
         raise ValueError("step outside request")
-    return tuple((tag, lane) for tag, p in enumerate(EXPECTED) for lane in range(2 if step and p.name in NAMES else 1))
+    return tuple(
+        (tag, lane)
+        for tag, p in enumerate(EXPECTED)
+        if not dense_only or p.name not in NAMES
+        for lane in range(2 if step and p.name in NAMES else 1)
+    )
 
 
 def counts(step):
@@ -53,8 +58,8 @@ class Record:
     other: tuple | None = None
 
 
-def guard(step, records):
-    if tuple(records) != plan(step):
+def guard(step, records, dense_only=False):
+    if tuple(records) != plan(step, dense_only):
         raise RuntimeError("missing, reordered or extra multiplication")
     for (tag, lane), r in records.items():
         p = EXPECTED[tag]
@@ -70,7 +75,7 @@ def guard(step, records):
             raise RuntimeError(f"incomplete {p} record, step {step}, lane {lane}")
         if att and tuple(t.shape for t in r.other) != ((B, 128, 1024), (B, 128, 128), (B, m, 128)):
             raise RuntimeError("bad dynamic operand or tile layout")
-    return counts(step)
+    return {k: v for k, v in counts(step).items() if not dense_only or k not in NAMES}
 
 
 def spread_channels(n, device):
@@ -148,6 +153,7 @@ def canonical_weights(ext, prep):
 
 class Products:
     mark = None
+    dense_only = False
 
     def __init__(self, model, log):
         self.ext = extension()
@@ -218,13 +224,14 @@ class Products:
 
     def finish(self):
         record = self.records
-        guard(self.step, record)
+        guard(self.step, record, self.dense_only)
         self.records = None
         return record
 
     def own(self, tag, lane=0):
         at = len(self.records)
-        if at >= len(plan(self.step)) or plan(self.step)[at] != (tag, lane):
+        expected = plan(self.step, self.dense_only)
+        if at >= len(expected) or expected[at] != (tag, lane):
             raise RuntimeError(f"unexpected product {self.step=} {tag=} {lane=} {at=}")
         return self.ka[self.keys[self.step, tag, lane]]
 

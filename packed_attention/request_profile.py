@@ -24,10 +24,10 @@ SCHEDULE = (
 FIELDS = ("prefill_ms", "decode_ms", "engine_ms", "generate_ms")
 
 
-def byte_check(ref, got, peers=B):
+def byte_check(ref, got, peers=B, *, dense_only=False):
     compare(ref, got, peers)
     for t, (a, b) in enumerate(zip(ref.frames, got.frames, strict=True)):
-        guard(t, b)
+        guard(t, b, dense_only)
         flags = []
         for key, r in a.items():
             s = b[key]

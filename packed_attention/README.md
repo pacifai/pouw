@@ -6,6 +6,8 @@ The [per-request benchmark](VLLM_REQUESTS.md) runs these operations in
 vLLM at batch 16 with one prefill and eight decode steps.
 The [profile](REQUEST_PROFILE.md) times both phases with CUDA graphs
 and overlapped dense input loads.
+The [five-way comparison](REQUEST_FIVE.md) measures actual mining coverage
+and accuracy alongside prefill and decode latency.
 The QK timings below apply only to the earlier experiments.
 
 This experiment measures the cost of using a proof-enabled query–key (QK)
