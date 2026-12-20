@@ -146,6 +146,7 @@ def commands(args):
                     ["--suite=request-five"],
                     ["--suite=request-rotation"],
                     ["--suite=request-kernel-ab"],
+                    ["--suite=request-long"],
                 )
                 else []
             ),
@@ -155,7 +156,11 @@ def commands(args):
             PYTHON,
             "-u",
             "-m",
-            "packed_attention.pearl_repro" if blackwell else "packed_attention.benchmark",
+            "packed_attention.pearl_repro"
+            if blackwell
+            else "packed_attention.request_long"
+            if args.benchmark_arg == ["--suite=request-long"]
+            else "packed_attention.benchmark",
             "--model",
             "/root/model",
             "--out",
@@ -237,6 +242,7 @@ def run(args):
         ["--suite=request-five"],
         ["--suite=request-rotation"],
         ["--suite=request-kernel-ab"],
+        ["--suite=request-long"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"], ["--suite=pearl-repro"]):
@@ -307,7 +313,7 @@ def run(args):
                 if stage_seconds < 60:
                     raise TimeoutError("upload consumed the available stage time")
                 logfile = f"/root/runs/{stage}-attempt-{attempt}.log"
-                if stage == "benchmark" and args.benchmark_arg == ["--suite=pearl-repro"]:
+                if stage == "benchmark" and args.benchmark_arg in (["--suite=pearl-repro"], ["--suite=request-long"]):
                     command = command.split(" --seconds=", 1)[0] + f" --seconds={stage_seconds}"
                 shell = "set -o pipefail; { " + command + "; } 2>&1 | tee " + shlex.quote(logfile)
                 bounded = shlex.join(

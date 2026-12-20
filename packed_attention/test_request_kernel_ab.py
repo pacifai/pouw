@@ -23,7 +23,7 @@ class Kernels(unittest.TestCase):
             self.assertEqual(n % tn, 0)
             self.assertEqual([i // (m // 64) for i in range(m // 4)], [j for j in range(16) for _ in range(m // 64)])
             self.assertEqual((m // 4) * (n // 64) * 8 * 4, m * n // 8)
-        for bad in [(128, 128, 4096), (64, 127, 4096), (2048, 128, 128)]:
+        for bad in [(256, 128, 4096), (64, 127, 4096), (2048, 128, 128)]:
             self.assertRaises(ValueError, shape, *bad)
 
     def test_source(self):
@@ -35,7 +35,7 @@ class Kernels(unittest.TestCase):
             ast.parse(src)
         self.assertIn("mRecord[offset + i] = digest[i]", common)
         self.assertNotIn("self._publish_hit(", common)
-        self.assertIn("tile_row // (self.problem_m // 64)", common)
+        self.assertIn("tile_row // self.group_tiles", common)
         self.assertIn("acc.load() + correction.load()", sm)
         self.assertLess(sm.index("self._stage_lottery_messages"), sm.index("self._issue_peel("))
         self.assertNotIn("rcp_approx", sm)

@@ -38,7 +38,7 @@ __global__ void big_join(CV* nodes,const Byte* keys,CV* roots,int count){
 """
 _BRANCH = r"""
     if(n>128) {
-        TORCH_CHECK(key.numel()==32*b && b==16);
+        TORCH_CHECK(key.numel()==32*b && (b==16 || b==64 || b==65));
         T nodes=torch::empty({b,n,32},key.options());
         auto stream=at::cuda::getCurrentCUDAStream();
         big_leaves<<<dim3((n+127)/128,b),128,0,stream>>>((uint32_t*)ptr(x),ptr(key),(CV*)ptr(nodes),n);

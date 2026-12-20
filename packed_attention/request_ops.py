@@ -174,7 +174,7 @@ class Products:
     fused_attention = False
     check_kernels = False
 
-    def __init__(self, model, log, *, rotation="all"):
+    def __init__(self, model, log, *, rotation="all", include_head=True):
         rotated = ROTATIONS[rotation]
         if {p.name for p in EXPECTED} != ROTATIONS["all"]:
             raise RuntimeError("unknown multiplication type")
@@ -209,6 +209,8 @@ class Products:
             raise RuntimeError("expected Llama 3.1 8B, single device, full vocabulary")
         for p in DENSE:
             if p.name == "head":
+                if not include_head:
+                    continue
                 w = model.lm_head.weight[p.layer : p.layer + CHUNK]
             else:
                 layer = model.model.layers[p.layer]
@@ -257,23 +259,23 @@ class Products:
             raise RuntimeError(f"unexpected product {self.step=} {tag=} {lane=} {at=}")
         return self.ka[self.keys[self.step, tag, lane]]
 
-    def project(self, i, name, x):
+    def project(self, i, name, x, *, batch=B, owner_keys=None):
         mark = self.mark
         if mark:
             mark(name, "start")
         tag = TAGS[i, name]
-        ka = self.own(tag)
+        ka = self.own(tag) if owner_keys is None else owner_keys
         block = self.blocks[tag]
         p, prep = block.p, block.prepared
         buf = prep.buffers
         t = 1 if self.step or name == "head" else TOKENS
-        if x.shape != (B * t, p.k) or x.dtype != torch.bfloat16:
+        if x.shape != (batch * t, p.k) or x.dtype != torch.bfloat16:
             raise RuntimeError(f"wrong activation {p} {x.shape} {x.dtype}")
         m = max(4, t)
         operand = x.contiguous()
         if block.rotate_dense:
             operand = rotate(operand, weight=False)
-        c, s = encode(operand.view(B, t, p.k))
+        c, s = encode(operand.view(batch, t, p.k))
         if t == 1:
             c, s = c.expand(-1, m, -1).contiguous(), s.expand(-1, m, -1).contiguous()
         f = buf.f1.T.contiguous().view(torch.uint8).unsqueeze(0)
@@ -302,9 +304,9 @@ class Products:
                 check_same(total, raw.to(total.dtype), (i, name, self.step, "dense"))
         else:
             total, hashes = raw, ref_hashes
-        self.records[tag, 0] = Record(c, s, keys, hashes.view(B, m // 4, p.n // 64, 32))
+        self.records[tag, 0] = Record(c, s, keys, hashes.view(batch, m // 4, p.n // 64, 32))
         if t == 1:
-            total = total.view(B, 4, p.n).mean(1)
+            total = total.view(batch, 4, p.n).mean(1)
         out = total.bfloat16()
         if name == "qkv":
             out = out.index_select(1, self.restore_qkv)

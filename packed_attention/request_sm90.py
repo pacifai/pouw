@@ -31,7 +31,7 @@ def adapt(root):
     common = replace_once(
         common,
         "list(chaining_value),",
-        "[chaining_value[(tile_row // (self.problem_m // 64)) * 8 + i] for i in range(8)],",
+        "[chaining_value[(tile_row // self.group_tiles) * 8 + i] for i in range(8)],",
     )
     start = common.index("            local_hit = self._digest_below_threshold")
     stop = common.index("        cute.arch.barrier_arrive(", start)
@@ -86,7 +86,7 @@ def kernel_class():
 
 
 def shape(m, n, k):
-    if m not in (64, 2048) or n <= 0 or n % 128 or k not in (4096, 14336):
+    if m not in (64, 128, 2048, 8192, 8320) or n <= 0 or n % 128 or k not in (4096, 14336):
         raise ValueError(f"unsupported dense shape {m, n, k}")
     return min(m, 128), 128
 
@@ -112,13 +112,13 @@ class DenseGemm:
             (right, (n, 64), bf),
             (alpha, (m,), bf),
             (inverse, (n,), torch.float32),
-            (keys, (16, 32), torch.uint8),
+            (keys, (m // (4 if m <= 128 else 128), 32), torch.uint8),
         ):
             if x.shape != size or x.dtype != dtype or x.device != dev or not x.is_contiguous() or x.data_ptr() % 16:
                 raise ValueError(f"bad SM90 operand {x.shape} {x.dtype}, expected {size} {dtype}")
         inv_a = alpha.float().reciprocal()
         # Single-token products average four FP32 rows before BF16 conversion.
-        out = torch.empty((m, n), dtype=torch.float32 if m == 64 else bf, device=dev)
+        out = torch.empty((m, n), dtype=torch.float32 if m <= 128 else bf, device=dev)
         hashes = torch.empty((m // 4, n // 64, 32), device=dev, dtype=torch.uint8)
         key_words = keys.view(torch.uint32).view(-1)
         # The threshold, lock and B-stamp slots are unused by all-digest capture.
@@ -150,6 +150,7 @@ class DenseGemm:
             klass, _ = kernel_class()
             clusters = host.Int32(host.get_max_active_clusters(1))
             kernel = klass(tile_m=tm, tile_n=tn, cluster_m=1, cluster_n=1, ltile_rows=4, ltile_cols=64)
+            kernel.group_tiles = 1 if m <= 128 else 32
             compiled = host.cute.compile(kernel, *args, host.Int32(0), host.Int32(0), clusters, stream)
             self.cache[key] = compiled, clusters
         compiled, clusters = self.cache[key]
