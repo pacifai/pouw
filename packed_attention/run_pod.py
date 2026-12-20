@@ -146,7 +146,7 @@ def commands(args):
                     ["--suite=request-five"],
                     ["--suite=request-rotation"],
                     ["--suite=request-kernel-ab"],
-                    ["--suite=request-long"],
+                    ["--suite=request-long"], ["--suite=full-long"],
                 )
                 else []
             ),
@@ -158,6 +158,8 @@ def commands(args):
             "-m",
             "packed_attention.pearl_repro"
             if blackwell
+            else "packed_attention.full_run"
+            if args.benchmark_arg == ["--suite=full-long"]
             else "packed_attention.request_long"
             if args.benchmark_arg == ["--suite=request-long"]
             else "packed_attention.benchmark",
@@ -242,14 +244,14 @@ def run(args):
         ["--suite=request-five"],
         ["--suite=request-rotation"],
         ["--suite=request-kernel-ab"],
-        ["--suite=request-long"],
+        ["--suite=request-long"], ["--suite=full-long"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg in (
         ["--suite=isolation-pad"],
         ["--suite=request-profile"],
         ["--suite=pearl-repro"],
-        ["--suite=request-long"],
+        ["--suite=request-long"], ["--suite=full-long"],
     ):
         # Tiny JSON-only diagnostics. The runner still reserves an additional
         # 45 seconds and enforces the independent absolute lifetime limit.
@@ -269,7 +271,7 @@ def run(args):
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
     control = output / "retry"
-    args.attention_smoke = True
+    args.attention_smoke = args.benchmark_arg != ["--suite=full-long"]
     runner.confirm_price(args)
     deadline = time.monotonic() + args.max_hours * 3600
     record = {
@@ -318,7 +320,7 @@ def run(args):
                 if stage_seconds < 60:
                     raise TimeoutError("upload consumed the available stage time")
                 logfile = f"/root/runs/{stage}-attempt-{attempt}.log"
-                if stage == "benchmark" and args.benchmark_arg in (["--suite=pearl-repro"], ["--suite=request-long"]):
+                if stage == "benchmark" and args.benchmark_arg in (["--suite=pearl-repro"], ["--suite=request-long"], ["--suite=full-long"]):
                     command = command.split(" --seconds=", 1)[0] + f" --seconds={stage_seconds}"
                 shell = "set -o pipefail; { " + command + "; } 2>&1 | tee " + shlex.quote(logfile)
                 bounded = shlex.join(
@@ -392,6 +394,8 @@ def main():
     args = parser.parse_args()
     if any(not math.isfinite(x) or x <= 0 for x in (args.max_hours, args.max_gpu_price, args.retry_minutes)):
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
+    if args.benchmark_arg == ["--suite=full-long"] and (args.max_hours > 1.5 or args.max_gpu_price > 4.40):
+        parser.error("full-long cap exceeded")
     if args.benchmark_arg == ["--suite=pearl-repro"]:
         if args.max_gpu_price > 9.30 or args.max_hours * args.max_gpu_price > 2.94 or args.max_hours > 0.5:
             parser.error("Blackwell comparison capped at $2.94 total, $9.30/hour, 30 minutes")

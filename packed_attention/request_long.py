@@ -191,6 +191,17 @@ def stock_hooks(run):
     launch, attempt = pipeline._launch_stages, linear_op._try_mine
     acquire = pipeline._acquire_leases
     observed = []
+    cap = getattr(run, "capture", None)
+    if cap:
+        import pearl_gemm
+        from .stock_evidence import capture_launch
+        original_gemm = pearl_gemm.mixed_gemm
+
+        def observed_gemm(*args, **kwargs):
+            result = original_gemm(*args, **kwargs)
+            if run.enabled:
+                cap.rerun_stock(args)
+            return result
 
     def leases(*args, **kwargs):
         result = acquire(*args, **kwargs)
@@ -208,14 +219,17 @@ def stock_hooks(run):
     def record(*args, **kw):
         result = launch(*args, **kw)
         a = args[2] if len(args) > 2 else kw["a_launch"]
-        observed.append((kw["layer_id"], a.shape[0], kw["record_hits"]))
+        held = capture_launch(result, args, kw) if cap else None
+        observed.append((kw["layer_id"], a.shape[0], kw["record_hits"], held))
         return result
 
     def mine(state, x2d, bias):
         run.calls += 1
         out = attempt(state, x2d, bias)
         if out is not None:
-            lid, physical, hits = observed.pop()
+            lid, physical, hits, held = observed.pop()
+            if cap:
+                cap.stock_call(run.calls-1, state, held)
             op = state.layer_name.split(".")[-1]
             if (
                 not hits
@@ -234,12 +248,13 @@ def stock_hooks(run):
             run.declined[state.layer_name.split(".")[-1]] += 1
         return out
 
-    with (
-        patch.object(miner_settings(), "no_mining", run.mode == "off"),
-        patch.object(linear_op, "_try_mine", mine),
-        patch.object(pipeline, "_acquire_leases", leases),
-        patch.object(pipeline, "_launch_stages", record),
-    ):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(miner_settings(), "no_mining", run.mode == "off"))
+        stack.enter_context(patch.object(linear_op, "_try_mine", mine))
+        stack.enter_context(patch.object(pipeline, "_acquire_leases", leases))
+        stack.enter_context(patch.object(pipeline, "_launch_stages", record))
+        if cap:
+            stack.enter_context(patch.object(pearl_gemm, "mixed_gemm", observed_gemm))
         yield
     if observed:
         raise RuntimeError("unattributed stock launch")
@@ -316,6 +331,8 @@ class Run:
         self.enabled = self.mode == "dense" or (self.mode in ("on", "matched", "wait") and b.num_tokens >= 1024)
         self.calls = self.launched = 0
         self.seen = set()
+        if hasattr(self, "capture"):
+            self.capture.prepare(self.nsteps, entries, self.enabled)
         if self.enabled and not self.stock:
             self.physical += 128 * self.opt.configure(entries)
         if self.teacher:
@@ -496,7 +513,7 @@ def serve(args, log):
     tokens, hashes = _token_ids(llm.get_tokenizer(), BATCH, LENGTH + GEN)
     prompts = [hashlib.sha256(struct.pack(f"<{LENGTH}I", *row)).hexdigest() for row in tokens[:, :LENGTH].tolist()]
     log(dict(event="prompts", hashes=prompts, full=hashes))
-    from .long_profile import experiment
+    from .paired_capture import experiment
 
     with torch.no_grad():
         experiment(base, stock, tokens, log, args.end)
@@ -512,6 +529,8 @@ def run(args, out, log):
     if subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != pin:
         raise RuntimeError("wrong Pearl pin")
     CACHE.mkdir(exist_ok=True)
+    from .paired_finish import prepare, finish
+    prepare(CACHE)
     log(
         dict(
             event="start",
@@ -557,6 +576,7 @@ def run(args, out, log):
             else:
                 subprocess.run(cmd, check=True)
             done.write_text(out.name)
+    finish(CACHE, out, log, end)
     log(dict(event="complete", seconds_left=end - time.monotonic()))
 
 

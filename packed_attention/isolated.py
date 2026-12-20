@@ -54,8 +54,10 @@ def device_bytes(data, device):
     return torch.tensor(list(data), dtype=torch.uint8, device=device)
 
 
-def noisy_a(ext, ac, asc, ka, pa, seed, f):
+def noisy_a(ext, ac, asc, ka, pa, seed, f, *, save_roots=None):
     roots = torch.cat((ext.roots(ac, ka), ext.roots(asc, ka)), 1)
+    if save_roots is not None:
+        save_roots.append(roots)
     keys = ext.keys(ka, pa, roots, seed)
     x, u, alpha = ext.noise(ac, asc, keys[:, 32:64].contiguous(), f, 0)
     return x.view(torch.float8_e4m3fn), u, alpha, keys[:, 64:].contiguous()

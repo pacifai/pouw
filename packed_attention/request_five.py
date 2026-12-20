@@ -35,6 +35,8 @@ def local_job():
 
     from .noise_regression import A_HEADER, B_HEADER
 
+    if os.environ.get("PAIRED_MASTER_PATH"):
+        return JobMessage.from_dict(json.loads(Path(os.environ["PAIRED_MASTER_PATH"]).read_text()))
     target = Target.for_win_probability(1e-12, 4096)
     header = JobHeader(bytes.fromhex(A_HEADER)[:-4] + target.bits.to_bytes(4, "little"))
     return JobMessage.issued(header, target.value, PROOF_FORMAT_VERSION, (WeightsKey(bytes.fromhex(B_HEADER)),))

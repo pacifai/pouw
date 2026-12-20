@@ -290,8 +290,9 @@ class Products:
         f = buf.f1.T.contiguous().view(torch.uint8).unsqueeze(0)
         if mark:
             mark(name, "rotate_encode")
+        a_roots = []
         ax, u, alpha, keys = noisy_a(
-            self.ext, c, s, ka, device_bytes(prep.config.p_a(m), self.device), buf.seed_b_dev, f
+            self.ext, c, s, ka, device_bytes(prep.config.p_a(m), self.device), buf.seed_b_dev, f, save_roots=a_roots
         )
         ax = ax.flatten(0, 1)
         if mark:
@@ -318,6 +319,7 @@ class Products:
         if mark:
             mark(name, "fused_gemm")
         self.records[tag, 0] = Record(c, s, keys, hashes.view(batch, m // 4, p.n // 64, 32))
+        self.records[tag, 0].a_roots = a_roots[0]
         if t == 1:
             total = total.view(batch, 4, p.n).mean(1)
         out = total.bfloat16()

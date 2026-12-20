@@ -240,7 +240,10 @@ class Experiment(Optimized):
                 self.check(field, getattr(r, field), getattr(s, field))
             self.check("output", target, real)
             return target
-        return self.fast(j, x)[0]
+        output, recorded = self.fast(j, x)
+        if hasattr(self, "capture"):
+            self.capture.custom_call(j, self, recorded)
+        return output
 
 
 def experiment(base, stock, tokens, log, end):
