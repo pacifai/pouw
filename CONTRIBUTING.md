@@ -5,6 +5,9 @@ for changes. The [README](README.md) describes what pouw is.
 
 ## Layout
 
+In this profiling build, [the long Hopper profile](packed_attention/PROFILE_LONG.md)
+uses the request-long command to compare equivalent projection schedules.
+
 The package follows the protocol. `setup` holds what the verifier fixes
 before serving starts, `verifier` issues jobs and checks proofs, and `prover`
 is the honest CPU prover. `upstream` is the only code that imports upstream's
@@ -14,7 +17,7 @@ them.
 
 | Path | Contents |
 |---|---|
-| [`packed_attention/`](packed_attention/README.md) | Local packed query–key experiments, CPU regressions and Hopper benchmarks |
+| [`packed_attention/`](packed_attention/README.md) | Local attention experiments, CPU regressions, [batch-16 prefill](packed_attention/INTEGRATED.md), [per-request vLLM](packed_attention/VLLM_REQUESTS.md), [five-way Hopper comparison](packed_attention/REQUEST_FIVE.md), [Hadamard rotations](packed_attention/ROTATION_AB.md), [Hopper kernel comparison](packed_attention/REQUEST_KERNEL_AB.md), [long Hopper serving](packed_attention/REQUEST_LONG.md) and [Blackwell serving comparison](packed_attention/PEARL_REPRO.md) |
 | `src/pouw/cli.py` | The single entry point, `python -m pouw <command>` |
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |
 | `src/pouw/upstream/calls.py` | The plugin's two calls, and a job as it travels over the socket |
@@ -48,6 +51,7 @@ them.
 | `runpod/record.py` | Rents an H100, records a session, and releases the pod |
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
 | `docker/` | The image that builds upstream's proof library and Python packages, and runs the tests |
+| [`docs/benchmarks/2026-12/`](docs/benchmarks/2026-12/README.md) | Inference measurements, experiment revisions and offline consistency checks |
 | `docs/decisions/` | Architecture decision records |
 | `.github/` | The CI workflow, which builds the test image and runs the tests and the linter, and the code owners |
 

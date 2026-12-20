@@ -1,5 +1,21 @@
 # Packed query–key products on Hopper
 
+The [integrated prefill experiment](INTEGRATED.md) adds proof-enabled
+probability–value products, dense projections and the full output head.
+The [per-request benchmark](VLLM_REQUESTS.md) runs these operations in
+vLLM at batch 16 with one prefill and eight decode steps.
+The [profile](REQUEST_PROFILE.md) times both phases with CUDA graphs
+and overlapped dense input loads.
+The [five-way comparison](REQUEST_FIVE.md) measures actual mining coverage
+and accuracy alongside prefill and decode latency.
+The [Hadamard comparison](ROTATION_AB.md) varies which operands are
+rotated while covering every scheduled model matrix product.
+The [Hopper kernel comparison](REQUEST_KERNEL_AB.md) tests Pearl's dense
+kernel with per-request keys and fused attention preparation and correction.
+The [Blackwell comparison](PEARL_REPRO.md) tests the public plugin on
+short and long requests with dense and mixture-of-experts models.
+The QK timings below apply only to the earlier experiments.
+
 This experiment measures the cost of using a proof-enabled query–key (QK)
 product in every attention layer of Llama 3.1 8B Instruct. At batch 32,
 128-token prefill took 138.17 ms with all three kernel changes, 122.79 ms

@@ -216,6 +216,16 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
     suites = ("rotation", "prep", "cache", "fusion", "profile", "fold", "scale", "prep-sweep", "graph-ab", "factorial")
+    suites += (
+        "integrated",
+        "isolation",
+        "isolation-pad",
+        "request-vllm",
+        "request-profile",
+        "request-five",
+        "request-rotation",
+        "request-kernel-ab",
+    )
     parser.add_argument("--suite", choices=("smoke", "full", *suites), default="full")
     parser.add_argument("--repeats", type=int, default=11)
     parser.add_argument(
@@ -256,19 +266,64 @@ def main():
             "kernel": "sm90a_wgmma_transposed_m64n8k32_decode_m64n64k32_prefill",
             "cuda": torch.version.cuda,
             "cases": list(tasks),
-            "scope": "packed QK only, unprotected BF16 PV, diagnostic jobs and local exhaustive opening replay",
+            "scope": (
+                "five vLLM routes including stock and strict Pearl, local jobs"
+                if args.suite == "request-five"
+                else "packed QK and PV, dense and full head, local diagnostic job"
+                if args.suite
+                in (
+                    "integrated",
+                    "isolation",
+                    "isolation-pad",
+                    "request-vllm",
+                    "request-profile",
+                    "request-rotation",
+                    "request-kernel-ab",
+                )
+                else "packed QK only, unprotected BF16 PV, diagnostic jobs and local exhaustive opening replay"
+            ),
         }
     )
+    if args.suite == "request-kernel-ab":
+        from .request_kernel_ab import run
+
+        run(args.model, log)
+        return
+    if args.suite == "request-rotation":
+        from .request_rotation import run
+
+        run(args.model, log)
+        return
+    if args.suite == "request-five":
+        from .request_five import run
+
+        run(args.model, log, args.out / (stamp + ".jsonl"))
+        return
+    if args.suite in ("request-vllm", "request-profile"):
+        from .request_vllm import run
+
+        run(args.model, log, profile=args.suite == "request-profile")
+        return
     # Exercise the compiled kernel before the expensive model pass. Never time synthetic cases as real.
     from .audit import check_launch
     from .packed_qk import fp8window
     from .wgmma import launch
 
     torch.manual_seed(20261213)
-    if args.suite == "factorial":
+    if args.suite in ("factorial", "integrated", "isolation", "isolation-pad"):
         from .factorial import build_extensions
 
-        build_extensions()
+        if args.suite == "isolation-pad":
+            from concurrent.futures import ThreadPoolExecutor
+
+            from .isolated_cuda import extension
+
+            with ThreadPoolExecutor(1) as pool:
+                extra = pool.submit(extension)
+                build_extensions()
+                extra.result()
+        else:
+            build_extensions()
     # Preflight the commitment path independently of the integrated GPU kernel.
     for queries in (1, 16):
         pipe = Pipeline(128, torch.device("cuda:0"))
@@ -359,6 +414,27 @@ def main():
         if relative(total, a.float() @ b.float().transpose(1, 2)) > 0.02:
             raise RuntimeError("kernel product layout check failed")
     log({"event": "synthetic_layout_ok"})
+    if args.suite in ("isolation", "isolation-pad"):
+        from functools import partial
+
+        from .integrated import run
+        from .isolated_cuda import extension
+        from .isolation_ab import study
+
+        extension()
+        log({"event": "isolated_extension_ready"})
+        run(
+            args.model,
+            log,
+            min(args.repeats, 6),
+            experiment=partial(study, fixed_padding=args.suite == "isolation-pad"),
+        )
+        return
+    if args.suite == "integrated":
+        from .integrated import run
+
+        run(args.model, log, args.repeats)
+        return
     if args.suite in ("prep-sweep", "graph-ab", "factorial"):
         from .prep_sweep import run
 

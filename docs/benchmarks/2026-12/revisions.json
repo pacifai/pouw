@@ -1,0 +1,57 @@
+{
+  "measurements.json": {
+    "commit": "6768ad74188891a1fdf0db4f7c39aeb3ca75dd8a",
+    "patch": "patches/integrated-b16.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "isolation-measurements.json": {
+    "commit": "8e329c8c3c65b36b16f98d108b6435d49b7d185a",
+    "patch": "patches/isolation-b16.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "fixed-padding-replay-20261217.json": {
+    "commit": "8e329c8c3c65b36b16f98d108b6435d49b7d185a",
+    "patch": "patches/isolation-b16.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "vllm-request-measurements.json": {
+    "commit": "218a9cf32578837bfcfd3d7fcb9cd875841bab9b",
+    "patch": "patches/vllm-requests-b16.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "vllm-profile-measurements.json": {
+    "commit": "a24b9300d2f7b36ddae0ad3e44809ea29757853d",
+    "patch": "patches/vllm-request-profile.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "vllm-five-measurements.json": {
+    "commit": "13bd7ec97ac0d8b073813d4cd7c9f27dfdaa7c78",
+    "patch": "patches/vllm-five-way.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "pearl-reproduction-measurements.json": {
+    "commit": "3f0c49dac96ed77439922764fa99ca39aafa6636",
+    "patch": "patches/pearl-reproduction.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "rotation-ab-measurements.json": {
+    "commit": "f2d0be47067394461eef7cecefc57e4ef20984ca",
+    "patch": "patches/rotation-ab.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "kernel-ab-measurements.json": {
+    "commit": "573a51d741270f5a8426d7ea6da7f839061bbf31",
+    "patch": "patches/kernel-ab.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "long-h100-measurements.json": {
+    "commit": "fa2d5f1a98dd185bb4a414a387b3ca020745a212",
+    "patch": "patches/long-h100.patch.gz",
+    "base": "a0c910f414196c5788dc5bc68aefcfde0ebb8e70"
+  },
+  "profile-h100-measurements.json": {
+    "commit": "c6092d77a41ac19a8254082618b90376920c9676",
+    "patch": "patches/profile-h100.patch.gz",
+    "base": "fa2d5f1a98dd185bb4a414a387b3ca020745a212"
+  }
+}

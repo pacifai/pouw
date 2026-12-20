@@ -96,6 +96,7 @@ def upload(conn, selected, stage, attempt, output):
 
 
 def commands(args):
+    blackwell = args.benchmark_arg == ["--suite=pearl-repro"]
     model_args = f"MODEL_REPO={shlex.quote(args.model_repo)}"
     download = ""
     if args.model_revision:
@@ -126,13 +127,40 @@ def commands(args):
     benchmark = shlex.join(
         [
             "env",
+            *(
+                [
+                    "VLLM_ENABLE_V1_MULTIPROCESSING=0",
+                    "VLLM_USE_V2_MODEL_RUNNER=1",
+                    "VLLM_PLUGINS=",
+                    "VLLM_NO_USAGE_STATS=1",
+                    "HF_HUB_OFFLINE=1",
+                    "TOKENIZERS_PARALLELISM=false",
+                    "OMP_NUM_THREADS=2",
+                    "RAYON_NUM_THREADS=2",
+                ]
+                if blackwell
+                or args.benchmark_arg
+                in (
+                    ["--suite=request-vllm"],
+                    ["--suite=request-profile"],
+                    ["--suite=request-five"],
+                    ["--suite=request-rotation"],
+                    ["--suite=request-kernel-ab"],
+                    ["--suite=request-long"],
+                )
+                else []
+            ),
             f"PYTHONPATH={REMOTE}/src:{REMOTE}:/opt/upstream/miner/vllm-miner/src",
             "CUDA_HOME=/usr/local/cuda",
             "MAX_JOBS=8",
             PYTHON,
             "-u",
             "-m",
-            "packed_attention.benchmark",
+            "packed_attention.pearl_repro"
+            if blackwell
+            else "packed_attention.request_long"
+            if args.benchmark_arg == ["--suite=request-long"]
+            else "packed_attention.benchmark",
             "--model",
             "/root/model",
             "--out",
@@ -207,8 +235,25 @@ def run(args):
         ["--suite=prep-sweep"],
         ["--suite=graph-ab"],
         ["--suite=factorial"],
+        ["--suite=integrated"],
+        ["--suite=isolation"],
+        ["--suite=request-vllm"],
+        ["--suite=request-profile"],
+        ["--suite=request-five"],
+        ["--suite=request-rotation"],
+        ["--suite=request-kernel-ab"],
+        ["--suite=request-long"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
+    if args.benchmark_arg in (
+        ["--suite=isolation-pad"],
+        ["--suite=request-profile"],
+        ["--suite=pearl-repro"],
+        ["--suite=request-long"],
+    ):
+        # Tiny JSON-only diagnostics. The runner still reserves an additional
+        # 45 seconds and enforces the independent absolute lifetime limit.
+        reserve = 45
     if not os.environ.get("RUNPOD_API_KEY"):
         raise ValueError("RUNPOD_API_KEY is required for run")
     args.key = os.path.expanduser(args.key or os.environ.get("POUW_SSH_KEY", ""))
@@ -273,6 +318,8 @@ def run(args):
                 if stage_seconds < 60:
                     raise TimeoutError("upload consumed the available stage time")
                 logfile = f"/root/runs/{stage}-attempt-{attempt}.log"
+                if stage == "benchmark" and args.benchmark_arg in (["--suite=pearl-repro"], ["--suite=request-long"]):
+                    command = command.split(" --seconds=", 1)[0] + f" --seconds={stage_seconds}"
                 shell = "set -o pipefail; { " + command + "; } 2>&1 | tee " + shlex.quote(logfile)
                 bounded = shlex.join(
                     ["timeout", "--signal=TERM", "--kill-after=30s", str(stage_seconds), "bash", "-c", shell]
@@ -345,7 +392,10 @@ def main():
     args = parser.parse_args()
     if any(not math.isfinite(x) or x <= 0 for x in (args.max_hours, args.max_gpu_price, args.retry_minutes)):
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
-    if args.max_hours > 2.5 or args.max_gpu_price > 5:
+    if args.benchmark_arg == ["--suite=pearl-repro"]:
+        if args.max_gpu_price > 9.30 or args.max_hours * args.max_gpu_price > 2.94 or args.max_hours > 0.5:
+            parser.error("Blackwell comparison capped at $2.94 total, $9.30/hour, 30 minutes")
+    elif args.max_hours > 2.5 or args.max_gpu_price > 5:
         parser.error("this experiment is capped at 2.5 hours and $5/GPU-hour")
     if args.disk <= 0 or args.setup_max_minutes <= 0:
         parser.error("disk size and setup minutes must be positive")

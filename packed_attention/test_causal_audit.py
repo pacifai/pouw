@@ -135,6 +135,17 @@ class CausalAudit(unittest.TestCase):
                     self.run_check(fn)
         self.assertFalse(self.pipe.sequence_cache)
 
+    def test_rejection_census_still_fails(self):
+        with (
+            patch.object(Proof, "tile_hash", return_value=(None, "")),
+            patch("pearl_mining.diagnose_jackpot_policy_v4", return_value="synthetic rejection"),
+        ):
+            with self.assertRaises(parallel.PolicyRejection) as caught:
+                parallel.audit(self.pipe, self.p, self.total, self.hashes, 128, 128, causal_only=True, census=True)
+        self.assertEqual(caught.exception.report["tiles"], 192)
+        self.assertEqual(caught.exception.report["admitted"], 0)
+        self.assertFalse(self.pipe.sequence_cache)
+
     def test_decode_padding_separate_from_mask(self):
         a = _accounting(1, 1, 128, 100, 8, causal_only=False)
         self.assertEqual(a["padding_macs"], (8 * 128 - 4 * 100) * 1024)
