@@ -9,8 +9,11 @@ from .full_engine import layout
 from .full_attention import batches
 
 
-def test_every_long_step():
-    m=Manifest(24,8192,1024)
+@pytest.mark.parametrize("outputs, steps, products, expected_pairs, macs", [
+    (1024,1048,114458048,55459616,1823609827885056), (96,120,13283264,6386720,1605370694860800)
+])
+def test_every_long_step(outputs,steps,products,expected_pairs,macs):
+    m=Manifest(24,8192,outputs)
     counts=Counter()
     for step,entries in enumerate(m.plan):
         slots=layout(entries,8192)
@@ -38,9 +41,11 @@ def test_every_long_step():
             m.take(i,"head",slots.head,len(slots.head))
         m.end(step)
     m.finish()
-    assert len(m.plan)==1048 and m.products==114458048
-    assert counts=={'qk':55459616,'pv':55459616}
-    assert sum(m.seen.values())==1823609827885056
+    assert len(m.plan)==steps and m.products==products
+    if outputs==96:
+        assert m.schedule=="c2bc0a2a2b024f2ce090f852095456b774b036bd51383a71da729ba64e003a14"
+    assert counts=={'qk':expected_pairs,'pv':expected_pairs}
+    assert sum(m.seen.values())==macs
 
 
 def test_missing_duplicate_or_tail():

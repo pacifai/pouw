@@ -1,5 +1,6 @@
 """CPU interoperability checks for the full-workload verifier workers."""
 
+import json
 import time
 from unittest.mock import patch
 
@@ -8,6 +9,7 @@ import pytest
 from miner_base.protocol import commitment_keys
 
 from pouw.upstream import CommittedProduct, EncodedMatrix, JobHeader, Target, WeightsKey
+from pouw.upstream.policy import _failures, policy_rejection
 from pouw.verifier.commitments import NO_HASH
 
 from .full_worker import Workers, _encode, _make_trees
@@ -69,6 +71,27 @@ def test_both_sources_and_failures():
             "invalid",
             "invalid",
         ]
+        # A root mismatch is a separate result, independent of numerical eligibility.
+        changed = bytearray(roots)
+        changed[32] ^= 1
+        changed[64] ^= 1
+        wrong_root = h.raw, (0, "pv"), a, b, bytes(changed), 0, 64, digest
+        got = workers.check(key.raw, [static, dy, wrong_root] + bad, diagnose=True)
+        assert [v[0] for v in got] == [
+            "match",
+            "match",
+            "roots",
+            "roots",
+            "invalid",
+            "invalid",
+            "mismatch",
+            "invalid",
+            "invalid",
+        ]
+        assert got[2][1] == "mismatched plane roots: A scales, B codes"
+        with patch("pouw.upstream.policy.diagnose_jackpot_policy_v4", None):
+            with pytest.raises(RuntimeError, match="missing V4"):
+                workers.check(key.raw, [static], diagnose=True)
     finally:
         workers.close()
 
@@ -92,6 +115,30 @@ def test_policy_rejection_requires_disclosed_zero_on_dense_only():
             (h.raw, (0, "qk"), a, b, roots, 0, 0, NO_HASH),
             (h.raw, (0, "pv"), a, b, roots, 0, 0, NO_HASH),
         ]
-        assert [v[0] for v in workers.check(key.raw, tasks)] == ["zero", "policy", "policy", "policy"]
+        original = workers.check(key.raw, tasks)
+        assert [v[0] for v in original] == ["zero", "policy", "policy", "policy"]
+        assert all(isinstance(v[1], str) for v in original)
+        explained = workers.check(key.raw, tasks, diagnose=True)
+        assert [(v[0], v[3]) for v in explained] == [(v[0], v[3]) for v in original]
+        detail = policy_rejection(proof, h)
+        assert all(v[1] == detail for v in explained)
+        assert json.loads(json.dumps(detail)) == detail
+        report = detail["report"]
+        assert detail["checks"] and detail["checks"] == [
+            line.strip().split(": ")[0] for line in report.splitlines() if ": fail " in line
+        ]
+        lines = report.splitlines()
+        lines[0] = "jackpot policy rejected (liveness (A))"
+        lines[1:] = [line.replace(": pass ", ": fail ") for line in lines[1:]]
+        assert len(_failures("\n".join(lines))) == 7
+        with pytest.raises(RuntimeError, match="incomplete"):
+            _failures(report.splitlines()[0])
+        with pytest.raises(RuntimeError, match="disagrees"):
+            _failures(report.replace(": fail ", ": pass "))
+        with pytest.raises(RuntimeError, match="unexpected"):
+            _failures(report.replace("liveness (A)", "different check"))
+        with patch("pouw.upstream.policy.diagnose_jackpot_policy_v4", side_effect=ValueError("broken API")):
+            with pytest.raises(RuntimeError, match="diagnostic failed"):
+                policy_rejection(proof, h)
     finally:
         workers.close()

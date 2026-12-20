@@ -142,7 +142,9 @@ def verdict(issued,arrived,work,metadata,checks):
 
 
 class Ledger:
-    def __init__(self,log,end,*,batch,length,outputs):
+    def __init__(self,log,end,*,batch,length,outputs,diagnostics=None):
+        self.diagnostics=diagnostics
+        self.capture_pv=diagnostics is not None
         self.log=log
         self.end=end
         self.length=length
@@ -263,15 +265,22 @@ class Ledger:
                       remaining=self.end-time.monotonic()))
         tasks=[]
         metadata=[]
+        observations=[]
+        if self.capture_pv:
+            from .pv_observe import describe, observe
         for j,indices in selected.items():
             s=self.window[j]
             tasks.extend(s.open(self.raw,indices))
+            if self.capture_pv:
+                observations.extend(describe(s,k,v) for k,v in indices.items())
             metadata.extend((j,k,v) for k,v in indices.items())
         torch.cuda.synchronize()
         built=time.time()
         self.window.clear()
-        checks=self.workers.check(self.key.raw,tasks)
+        checks=self.workers.check(self.key.raw,tasks,diagnose=self.capture_pv)
         report=verdict(self.issued,arrived,work,metadata,checks)
+        if self.capture_pv:
+            observe(self.diagnostics,self.seq,root,self.issued,observations,metadata,checks,tasks)
         self.audited.update(work)
         self.reports.append(report)
         self.log(dict(event="verdict",window=self.seq,first=self.first,last=self.last,

@@ -5,6 +5,7 @@ up to 128 aligned prefill queries. A group contains every bank for its
 query block. Only real causal positions enter the common softmax.
 """
 
+import math
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -173,9 +174,78 @@ def _value_basis(values, basis):
     return values.permute(0, 3, 2, 1).contiguous() @ basis
 
 
+@dataclass
+class PVSnapshot:
+    """Host copy of per-head bank mass and pre-pack RMS, independent of proof data."""
+
+    coords: tuple
+    values: torch.Tensor
+    ready: object = None
+
+    @classmethod
+    def capture(cls, layout, probs, a):
+        # Sum over each bank after global causal softmax. Use the actual
+        # value-rescaled, rotated BF16 operand to measure the packing input.
+        mass = probs.sum(-1, dtype=torch.float32).transpose(1, 2)
+        rms = torch.linalg.vector_norm(a, dim=-1, dtype=torch.float32) * (BLOCK**-0.5)
+        values = torch.stack((mass, rms), -1)
+        if values.shape != (layout.live, layout.tokens, 32, 2):
+            raise ValueError("PV evidence and diagnostics have different geometry")
+        if not values.is_cuda:
+            return cls(layout.coords, values)
+        dest = torch.empty_like(values, device="cpu", pin_memory=True)
+        dest.copy_(values, non_blocking=True)
+        ready = torch.cuda.Event()
+        ready.record()
+        return cls(layout.coords, dest, ready)
+
+    def metrics(self, idx, row):
+        if not 0 <= idx < self.values.size(0) or row < 0 or row % 4:
+            raise ValueError("invalid PV product or packed row")
+        # One opening covers all 32 heads of one query, regardless of
+        # which half of the output features its 64 columns select.
+        token = row // 4
+        offset = idx
+        for _, pos, count, first, banks in self.coords:
+            if offset < banks:
+                break
+            offset -= banks
+        else:
+            raise ValueError("PV product missing from launch coordinates")
+        if token >= count:
+            raise ValueError("PV diagnostic requested a padded query")
+        context = pos + token + 1
+        bank = first + offset
+        live = min(BLOCK, context - bank * BLOCK)
+        if live <= 0:
+            raise ValueError("PV diagnostic requested a masked bank")
+        if self.ready is not None and not self.ready.query():
+            raise RuntimeError("read PV diagnostics only after synchronizing the commitment")
+        masses, rms = self.values[idx, token].T.tolist()
+        if not all(0 <= x <= 1.0001 for x in masses) or not all(0 <= x < math.inf for x in rms):
+            raise ValueError("invalid PV diagnostic values")
+        mass = sum(masses) / len(masses)
+        cv = math.sqrt(sum((x - mass) ** 2 for x in masses) / len(masses)) / mass if mass else 0.0
+        return dict(
+            bank=bank,
+            context=context,
+            live_keys=live,
+            mass=mass,
+            relative_mass=mass * context / live,
+            min_mass=min(masses),
+            max_mass=max(masses),
+            zero_heads=masses.count(0.0),
+            mass_cv=cv,
+            min_rms=min(rms),
+            max_rms=max(rms),
+            floor_heads=sum(x < 2**-30 for x in rms),
+        )
+
+
 @lru_cache(maxsize=1)
 def _packer():
     from torch.utils.cpp_extension import load_inline
+
     from .fused_pack import _CPP, _CUDA
 
     # Each CUDA block operates inside exactly one sequence. Expand only
@@ -201,9 +271,9 @@ def _pack(a, b):
 
 
 def _recover(ready, windows, sa, sb):
-    from .request_attention import _correct, fused_recover
     from .fused_projections import _project
     from .hopper import left_projection, segments
+    from .request_attention import _correct, fused_recover
 
     batch, m, _ = ready.x.shape
     if batch <= 64:
@@ -280,6 +350,12 @@ class Source:
     codes: torch.Tensor
     scales: torch.Tensor
     copied: object
+    pv: PVSnapshot | None = None
+
+    def pv_metrics(self, idx, row):
+        if self.pv is None or self.mean is not None:
+            raise ValueError("no PV diagnostics captured for this product")
+        return self.pv.metrics(idx, row)
 
     def __call__(self, indices):
         if not indices or min(indices) < 0 or max(indices) >= self.pages.size(0):
@@ -306,7 +382,7 @@ class Source:
         return ac, asc, bc, bs
 
 
-def _retain(sink, p, i, name, layout, cache, pages, r, mean):
+def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
     if name == "qk":
         # The query is identical across a group's KV banks. Noising keys
         # remain independent, and the root check uses the chosen product.
@@ -324,10 +400,12 @@ def _retain(sink, p, i, name, layout, cache, pages, r, mean):
         ac, asc = copy(ac), copy(asc)
         copied = torch.cuda.Event()
         copied.record()
-    source = Source(cache, pages, layout.valid, p.pad, p.time, layout.owner, mean, ac, asc, copied)
+    source = Source(cache, pages, layout.valid, p.pad, p.time, layout.owner, mean, ac, asc, copied, pv)
     gpu = pages.nbytes + layout.valid.nbytes + layout.owner.nbytes + (mean.nbytes if mean is not None else 0)
     stored = sum(t.untyped_storage().nbytes() for t in (ac, asc))
     sizes = (gpu, stored) if copied is not None else (gpu + stored, 0)
+    if pv is not None:
+        sizes = (sizes[0], sizes[1] + pv.values.nbytes)
     sink.record(i, name, layout.coords, r, source, retained_bytes=sizes)
 
 
@@ -346,10 +424,11 @@ def _group(p, i, q, cache, tables, layout, sink):
     values, scales = _values(kv[..., 128:], live, p.pad)
     del kv
     a, b = _pv_inputs(probs, values, scales, p.time)
+    pv = PVSnapshot.capture(layout, probs, a) if getattr(sink, "capture_pv", False) else None
     del probs, values, scales
     ka = sink.keys(i, "pv", layout.coords, layout.padded)
     contributions, r = _packed(p, _padded(a, layout.padded), _padded(b, layout.padded), ka)
-    _retain(sink, p, i, "pv", layout, cache, pages, r, None)
+    _retain(sink, p, i, "pv", layout, cache, pages, r, None, pv)
     return layout.merge(contributions[:layout.live])
 
 

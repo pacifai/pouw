@@ -52,6 +52,49 @@ def test_last_decode_step():
     torch.testing.assert_close(out[0, 0, 0, 0], torch.tensor(1 / 9215))
 
 
+def test_uniform_pv_mass_across_ragged_queries():
+    entries = ((3, 129, 3, 2), (5, 255, 2, 4))
+    plan, = att._plans(entries, 512, 16, torch.device("cpu"))
+    probs = plan.probabilities(torch.zeros(plan.live, 32, 128, 128))
+    snap = att.PVSnapshot.capture(plan, probs, probs.transpose(1, 2).bfloat16())
+    assert snap.values.nbytes == 7 * 128 * 256
+    for idx, row, context, bank, live in (
+        (0, 0, 130, 0, 128), (1, 8, 132, 1, 4), (3, 0, 256, 1, 128), (6, 0, 257, 2, 1),
+    ):
+        r = snap.metrics(idx, row)
+        assert (r["context"], r["bank"], r["live_keys"]) == (context, bank, live)
+        assert r["mass"] == pytest.approx(live / context)
+        assert r["relative_mass"] == pytest.approx(1)
+        assert r["zero_heads"] == r["mass_cv"] == 0
+    for idx, row in [(-1, 0), (0, 2), (0, 12), (2, 4), (7, 0)]:
+        with pytest.raises(ValueError):
+            snap.metrics(idx, row)
+
+
+def test_pv_head_imbalance_and_zero_mass():
+    plan, = att._plans(((0, 256, 1, 2),), 256, 16, torch.device("cpu"))
+    scores = torch.zeros(3, 32, 1, 128)
+    scores[0, :16] = -torch.inf
+    scores[2] = -torch.inf
+    probs = plan.probabilities(scores)
+    scale = torch.ones(3, 128, 8)
+    scale[0, :, 4:] = 2
+    a, _ = att._pv_inputs(probs, torch.zeros(3, 128, 8, 128).bfloat16(), scale, torch.eye(128).bfloat16())
+    snap = att.PVSnapshot.capture(plan, probs, a)
+    probs.fill_(1)
+    a.fill_(1)
+    assert snap.values.nbytes == 3 * 256
+    r = snap.metrics(0, 0)
+    assert r["mass"] == 0.25 and r["relative_mass"] == 0.25 * 257 / 128
+    assert r["zero_heads"] == r["floor_heads"] == 16
+    assert r["min_mass"] == r["min_rms"] == 0
+    assert r["max_mass"] == 0.5 and r["mass_cv"] == 1
+    assert r["max_rms"] == pytest.approx(2 / 256)
+    empty = snap.metrics(2, 0)
+    assert empty["mass"] == empty["relative_mass"] == 0
+    assert empty["zero_heads"] == empty["floor_heads"] == 32
+
+
 def _test_planes(a, b):
     # Return BF16 operand vectors unchanged. CUDA packing is tested on device.
     ac = a.reshape(a.size(0), a.size(1), 8, 4, 128).transpose(2, 3).reshape(a.size(0), -1, 1024)
@@ -70,15 +113,24 @@ def _test_product(p, a, b, ka):
 class _Sink:
     length = 256
 
-    def __init__(self):
+    def __init__(self, capture_pv=False):
         self.retained = []
+        self.capture_pv = capture_pv
 
     def keys(self, layer, name, coords, padded):
         return torch.zeros((padded, 32), dtype=torch.uint8)
 
     def record(self, layer, name, coords, r, source, retained_bytes):
-        assert retained_bytes[0] > 0 and retained_bytes[1] == 0
         count = sum(g[-1] for g in coords)
+        tokens = 128 if coords[0][1] < self.length else 1
+        capture = self.capture_pv and name == "pv"
+        assert retained_bytes[0] > 0
+        assert retained_bytes[1] == (count * tokens * 256 if capture else 0)
+        if capture:
+            assert source.pv_metrics(0, 0)["context"] == coords[0][1] + 1
+        else:
+            with pytest.raises(ValueError):
+                source.pv_metrics(0, 0)
         indices = [count - 1, 0, count // 2]
         expected = tuple(x[indices].clone() for x in (r.codes, r.scales, *r.other[:2]))
         self.retained.append((indices, source, expected))
@@ -129,6 +181,14 @@ def test_mixed_global_softmax_and_reconstruction(monkeypatch):
     assert torch.isfinite(y).all() and y.shape == expected.shape
     assert (y.float() - expected).norm() / expected.norm() < 0.018
     assert len(sink.retained) == 6
+    captured = _Sink(capture_pv=True)
+    repeated = att.attend(
+        p, 0, module, q.flatten(1), k.flatten(1), v.flatten(1), table, torch.tensor(slots), entries, captured
+    )
+    assert torch.equal(y, repeated)
+    for (_, _, original), (_, _, after) in zip(sink.retained, captured.retained, strict=True):
+        for before, observed in zip(original, after, strict=True):
+            assert torch.equal(before, observed)
     # The scheduler later reorders rows and writes more tokens in the
     # previously unoccupied portions of partial cache pages.
     table.fill_(-1)

@@ -120,7 +120,7 @@ def _encode(key, shape, left, right, row, col):
     return base64.b64encode(b"".join(fields)).decode("ascii")
 
 
-def _verify(encoded, raw, header, shape, roots, row, col, digest, dynamic):
+def _verify(encoded, raw, header, shape, roots, row, col, digest, dynamic, *, diagnose=False):
     proof = Proof.decode(encoded)
     if (
         proof.shape != shape
@@ -131,15 +131,25 @@ def _verify(encoded, raw, header, shape, roots, row, col, digest, dynamic):
         or proof.is_moe
     ):
         return "invalid", "opening differs from picked statement"
-    if b"".join(proof.activation_roots + proof.weight_roots) != roots:
+    planes = proof.activation_roots + proof.weight_roots
+    if b"".join(planes) != roots:
+        if diagnose:
+            labels = ("A codes", "A scales", "B codes", "B scales")
+            bad = [labels[i] for i, root in enumerate(planes) if root != roots[i * 32 : (i + 1) * 32]]
+            return "roots", "mismatched plane roots: " + ", ".join(bad)
         return "roots", "opening differs from committed plane roots"
-    got, error = proof.tile_hash(JobHeader(header))
+    job = JobHeader(header)
+    got, error = proof.tile_hash(job)
     if error:
-        return "invalid", error[:240]
+        return "invalid", error if diagnose else error[:240]
     if got is None:
-        if digest == bytes(32) and not dynamic:
-            return "zero", "disclosed dense policy rejection"
-        return "policy", "inadmissible tile"
+        disclosed = digest == bytes(32) and not dynamic
+        state = "zero" if disclosed else "policy"
+        if diagnose:
+            from pouw.upstream.policy import policy_rejection
+
+            return state, policy_rejection(proof, job)
+        return state, "disclosed dense policy rejection" if disclosed else "inadmissible tile"
     return ("match", "") if got == digest else ("mismatch", "GPU and CPU digests differ")
 
 
@@ -152,7 +162,7 @@ def _matrix(data, ref):
 
 
 def _open_group(args):
-    directory, raw, fd, tasks = args
+    directory, raw, fd, tasks, diagnose = args
     with os.fdopen(fd.detach(), "rb") as f:
         data = np.memmap(f, dtype=np.uint8, mode="r")
     previous = None
@@ -179,7 +189,9 @@ def _open_group(args):
             encoded = _encode(raw, shape, left, right, row, col)
             submitted = time.time()
             size = len(encoded)
-            status, reason = _verify(encoded, raw, header, shape, roots, row, col, digest, b is not None)
+            status, reason = _verify(
+                encoded, raw, header, shape, roots, row, col, digest, b is not None, diagnose=diagnose
+            )
         except (ValueError, TypeError, OverflowError) as exc:
             previous = None
             status, reason = "invalid", str(exc)[:240]
@@ -225,7 +237,17 @@ class Workers:
         self.roots = dict(zip(self._index, values, strict=True))
         self._raw = raw
 
-    def check(self, key_raw, tasks):
+    def check(self, key_raw, tasks, *, diagnose=False):
+        """With diagnostics on, the reason for policy and zero includes all failed checks and the raw report."""
+        if diagnose:
+            # Detect a missing upstream binding even if every sampled opening matches.
+            try:
+                from pouw.upstream import policy
+            except ImportError as exc:
+                raise RuntimeError("could not load the V4 policy diagnostic") from exc
+
+            if not callable(policy.diagnose_jackpot_policy_v4):
+                raise RuntimeError("missing V4 policy diagnostic")
         self.prepare(key_raw)
         items = list(tasks)
         results = [None] * len(items)
@@ -258,7 +280,7 @@ class Workers:
             # A group can reuse one opening's trees for adjacent picks.
             work.sort(key=lambda t: (-t[3][2], t[3][0]))
             chunks = [
-                (self._dir.name, self._raw, DupFd(shared.fileno()), work[start : start + 16])
+                (self._dir.name, self._raw, DupFd(shared.fileno()), work[start : start + 16], diagnose)
                 for start in range(0, len(work), 16)
             ]
             for group in self._pool.map(_open_group, chunks):

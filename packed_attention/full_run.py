@@ -7,12 +7,12 @@ import subprocess
 import sys
 import time
 
-GEOMETRY={"smoke":(4,256,5),"long":(24,8192,1024)}
+GEOMETRY={"smoke":(4,256,5),"long":(24,8192,1024),"pv96":(24,8192,96)}
 
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("--suite",choices=["full-long"])
+    parser.add_argument("--suite",choices=["full-long","pv-diagnostic"],default="full-long")
     parser.add_argument("--model",required=True)
     parser.add_argument("--out",type=Path,required=True)
     parser.add_argument("--seconds",type=float)
@@ -23,13 +23,14 @@ def main():
     if not args.child:
         args.out.mkdir(exist_ok=True,parents=True)
         end=time.monotonic()+args.seconds-30
-        for name in GEOMETRY:
-            marker=Path("/root")/f"full-{name}-finished"
+        stages=("smoke","pv96") if args.suite=="pv-diagnostic" else ("smoke","long")
+        for name in stages:
+            marker=Path("/root")/f"{args.suite}-{name}-finished"
             if marker.is_file():
                 print("Finished in prior attempt:",name,flush=True)
                 continue
             path=args.out/f"{time.time_ns()}.jsonl"
-            subprocess.run([sys.executable,"-u","-m","packed_attention.full_run","--child",name,
+            subprocess.run([sys.executable,"-u","-m","packed_attention.full_run","--child",name,"--suite",args.suite,
                             "--model",args.model,"--out",str(path),"--end",str(end)],check=True)
             last=json.loads(path.read_text().splitlines()[-1])
             if last["event"]!="complete":
@@ -54,7 +55,10 @@ def main():
     cfg=dict(batch=b,length=l,outputs=g)
     log(dict(event="start",pin=pin,gpu=torch.cuda.get_device_name(),cuda=torch.version.cuda,
              torch=str(torch.__version__),remaining=args.end-time.monotonic(),**cfg))
-    sink=Ledger(log,args.end,**cfg)
+    diagnostics=args.out.with_suffix(".observations.ndjson") if args.suite=="pv-diagnostic" else None
+    if diagnostics is not None:
+        diagnostics.touch(exist_ok=False)
+    sink=Ledger(log,args.end,diagnostics=diagnostics,**cfg)
     try:
         info=serve(args.model,sink,log,**cfg)
         if info["schedule"]!=sink.plan.schedule:
