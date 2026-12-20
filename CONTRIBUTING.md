@@ -51,6 +51,7 @@ them.
 | `runpod/record.py` | Rents an H100, records a session, and releases the pod |
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
 | `docker/` | The image that builds upstream's proof library and Python packages, and runs the tests |
+| [`docs/benchmarks/2026-12/`](docs/benchmarks/2026-12/README.md) | Inference measurements, experiment revisions and offline consistency checks |
 | `docs/decisions/` | Architecture decision records |
 | `.github/` | The CI workflow, which builds the test image and runs the tests and the linter, and the code owners |
 

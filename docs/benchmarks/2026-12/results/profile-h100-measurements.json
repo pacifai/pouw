@@ -1,0 +1,2300 @@
+{
+  "attempts": [
+    {
+      "attempt": 1,
+      "exit_code": 0,
+      "finished_at": 1797707022.740902,
+      "stage": "setup",
+      "started_at": 1797706881.112736,
+      "timeout_s": 720
+    },
+    {
+      "attempt": 1,
+      "exit_code": 0,
+      "finished_at": 1797707727.999748,
+      "stage": "benchmark",
+      "started_at": 1797707026.893601,
+      "timeout_s": 977
+    }
+  ],
+  "changes": {
+    "after_gap_s": 2.365217122947797,
+    "after_vs_pearl": 0.10372750177218304,
+    "before_gap_s": 3.923650942975655,
+    "before_vs_pearl": 0.17207321314911606,
+    "saved_s": 1.558433820027858,
+    "saved_vs_reference": 0.058311810738599035,
+    "share_gap_removed": 0.397189720155371
+  },
+  "elapsed_seconds": 898.680161,
+  "estimated_gpu_usd": 1.0958905296638888,
+  "events": [
+    {
+      "child": null,
+      "cuda": "13.0",
+      "event": "start",
+      "gpu": "NVIDIA H100 80GB HBM3",
+      "pin": "9785d90bd4d98a52b804d4438328bff6d6ebfc1d",
+      "torch": "2.13.0+cu130",
+      "ts": 1797707032.8785167
+    },
+    {
+      "child": "stock",
+      "event": "loading",
+      "revision": "a2856192dd7c25b842431f39c179a6c2c2f627d1",
+      "ts": 1797707037.3983078,
+      "vllm": "0.28.0"
+    },
+    {
+      "child": "stock",
+      "event": "prompts",
+      "full": [
+        "ebcb28a8112d9a3f369fbb04ca8b2cb59a17a7d225941c70f678c826c7e91d36",
+        "d436c4cc7a301df3ce56a39157e4dba994d76f63933785f068371c88f33f35d4",
+        "a711cdc74715355e1583c89a47dda3e4a39ee6cfbc70207cbb7e4bf106032948",
+        "725a24d5aaeca08b9d2524f455e53b273772c2ec4e5eac2f6fb85034a999de71",
+        "b15b050ebcf097c197dbfa73d654eaae938699529e9d3476b1c11ead9b8bfb45",
+        "7292a78879083c4a18252a146ab21d7d55d92e051a7e74812b6304be9191c7e8",
+        "ab5deb24bf7e24ea09c6701271a3ed0bc25df0baa1237d8cb3256be5eebba9e6",
+        "ee502e7559f3441e6a3cb926e8976e3fbc19bc4e40b290e5ba38b540b06a80ac",
+        "2f4e9af663ae5e77ba956e727bf749b53f7013274db43d7228e04f7cdd9b730d",
+        "28229015d5f1ea7a9dff0d805cd3b7ecd9481e3e9b86f81bd5975a3ebf949e4d",
+        "35428c7ebb2d3d199ec7ebf2abb30588ef4cd4fbd29484ea3a8f3081a096e0d8",
+        "10647448d98c9eb53e9c1925ef40be8443e3970d9e16390d49a080e5636df9b8",
+        "20df6385e6ed98788b904c2fb8792e3d81fbe6922b1d48aabc0e30bd9a4baaf1",
+        "82a9ea954485adfc9cbf561ed016df01fb6357ff1ae78d23f3093d765a628119",
+        "b11c5efcf07902c2c909eed51653f355c3c8399c9dd6254ec3082f5590c04aea",
+        "513fa015b9c60df56f516f0a679d15ae4279b54ebf36d4d38a17c25669d4893a",
+        "d483ab10650c1f6ad33da108bedba1346b517a1b3f65bdf2a927282f3f3aab6c",
+        "3b0c5a753b5773eac5b6132018478d59b3f9cb3807331d3f9230b225c2dd5678",
+        "e77619dd841bc6b1164a6a18b70fa32bfcf61e6726236129680ba52b1760666a",
+        "68bf02f6a515b0660a79c2142155429dd15ff1d420b96f7cc69177d55df85a91",
+        "3e8864003841ec19470ec0811cfb89f45fdfcbca8a4ba99c03692e3aa9e86800",
+        "e95b8175ed1143eda2e63709363b2d42ddb45c8747430356890dae71a7b3563b",
+        "4e95102304d5348144f9b0b4f366b95356c321d9089aeadfeebabc903f1b072e",
+        "daf18dc573be234d4d43e5dc02a6f610e09febd0547c9691cc9f05b0457864e8"
+      ],
+      "hashes": [
+        "42413106bc53d92cce501778870976e6355f25116645588870f58001c3eb3652",
+        "7ad6d128e324a106d45eb9bb4882c89740b002695d9bb9bb76cc8597eef1271e",
+        "cf7f716650c60c9b79a6ca716a67d113da43b92079186239c867044e6055682a",
+        "261be4818aef72a4b3db20edf68bfe68ec574d631858dbeaaa9caf54b7413d3c",
+        "98aa59dcc93f1a204a6bb98eb97efcfc9de5f9772fb6fbb0a622829b775d855a",
+        "81ec6c7e9440f5e7a6d65b529f0db05024bbe89fc61f150fa10f88ceeb96b00d",
+        "363307dcfbf8da19520cd39d49a9a62a0b731e7a5e613cba92f3f94be67bb2dd",
+        "89463b8047ba3bffd68b7278c3ea5ed0f309a725a4b481f907554fd70b4929e4",
+        "607073ec4cbcc23a902130851b80f85a7cd3ae6a6f7cba2cb9bd30153a8db681",
+        "ee5dcbb1ca7016efc5b0850aeb1194f1c0976829c5214866b2001d29aacc1a53",
+        "68268c575044affc62d8321fff333fa6a9b8059de237a1d78e9c7632196c464b",
+        "f9be811f37b2309e13f1e865067fec8d538ba0cdc3349c418044f5678c134227",
+        "bc3cb770c9787c178998228f7a352b04c9c26fdb72d1d0bb9a78021a06cbe6af",
+        "28f66112cb9064048c7875ec1788a63ff6dd4a58cd73f6f71a4f94e9463979dd",
+        "5f47286009b02e0a7118d071a7c2650b773a452261060a7731478ef3f8908917",
+        "0ab38f70c71e1138cf68879beb95da5ee0ae99690a45a46bed94988c6e377607",
+        "8c821f012a11ed9d6633f278f19632d934e0f71103f2c048b87ed65895edd4e3",
+        "c60f10187bc4ac42283fdf87ed0f0f7d85f2c871f4477d0cd007f3537559ee87",
+        "eb66cdea2648547216fdb460d3854c350e18ad3bc045769a33578c7ac1d1ec51",
+        "31df42597318f2ec203c4c3f7b066407b766991867f0c5fc53cf6ad833f21e00",
+        "bcae437fb092074264b60ed2b7ad351f25fa2e21079eba63d64fc21e1b25700c",
+        "8e12656708cd6585c528577049c06bcbe4cbe7eeb62e189dba9376e6f3e7a54f",
+        "83a5ed7a8b7c8d7ee3b976e63fee2d5db0653e75b0776d61ac77033a3cb57345",
+        "98a359147d61a4e61dad0adf78f1fcafc4806de5c7b5f68ef775faedd7d6fe4c"
+      ],
+      "ts": 1797707240.5856678
+    },
+    {
+      "child": "stock",
+      "event": "trial",
+      "kind": "warm",
+      "left": 739.2637511286885,
+      "mode": "pearl",
+      "outputs": 5,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707240.6110623
+    },
+    {
+      "child": "stock",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 3758096384,
+            "gate_up_proj": 7516192768,
+            "o_proj": 1073741824,
+            "qkv_proj": 1610612736
+          },
+          "covered": 13958643712,
+          "fraction": 0.12050603118564283,
+          "total": 115833569280
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 46175730270208,
+            "gate_up_proj": 92351460540416,
+            "o_proj": 13193065791488,
+            "qkv_proj": 19789598687232
+          },
+          "covered": 171509855289344,
+          "fraction": 0.8665751320455917,
+          "total": 197916890234880
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 46179488366592,
+            "gate_up_proj": 92358976733184,
+            "o_proj": 13194139533312,
+            "qkv_proj": 19791209299968
+          },
+          "covered": 171523813933056,
+          "fraction": 0.8661387402956726,
+          "total": 198032723804160
+        }
+      },
+      "declined": {},
+      "event": "warm",
+      "mode": "pearl",
+      "outputs": 5,
+      "overlap": false,
+      "physical_projection_rows": 3145728,
+      "projection_calls": 384,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 3,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 5,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 4,
+        "mixed_prefill": 16384,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 0.7194350291974843,
+      "slots_busy": 118,
+      "step_seconds": {
+        "decode_full": 0.018856987822800875,
+        "decode_tail": 0.05723280040547252,
+        "mixed": 0.4182838066481054,
+        "prefill": 0.2048687213100493
+      },
+      "steps": {
+        "decode_full": 1,
+        "decode_tail": 3,
+        "mixed": 3,
+        "prefill": 1
+      },
+      "ts": 1797707241.3325825
+    },
+    {
+      "child": "stock",
+      "event": "trial",
+      "kind": "trace",
+      "left": 738.5418609105982,
+      "mode": "pearl",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707241.332952
+    },
+    {
+      "child": "stock",
+      "counts": {
+        "mixed.commit": 2944,
+        "mixed.encode": 2944,
+        "mixed.gemm": 2944,
+        "mixed.noise_left": 2944,
+        "mixed.other": 2944,
+        "prefill.commit": 128,
+        "prefill.encode": 128,
+        "prefill.gemm": 128,
+        "prefill.noise_left": 128,
+        "prefill.other": 128
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "trace",
+      "mode": "pearl",
+      "outputs": 28,
+      "overlap": false,
+      "physical_projection_rows": 25165824,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 5.496006612665951,
+      "slots_busy": 808,
+      "stages_ms": {
+        "mixed.commit": 398.8947200626135,
+        "mixed.encode": 198.81628815829754,
+        "mixed.gemm": 2262.130656197667,
+        "mixed.noise_left": 321.39264010638,
+        "mixed.other": 9.202816121280193,
+        "prefill.commit": 16.73830407112837,
+        "prefill.encode": 8.644735984504223,
+        "prefill.gemm": 96.3217602968216,
+        "prefill.noise_left": 13.279295973479748,
+        "prefill.other": 0.3935360077302903
+      },
+      "step_seconds": {
+        "decode_full": 0.050050072837620974,
+        "decode_tail": 0.4155262797139585,
+        "mixed": 4.753157010767609,
+        "prefill": 0.1969702593050897
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707246.837943
+    },
+    {
+      "child": "stock",
+      "event": "trial",
+      "kind": "timing",
+      "left": 733.0365280797705,
+      "mode": "pearl",
+      "outputs": 1024,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707246.8382838
+    },
+    {
+      "child": "stock",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "pearl",
+      "outputs": 1024,
+      "overlap": false,
+      "physical_projection_rows": 25165824,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 22.595149762928486,
+      "slots_busy": 1384,
+      "step_seconds": {
+        "decode_full": 17.247205059509724,
+        "decode_tail": 0.40288616018369794,
+        "mixed": 4.73085224442184,
+        "prefill": 0.19874295219779015
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707269.4434528
+    },
+    {
+      "child": "stock",
+      "event": "trial",
+      "kind": "timing",
+      "left": 710.4310131999664,
+      "mode": "pearl",
+      "outputs": 1024,
+      "overlap": false,
+      "rep": 1,
+      "ts": 1797707269.4437995
+    },
+    {
+      "child": "stock",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "pearl",
+      "outputs": 1024,
+      "overlap": false,
+      "physical_projection_rows": 25165824,
+      "projection_calls": 3072,
+      "rep": 1,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 23.009286525193602,
+      "slots_busy": 1697,
+      "step_seconds": {
+        "decode_full": 17.665176858194172,
+        "decode_tail": 0.40653692837804556,
+        "mixed": 4.721500352490693,
+        "prefill": 0.1998172509483993
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707292.463303
+    },
+    {
+      "child": "stock",
+      "event": "role_complete",
+      "ts": 1797707292.4637568
+    },
+    {
+      "child": null,
+      "counts": {
+        "polls": 216
+      },
+      "event": "gateway",
+      "ts": 1797707294.8790019
+    },
+    {
+      "child": "custom",
+      "event": "loading",
+      "revision": "a2856192dd7c25b842431f39c179a6c2c2f627d1",
+      "ts": 1797707298.5167837,
+      "vllm": "0.28.0"
+    },
+    {
+      "child": "custom",
+      "event": "prompts",
+      "full": [
+        "ebcb28a8112d9a3f369fbb04ca8b2cb59a17a7d225941c70f678c826c7e91d36",
+        "d436c4cc7a301df3ce56a39157e4dba994d76f63933785f068371c88f33f35d4",
+        "a711cdc74715355e1583c89a47dda3e4a39ee6cfbc70207cbb7e4bf106032948",
+        "725a24d5aaeca08b9d2524f455e53b273772c2ec4e5eac2f6fb85034a999de71",
+        "b15b050ebcf097c197dbfa73d654eaae938699529e9d3476b1c11ead9b8bfb45",
+        "7292a78879083c4a18252a146ab21d7d55d92e051a7e74812b6304be9191c7e8",
+        "ab5deb24bf7e24ea09c6701271a3ed0bc25df0baa1237d8cb3256be5eebba9e6",
+        "ee502e7559f3441e6a3cb926e8976e3fbc19bc4e40b290e5ba38b540b06a80ac",
+        "2f4e9af663ae5e77ba956e727bf749b53f7013274db43d7228e04f7cdd9b730d",
+        "28229015d5f1ea7a9dff0d805cd3b7ecd9481e3e9b86f81bd5975a3ebf949e4d",
+        "35428c7ebb2d3d199ec7ebf2abb30588ef4cd4fbd29484ea3a8f3081a096e0d8",
+        "10647448d98c9eb53e9c1925ef40be8443e3970d9e16390d49a080e5636df9b8",
+        "20df6385e6ed98788b904c2fb8792e3d81fbe6922b1d48aabc0e30bd9a4baaf1",
+        "82a9ea954485adfc9cbf561ed016df01fb6357ff1ae78d23f3093d765a628119",
+        "b11c5efcf07902c2c909eed51653f355c3c8399c9dd6254ec3082f5590c04aea",
+        "513fa015b9c60df56f516f0a679d15ae4279b54ebf36d4d38a17c25669d4893a",
+        "d483ab10650c1f6ad33da108bedba1346b517a1b3f65bdf2a927282f3f3aab6c",
+        "3b0c5a753b5773eac5b6132018478d59b3f9cb3807331d3f9230b225c2dd5678",
+        "e77619dd841bc6b1164a6a18b70fa32bfcf61e6726236129680ba52b1760666a",
+        "68bf02f6a515b0660a79c2142155429dd15ff1d420b96f7cc69177d55df85a91",
+        "3e8864003841ec19470ec0811cfb89f45fdfcbca8a4ba99c03692e3aa9e86800",
+        "e95b8175ed1143eda2e63709363b2d42ddb45c8747430356890dae71a7b3563b",
+        "4e95102304d5348144f9b0b4f366b95356c321d9089aeadfeebabc903f1b072e",
+        "daf18dc573be234d4d43e5dc02a6f610e09febd0547c9691cc9f05b0457864e8"
+      ],
+      "hashes": [
+        "42413106bc53d92cce501778870976e6355f25116645588870f58001c3eb3652",
+        "7ad6d128e324a106d45eb9bb4882c89740b002695d9bb9bb76cc8597eef1271e",
+        "cf7f716650c60c9b79a6ca716a67d113da43b92079186239c867044e6055682a",
+        "261be4818aef72a4b3db20edf68bfe68ec574d631858dbeaaa9caf54b7413d3c",
+        "98aa59dcc93f1a204a6bb98eb97efcfc9de5f9772fb6fbb0a622829b775d855a",
+        "81ec6c7e9440f5e7a6d65b529f0db05024bbe89fc61f150fa10f88ceeb96b00d",
+        "363307dcfbf8da19520cd39d49a9a62a0b731e7a5e613cba92f3f94be67bb2dd",
+        "89463b8047ba3bffd68b7278c3ea5ed0f309a725a4b481f907554fd70b4929e4",
+        "607073ec4cbcc23a902130851b80f85a7cd3ae6a6f7cba2cb9bd30153a8db681",
+        "ee5dcbb1ca7016efc5b0850aeb1194f1c0976829c5214866b2001d29aacc1a53",
+        "68268c575044affc62d8321fff333fa6a9b8059de237a1d78e9c7632196c464b",
+        "f9be811f37b2309e13f1e865067fec8d538ba0cdc3349c418044f5678c134227",
+        "bc3cb770c9787c178998228f7a352b04c9c26fdb72d1d0bb9a78021a06cbe6af",
+        "28f66112cb9064048c7875ec1788a63ff6dd4a58cd73f6f71a4f94e9463979dd",
+        "5f47286009b02e0a7118d071a7c2650b773a452261060a7731478ef3f8908917",
+        "0ab38f70c71e1138cf68879beb95da5ee0ae99690a45a46bed94988c6e377607",
+        "8c821f012a11ed9d6633f278f19632d934e0f71103f2c048b87ed65895edd4e3",
+        "c60f10187bc4ac42283fdf87ed0f0f7d85f2c871f4477d0cd007f3537559ee87",
+        "eb66cdea2648547216fdb460d3854c350e18ad3bc045769a33578c7ac1d1ec51",
+        "31df42597318f2ec203c4c3f7b066407b766991867f0c5fc53cf6ad833f21e00",
+        "bcae437fb092074264b60ed2b7ad351f25fa2e21079eba63d64fc21e1b25700c",
+        "8e12656708cd6585c528577049c06bcbe4cbe7eeb62e189dba9376e6f3e7a54f",
+        "83a5ed7a8b7c8d7ee3b976e63fee2d5db0653e75b0776d61ac77033a3cb57345",
+        "98a359147d61a4e61dad0adf78f1fcafc4806de5c7b5f68ef775faedd7d6fe4c"
+      ],
+      "ts": 1797707344.7030451
+    },
+    {
+      "blocks": 32,
+      "child": "custom",
+      "event": "prepared",
+      "ts": 1797707416.256623
+    },
+    {
+      "child": "custom",
+      "count": 1,
+      "event": "integer_weights",
+      "first": [
+        14049
+      ],
+      "name": "gate_up",
+      "tag": 70,
+      "ts": 1797707416.4494991
+    },
+    {
+      "blocks": 64,
+      "child": "custom",
+      "event": "prepared",
+      "ts": 1797707416.6323001
+    },
+    {
+      "child": "custom",
+      "count": 1,
+      "event": "integer_weights",
+      "first": [
+        4537
+      ],
+      "name": "qkv",
+      "tag": 132,
+      "ts": 1797707416.8804412
+    },
+    {
+      "blocks": 96,
+      "child": "custom",
+      "event": "prepared",
+      "ts": 1797707416.9525945
+    },
+    {
+      "blocks": 128,
+      "child": "custom",
+      "event": "prepared",
+      "ts": 1797707417.272088
+    },
+    {
+      "blocks": 128,
+      "bytes": 64605060608,
+      "child": "custom",
+      "event": "ready",
+      "job_count": 36992,
+      "ts": 1797707417.2726326
+    },
+    {
+      "bytes": 64713543168,
+      "child": "custom",
+      "event": "keys_ready",
+      "ts": 1797707428.2424872
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "warm",
+      "left": 551.6168560078368,
+      "mode": "reference",
+      "outputs": 5,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707428.2579584
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 3758096384,
+            "gate_up_proj": 7516192768,
+            "o_proj": 1073741824,
+            "qkv_proj": 1610612736
+          },
+          "covered": 13958643712,
+          "fraction": 0.12050603118564283,
+          "total": 115833569280
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 46175730270208,
+            "gate_up_proj": 92351460540416,
+            "o_proj": 13193065791488,
+            "qkv_proj": 19789598687232
+          },
+          "covered": 171509855289344,
+          "fraction": 0.8665751320455917,
+          "total": 197916890234880
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 46179488366592,
+            "gate_up_proj": 92358976733184,
+            "o_proj": 13194139533312,
+            "qkv_proj": 19791209299968
+          },
+          "covered": 171523813933056,
+          "fraction": 0.8661387402956726,
+          "total": 198032723804160
+        }
+      },
+      "declined": {},
+      "event": "warm",
+      "mode": "reference",
+      "outputs": 5,
+      "overlap": false,
+      "physical_projection_rows": 3194880,
+      "projection_calls": 384,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 3,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 5,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 4,
+        "mixed_prefill": 16384,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 28.799262539949268,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.020389835815876722,
+        "decode_tail": 0.043671065010130405,
+        "mixed": 19.007768058218062,
+        "prefill": 9.712043504230678
+      },
+      "steps": {
+        "decode_full": 1,
+        "decode_tail": 3,
+        "mixed": 3,
+        "prefill": 1
+      },
+      "ts": 1797707457.0606773
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "trace",
+      "left": 522.8138302126899,
+      "mode": "reference",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707457.0609822
+    },
+    {
+      "child": "custom",
+      "counts": {
+        "mixed.commit_noise": 2944,
+        "mixed.concat": 2944,
+        "mixed.encode": 2944,
+        "mixed.gather": 2944,
+        "mixed.gemm": 2944,
+        "mixed.left": 2944,
+        "mixed.qkv_or_cast": 2944,
+        "mixed.restore": 2944,
+        "mixed.rotate": 2944,
+        "mixed.separate_decode": 2944,
+        "prefill.commit_noise": 128,
+        "prefill.encode": 128,
+        "prefill.gather": 128,
+        "prefill.gemm": 128,
+        "prefill.left": 128,
+        "prefill.qkv_or_cast": 128,
+        "prefill.restore": 128,
+        "prefill.rotate": 128
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "trace",
+      "mode": "reference",
+      "outputs": 28,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 9.251878811977804,
+      "slots_busy": 0,
+      "stages_ms": {
+        "mixed.commit_noise": 862.8165445923805,
+        "mixed.concat": 367.04243221506476,
+        "mixed.encode": 207.85238402336836,
+        "mixed.gather": 243.8585279621184,
+        "mixed.gemm": 2709.140061020851,
+        "mixed.left": 665.0880638509989,
+        "mixed.qkv_or_cast": 135.24659194680862,
+        "mixed.restore": 378.9448636583984,
+        "mixed.rotate": 973.0523197501898,
+        "mixed.separate_decode": 480.74172757565975,
+        "prefill.commit_noise": 36.659904047846794,
+        "prefill.encode": 9.131040040403605,
+        "prefill.gather": 0.4009600046556443,
+        "prefill.gemm": 117.19344013929367,
+        "prefill.left": 28.477791979908943,
+        "prefill.qkv_or_cast": 5.816031975438818,
+        "prefill.restore": 0.39097600639797747,
+        "prefill.rotate": 41.78281618654728
+      },
+      "step_seconds": {
+        "decode_full": 0.0600111517123878,
+        "decode_tail": 0.45800415240228176,
+        "mixed": 8.317675987258554,
+        "prefill": 0.2914540278725326
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707466.3256388
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 513.5487297386862,
+      "mode": "reference",
+      "outputs": 1024,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707466.3260822
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "reference",
+      "outputs": 1024,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 26.71417095931247,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 17.811785289552063,
+        "decode_tail": 0.3583340640179813,
+        "mixed": 8.238873863127083,
+        "prefill": 0.28892052406445146
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707493.05436
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "audit",
+      "left": 486.81997989770025,
+      "mode": "join",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707493.0548394
+    },
+    {
+      "child": "custom",
+      "compared_bytes": {
+        "codes": 169793814528,
+        "hashes": 34285289472,
+        "output": 541165879296,
+        "owners": 6377472,
+        "scales": 42448453632
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "decode_equal": [
+        2944,
+        2944,
+        2944,
+        2944
+      ],
+      "equal": {
+        "codes": 3072,
+        "hashes": 3072,
+        "output": 3072,
+        "owners": 3072,
+        "scales": 3072
+      },
+      "event": "audit",
+      "mode": "join",
+      "outputs": 28,
+      "overlap": false,
+      "passed": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 16.76891190512106,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.05206742091104388,
+        "decode_tail": 0.3563273954205215,
+        "mixed": 15.687297442462295,
+        "prefill": 0.6644645291380584
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707509.9036772
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "trace",
+      "left": 469.9698449289426,
+      "mode": "join",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707509.9049683
+    },
+    {
+      "child": "custom",
+      "counts": {
+        "mixed.commit_noise": 2944,
+        "mixed.encode": 2944,
+        "mixed.gemm": 2944,
+        "mixed.join": 2944,
+        "mixed.left": 2944,
+        "mixed.qkv_or_cast": 2944,
+        "mixed.rotate": 2944,
+        "mixed.separate_decode": 2944,
+        "prefill.commit_noise": 128,
+        "prefill.encode": 128,
+        "prefill.gemm": 128,
+        "prefill.join": 128,
+        "prefill.left": 128,
+        "prefill.qkv_or_cast": 128,
+        "prefill.rotate": 128
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "trace",
+      "mode": "join",
+      "outputs": 28,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 8.158893919084221,
+      "slots_busy": 0,
+      "stages_ms": {
+        "mixed.commit_noise": 865.6590402424335,
+        "mixed.encode": 209.75487986952066,
+        "mixed.gemm": 2704.7858262062073,
+        "mixed.join": 362.2621117681265,
+        "mixed.left": 667.6515196561813,
+        "mixed.qkv_or_cast": 8.807296143844724,
+        "mixed.rotate": 790.093887463212,
+        "mixed.separate_decode": 481.3672958314419,
+        "prefill.commit_noise": 36.952799916267395,
+        "prefill.encode": 9.201856020838022,
+        "prefill.gemm": 116.9993277490139,
+        "prefill.join": 2.5760640259832144,
+        "prefill.left": 28.747552052140236,
+        "prefill.qkv_or_cast": 0.38768000714480877,
+        "prefill.rotate": 34.05187202990055
+      },
+      "step_seconds": {
+        "decode_full": 0.053703506011515856,
+        "decode_tail": 0.3399398294277489,
+        "mixed": 7.386901563033462,
+        "prefill": 0.27964696381241083
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707518.0724206
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 461.8019811697304,
+      "mode": "join",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707518.0728312
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "join",
+      "outputs": 28,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 7.9992233561351895,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.05195076111704111,
+        "decode_tail": 0.339081690646708,
+        "mixed": 7.320482214447111,
+        "prefill": 0.2791271018795669
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707526.080302
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "audit",
+      "left": 453.79414698900655,
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707526.0806646
+    },
+    {
+      "child": "custom",
+      "compared_bytes": {
+        "codes": 169793814528,
+        "hashes": 34285289472,
+        "output": 541165879296,
+        "owners": 6377472,
+        "scales": 42448453632
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "decode_equal": [
+        2944,
+        2944,
+        2944,
+        2944
+      ],
+      "equal": {
+        "codes": 3072,
+        "hashes": 3072,
+        "output": 3072,
+        "owners": 3072,
+        "scales": 3072
+      },
+      "event": "audit",
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": false,
+      "passed": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 16.540277073625475,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.05194286769255996,
+        "decode_tail": 0.3371156854555011,
+        "mixed": 15.241334719583392,
+        "prefill": 0.9011553479358554
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707542.6860628
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "trace",
+      "left": 437.18767542764544,
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707542.6871371
+    },
+    {
+      "child": "custom",
+      "counts": {
+        "mixed.commit_noise": 2944,
+        "mixed.encode": 2944,
+        "mixed.gemm": 2944,
+        "mixed.join": 2944,
+        "mixed.left": 2944,
+        "mixed.qkv_or_cast": 2944,
+        "mixed.rotate": 2944,
+        "mixed.separate_decode": 2944,
+        "prefill.commit_noise": 128,
+        "prefill.encode": 128,
+        "prefill.gemm": 128,
+        "prefill.join": 128,
+        "prefill.left": 128,
+        "prefill.qkv_or_cast": 128,
+        "prefill.rotate": 128
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "trace",
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 7.709526946302503,
+      "slots_busy": 0,
+      "stages_ms": {
+        "mixed.commit_noise": 870.428383603692,
+        "mixed.encode": 207.69622379913926,
+        "mixed.gemm": 2707.5257954895496,
+        "mixed.join": 362.1695356965065,
+        "mixed.left": 672.0653764903545,
+        "mixed.qkv_or_cast": 8.622720122570172,
+        "mixed.rotate": 340.3728000447154,
+        "mixed.separate_decode": 482.89868752658367,
+        "prefill.commit_noise": 37.58233591914177,
+        "prefill.encode": 8.998816039413214,
+        "prefill.gemm": 116.85417577624321,
+        "prefill.join": 2.5825280172284693,
+        "prefill.left": 29.27859202027321,
+        "prefill.qkv_or_cast": 0.38720000721514225,
+        "prefill.rotate": 15.016608040779829
+      },
+      "step_seconds": {
+        "decode_full": 0.05246395664289594,
+        "decode_tail": 0.33411311637610197,
+        "mixed": 6.9552832576446235,
+        "prefill": 0.26205496909096837
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707550.405059
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 429.46934519102797,
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": false,
+      "rep": 0,
+      "ts": 1797707550.4054666
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 7.5558021808974445,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.05203869426622987,
+        "decode_tail": 0.3421909036114812,
+        "mixed": 6.888801141176373,
+        "prefill": 0.26029665721580386
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707557.9699416
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "audit",
+      "left": 421.9044945058413,
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": true,
+      "rep": 0,
+      "ts": 1797707557.9703174
+    },
+    {
+      "child": "custom",
+      "compared_bytes": {
+        "codes": 169793814528,
+        "hashes": 34285289472,
+        "output": 541165879296,
+        "owners": 6377472,
+        "scales": 42448453632
+      },
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "decode_equal": [
+        2944,
+        2944,
+        2944,
+        2944
+      ],
+      "equal": {
+        "codes": 3072,
+        "hashes": 3072,
+        "output": 3072,
+        "owners": 3072,
+        "scales": 3072
+      },
+      "event": "audit",
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": true,
+      "passed": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 16.176590889226645,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.05202115420252085,
+        "decode_tail": 0.34287675376981497,
+        "mixed": 15.223236584104598,
+        "prefill": 0.5494178300723433
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707574.2115798
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 405.662013520021,
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": true,
+      "rep": 0,
+      "ts": 1797707574.2127988
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.2833238480014104,
+          "total": 6256966238208
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.8632343616466437,
+          "total": 1589592088117248
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "rotate",
+      "outputs": 28,
+      "overlap": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 72,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 7.332921888679266,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 0.051977233961224556,
+        "decode_tail": 0.3344558463431895,
+        "mixed": 6.676927905995399,
+        "prefill": 0.2598948981612921
+      },
+      "steps": {
+        "decode_full": 3,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707581.553928
+    },
+    {
+      "child": "custom",
+      "event": "selection",
+      "mode": "rotate",
+      "overlap": true,
+      "ts": 1797707581.554296
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 398.3204354336485,
+      "mode": "rotate",
+      "outputs": 1024,
+      "overlap": true,
+      "rep": 0,
+      "ts": 1797707581.554376
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "rotate",
+      "outputs": 1024,
+      "overlap": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 0,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 25.078133065253496,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 17.77779128262773,
+        "decode_tail": 0.35522133531048894,
+        "mixed": 6.670131797436625,
+        "prefill": 0.25899674091488123
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707606.6438527
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 373.23055174201727,
+      "mode": "rotate",
+      "outputs": 1024,
+      "overlap": true,
+      "rep": 1,
+      "ts": 1797707606.644261
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "rotate",
+      "outputs": 1024,
+      "overlap": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 1,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 25.177084086928517,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 17.854988924693316,
+        "decode_tail": 0.3630533213727176,
+        "mixed": 6.682443707250059,
+        "prefill": 0.260471906978637
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707631.8339202
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 348.040443838574,
+      "mode": "reference",
+      "outputs": 1024,
+      "overlap": false,
+      "rep": 1,
+      "ts": 1797707631.834369
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "reference",
+      "outputs": 1024,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 1,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 26.72702833591029,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 17.810945559758693,
+        "decode_tail": 0.35730822617188096,
+        "mixed": 8.253283138852566,
+        "prefill": 0.28906703600659966
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707658.5736816
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 321.3007187899202,
+      "mode": "reference",
+      "outputs": 1024,
+      "overlap": false,
+      "rep": 2,
+      "ts": 1797707658.5740936
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "reference",
+      "outputs": 1024,
+      "overlap": false,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 2,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 26.7258690870367,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 17.820583404507488,
+        "decode_tail": 0.36822636844590306,
+        "mixed": 8.2298514530994,
+        "prefill": 0.29062350606545806
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707685.3120728
+    },
+    {
+      "child": "custom",
+      "event": "trial",
+      "kind": "timing",
+      "left": 294.5623304815963,
+      "mode": "rotate",
+      "outputs": 1024,
+      "overlap": true,
+      "rep": 2,
+      "ts": 1797707685.3124824
+    },
+    {
+      "child": "custom",
+      "coverage": {
+        "decode": {
+          "by_projection": {
+            "down_proj": 477278240768,
+            "gate_up_proj": 954556481536,
+            "o_proj": 136365211648,
+            "qkv_proj": 204547817472
+          },
+          "covered": 1772747751424,
+          "fraction": 0.007378004039175118,
+          "total": 240274706006016
+        },
+        "prefill": {
+          "by_projection": {
+            "down_proj": 368958628691968,
+            "gate_up_proj": 737917257383936,
+            "o_proj": 105416751054848,
+            "qkv_proj": 158125126582272
+          },
+          "covered": 1370417763713024,
+          "fraction": 0.8655260309558889,
+          "total": 1583335121879040
+        },
+        "total": {
+          "by_projection": {
+            "down_proj": 369435906932736,
+            "gate_up_proj": 738871813865472,
+            "o_proj": 105553116266496,
+            "qkv_proj": 158329674399744
+          },
+          "covered": 1372190511464448,
+          "fraction": 0.7524583880181516,
+          "total": 1823609827885056
+        }
+      },
+      "declined": {},
+      "event": "timing",
+      "mode": "rotate",
+      "outputs": 1024,
+      "overlap": true,
+      "physical_projection_rows": 25886720,
+      "projection_calls": 3072,
+      "rep": 2,
+      "rows": {
+        "decode_full_decode": 23976,
+        "decode_full_prefill": 0,
+        "decode_tail_decode": 299,
+        "decode_tail_prefill": 0,
+        "mixed_decode": 277,
+        "mixed_prefill": 188416,
+        "prefill_decode": 0,
+        "prefill_prefill": 8192
+      },
+      "seconds": 25.16743526700884,
+      "slots_busy": 0,
+      "step_seconds": {
+        "decode_full": 17.862398292403668,
+        "decode_tail": 0.35200888477265835,
+        "mixed": 6.676090289838612,
+        "prefill": 0.2601149957627058
+      },
+      "steps": {
+        "decode_full": 999,
+        "decode_tail": 24,
+        "mixed": 24,
+        "prefill": 1
+      },
+      "ts": 1797707710.4918063
+    },
+    {
+      "child": "custom",
+      "event": "role_complete",
+      "ts": 1797707710.4921794
+    },
+    {
+      "child": null,
+      "event": "complete",
+      "seconds_left": 267.47804038086906,
+      "ts": 1797707712.3967764
+    }
+  ],
+  "log_sha256": "29bf01da720abf20cffb28e800187f8b818594a3a097fa02e5b36edeeef8728d",
+  "patch_sha256": "4ccb402cf6082e4bf5d2b5b4f8ea0a50658829e02006f4c6982b2154a23d210f",
+  "rate_per_hour_usd": 4.39,
+  "source_sha256": {
+    "packed_attention/__init__.py": "d6848998b4daf563dbe80ea80cf8a6d5b8fa13afac06afca7bdf6a4f27d9e658",
+    "packed_attention/analyze_prep_sweep.py": "b4ec0d21df29ce3d640c1537eb4d35a7ef4652514f59c2d364723a3b11f5e281",
+    "packed_attention/audit.py": "ab35a0f11193989337e248e928dad8f3ea23f10a8a1992494bdff15dfe1d8bec",
+    "packed_attention/batch_commit.py": "52774b802cb002f62827c288e3071ca5a70ca1cd9c273e9f212c6060886637c5",
+    "packed_attention/batch_noise.py": "821acb2c4648622ddcb085ac96a1bbb02ef62071e2ab12c167c1411d493fa172",
+    "packed_attention/benchmark.py": "4511c11db65ff5d1b6ebcc9afb678b2bf4731a07a8535ce9ff52b5c285bd7542",
+    "packed_attention/cache_ab.py": "814cfd05943949ea13f66ea9aec8e2ed8d732b6403390abc3725304eac8353e6",
+    "packed_attention/capture.py": "c20096443ee46d324f1f0340b2c1bbd20f9286d74aca1f723296df7bed8f627e",
+    "packed_attention/causal_prefill.py": "15022493e5b2150660083ff615b7afcc4bf3b628e1a11bc1554ebf6a41252828",
+    "packed_attention/causality.py": "59b8f88faf1c811695649747eb817bc4ab995b140bc18cb515732d349e98be21",
+    "packed_attention/clustered.py": "4f5db3132db54468357922e8e4ef32b903a98b58dcc4fb80520084f8e2974818",
+    "packed_attention/committed_replay.py": "e3365ea859747623c591c75a383b2ce87f1c421581d2cae857ada023137ee862",
+    "packed_attention/dense_basis.py": "935c1180e93c4378a28386097a7474ac0ec19794af3a671d514c3295d9287f7c",
+    "packed_attention/device_prep.py": "55d3e2981c46afc5bb9c8254b4f575e8bbbb4ed746bcef22d49a90019037401e",
+    "packed_attention/estimate.py": "6bcb76bf4f902d39899f07e39318280b0087b0ee2b23620c3d58069e801347c3",
+    "packed_attention/estimate_full_coverage.py": "7d331509d08a85feba7b8d94b41dd6da7b23da3097650aa80855037c9645df1e",
+    "packed_attention/exact_stats.py": "7374cd62f2984df2f35013c7554d82f059553170191362a992fe4e003ded6f58",
+    "packed_attention/factorial.py": "4730cc00745fa6b3f5bde047c61b323e1e2658fe3ce2f82a629cbcd97229a063",
+    "packed_attention/fidelity.py": "3b9a8d9367123db97d975bc1c3a8c5cf09770fcae9588e1e1e7809d8fb035faf",
+    "packed_attention/fold_ab.py": "3c4736d7768220f5fb697428070a8585823f9d3fccaf77631aa176252ec9485c",
+    "packed_attention/fold_controls.py": "5e7fe72eab81da8cdd85426580fb0464b606de4e8134db9a447ae84dac2b853b",
+    "packed_attention/fused_pack.py": "16c797e46fffee9c32277baeaddc4e78a5837d162174217f6fd068afb091d932",
+    "packed_attention/fused_projections.py": "073cca49e5bb81054379ad2eaa9707c798966d8e0f9b50f045e0efb65e8cf483",
+    "packed_attention/fused_readout.py": "c4b3ba19a5b36180ffc89903f3b129b21853e22d128756d33978c0cd14d36c5e",
+    "packed_attention/fused_wgmma.py": "eb60bf75c0209b8093679cf707836bc3cbbaa02ca75463590fb7aa20f6646cd1",
+    "packed_attention/fusion_ab.py": "e7156b5ef07bc0afcf7356103148225753b0373aa8d44cdbb06305efff8137b3",
+    "packed_attention/gpu_seed.py": "5b124ad77445ebd97125498cd1e7dc542327786b52bc689c7976ad2774e7855b",
+    "packed_attention/graph_io.py": "ef991858c5074503603f4fe246dbdeb64e837607b29d4a65cd55def0375796d8",
+    "packed_attention/hopper.py": "227f5333980a6680cb50fa235b19bd58da3f1a48b1068aad6289f091a28ac155",
+    "packed_attention/incompatible_mma.py": "3939d48c0615200f2ed450beda654a01801fa20acad635188875cbb1e3278328",
+    "packed_attention/incremental.py": "45666a00528a4081f0165c5c02ec88152c181c2011ef6d38d35d97f67df81596",
+    "packed_attention/integrated.py": "e07cfea1e4fa2884a81c6fe3d7b3763268c48ad4d29b0e3bfa614fa8269cbf87",
+    "packed_attention/isolated.py": "bf1cf964f1d55ef1a8301d4e7867d2a69628eb6b6fe2380fe13cdb228fadc9a2",
+    "packed_attention/isolated_cuda.py": "95290fc9ac5550ab2b4427021a243f8a8b67e70110b64a74928e346ddcfca6b3",
+    "packed_attention/isolation_ab.py": "16e40915a8b3d8ea5173d73f93f1074f72891c12f58fef16e4c0b8ce1a889913",
+    "packed_attention/long_profile.py": "3c89d30c0ace492aab411aae7acc855ba30852b257ecd3f5626368b0f4b941b7",
+    "packed_attention/noise_regression.py": "1963a50a2389aebaa41bb1e8764ba79abb0698b1cf1341f69cc1cb822edc51c7",
+    "packed_attention/optimized.py": "cf25c7d30acb806a42440f0414c0fddcc66e4f50339c2b4ae35f79e360203a22",
+    "packed_attention/packed_pv.py": "ab4ed5c655ae64d2494def3accb27ec2db02900021a02c2e7e3b9839553ed790",
+    "packed_attention/packed_qk.py": "0809c4f1c8f9ecf832b1287e85060a8b488e59b903126c6a221a93f266f14993",
+    "packed_attention/paired.py": "6b2dc023d3041f11b5d0ba94958c41c9bc40c74854ae8adca6b63f67526854ac",
+    "packed_attention/parallel_audit.py": "49c160465854db7595e00e5c7a481d48f0b5f800aeb91a852c73ca9c1cd10534",
+    "packed_attention/pearl_repro.py": "0e71c20d99fd2ac12614f3f619500ccc6e49151cfc0b312efe3ef2ad036c331b",
+    "packed_attention/prep_ab.py": "5be22ae727c0775dfbb9a0225b55edc66990bdd5e0bf25897da48fa10e365d5d",
+    "packed_attention/prep_sweep.py": "c0a8d43b71a9e616b72865a556ff788b3b57b6ff1017aa31b26f37f7c548c34f",
+    "packed_attention/profile_prefill.py": "d2bbe45c4c7961ff9c6460b2f8a292815b2a29935753375552c0d8de29cafc71",
+    "packed_attention/reconcile.py": "be336c49ddd33106cc3aef2fd15fb5cb3e69e8d0fe775bc212f48085fa6391e2",
+    "packed_attention/request_attention.py": "77919c286caa95e34af521af392995f5159dbe7b423c5d3bba0a9565249c30f5",
+    "packed_attention/request_audit.py": "9c3a00615ec8e415c6ab82a4ab2d02f4c3bd9a1459f5c3bc7da104587432e4f1",
+    "packed_attention/request_cuda.py": "355b66204edcaf420709186acd93448384ebe8751d11c52a0b9251e8fbba8976",
+    "packed_attention/request_five.py": "6c8d03960454aefed986c0c9f7a2da56f812efc7ecf571f7761cd62d3795a228",
+    "packed_attention/request_kernel_ab.py": "e72950e5533ef971ccf99f65de8f7ceec972914f8ea370aa2a92a5384b20d71f",
+    "packed_attention/request_long.py": "a264dd7ba940ae0c18486b55a0974851eb2164de8fe88017249da58730c0f75d",
+    "packed_attention/request_ops.py": "37e579e078c3ee45993f4559bd4232ae025bbd6bedac1b47e53041b041649909",
+    "packed_attention/request_partial.py": "b49eb5611abccd128fc734b98b5fbd94318262a99e7338cc4fcae800bc6a44b1",
+    "packed_attention/request_pipeline.py": "13d90f1630614f166003eb7b1ceba0aacd41c5f1268e755b313a7a6af62ce8d0",
+    "packed_attention/request_profile.py": "323051196918b47c8ad4e3ee58ada57ae609f2ccea058cac07c727447e6f1ee8",
+    "packed_attention/request_rotation.py": "e17e72349fe365ea05ae2878d1989fae674929b3447d8eab62a8468424503e02",
+    "packed_attention/request_routes.py": "342eac76d4ef3f96c7fe18f9746906538de81d9d5f93e6ec0592e1eddb731591",
+    "packed_attention/request_sm90.py": "05fba30e3ef8e9ad51dd48a53c8fea0e2f3508a13045911d39ef7dd99cb777ce",
+    "packed_attention/request_vllm.py": "b73d015fe8551e551217c1c709aa6b7b997fe99f7eb545999071e3d0fe1c200e",
+    "packed_attention/rotation.py": "7e65fd4f7ec9f8bed06a53ea3a7b1113cb6b5d24e394698112af90677bba7110",
+    "packed_attention/scale_capture.py": "7e8240ec96a406cfb994d383cd58f11bb88346e94cf05c0d0d6faa51470ae7c9",
+    "packed_attention/scale_replay.py": "b786e61dfcbc5a2dd8acfd87a9dc4b22b47493ffc2f43c363217b9e246f441be",
+    "packed_attention/scale_timing.py": "b0f7a08eb043755672f829b1a240a22306f12724b900df1f7946a9cba9c23057",
+    "packed_attention/sm90.py": "b16d8a1bfb0b9dd46fc381d8b8e8cdd99682f6a848d8c1d80f8c9e15b5800a68",
+    "packed_attention/test_batch_commit.py": "c9c21222acc794edc92573793f20fbec533c73ac9dfd5f4100e1803c6c067083",
+    "packed_attention/test_batch_noise.py": "5b935eb342f804745650b754a887df8cc1dfa6b0f6b53261cbdcdf65dcce4e54",
+    "packed_attention/test_causal_audit.py": "dcdd46787bc6b1c9866d4ccf40b9d4f2fbdb5cbe96d64d5fda1251704d3eba61",
+    "packed_attention/test_exact_stats.py": "37bc8c9abf43d394cbfe8df184de67c0db5194cad9a2c81d68eaa4afee9b93ea",
+    "packed_attention/test_factorial.py": "0809bcf1b6733d934570dcde3b987acd7a90d6b683242f450cbcb2aa40084d68",
+    "packed_attention/test_fold_ab.py": "1b23ad12102929dc8dcefbe329814331971dde45d0f3c6487430aed067d3ce0d",
+    "packed_attention/test_fused_pack.py": "022bf8a559d16b59681a8c348b3dadebf991944aa4cf002e0b2f9eedf5ab7400",
+    "packed_attention/test_fused_projections.py": "87c19e593a7129e5e5f3acd41ac7da92b77b5ac124c1470c167fd86afd21f771",
+    "packed_attention/test_fused_readout.py": "05932ff6f61bb32ed465eba2dc02547de5c453c75b7c9dce86c526953e5648c9",
+    "packed_attention/test_fused_wgmma.py": "01ea6393e6e6d35faa863fd9b6f69685a9b431c9d29ffa21f53fe9ea72190fa0",
+    "packed_attention/test_gpu_seed.py": "4783a07d67baf97a1b4b24eb64883aa1ff94658e1c6325314d399bfe931a1aba",
+    "packed_attention/test_graph_io.py": "5f169f71e291be6fea9e7810788522d0a49182fb47ffe406c1191356e717e438",
+    "packed_attention/test_hopper.py": "68d984d1d8cfaa7b8116fca67967bd3ed3fa6d9eeac55b49c29f16e219c667d5",
+    "packed_attention/test_incremental.py": "d9419b5ae050823fdf5ec1a13ff0caafc6381bd54abe2be286d8230ba3b0be6d",
+    "packed_attention/test_integrated.py": "fb34566750931935146c4cb4fd82e9b4117089160be0aef932f2b85af7cf15d4",
+    "packed_attention/test_isolation.py": "7cd5c342d298d17bba3b1b76799cde7bdebecf272a6ad31fbc97c803a3642313",
+    "packed_attention/test_masked_qk.py": "790ca19182bcc458f3f8d4b9cf00cc921b02753b3ab8ac877529b94b0fc02f6b",
+    "packed_attention/test_packed_pv.py": "8091ddd65a79e9817b3babee932603a05f95a3dee2670de3a812dd7f070a8687",
+    "packed_attention/test_parallel_reuse.py": "7f286eec2976446b31783456d6e22a2fcfbcd85b109ee6b630cef141c992c5c5",
+    "packed_attention/test_pearl_repro.py": "38d9255ceac0ff3f186bd6fc8e4f25d2ce887efb7d97aeecad6bee615e4de9c8",
+    "packed_attention/test_prep_sweep.py": "9b415fcca5acb0a34892c6aef9addc2135d97a98dc785d5bf8c229165bf7391b",
+    "packed_attention/test_profile_prefill.py": "ef374a12e26d22a0c4911a89960e11a2d2ad4d207a80ecdf1a15cbcba7c68828",
+    "packed_attention/test_request_five.py": "43af8f3817d73ea8c782242982e10c2f2c5ce6e0c86894988f1419cf5eeffb7b",
+    "packed_attention/test_request_kernel_ab.py": "40649e5f2ff0752975842d7c1ccbbd411cb6735c7cbc7d308f88e26fa37e8685",
+    "packed_attention/test_request_long.py": "72765b9cd1f4a9d37aadacad14886e13deee38b9fb1e554df1f9db66eff913c3",
+    "packed_attention/test_request_partial.py": "5f1049a8ad7ce1b0358cd2c853659dc1e48555a134e871dd87f2c19f1b5d6e4e",
+    "packed_attention/test_request_profile.py": "8a3870cefff2bbf762c5bd59c0192574be346f046a370f40549365d1f33d3b15",
+    "packed_attention/test_request_recovery.py": "5f9e8fb3f16295e78c31ceb3f6cd82b10198ce554e10ac8fccfda529ec601e98",
+    "packed_attention/test_request_rotation.py": "6de4fa94e798a3e57e64c08999611a1111461b3df2dce4b6e5789a66962920f3",
+    "packed_attention/test_request_vllm.py": "f0878d72b59868be3e37349cb1319907b8d11309135233ceb899d3d804233e79",
+    "packed_attention/test_scale_replay.py": "fb7e3aaf73fc0f9a8848dbe1d77dbb8fbc77b0b9db3e549049289f281c4707a8",
+    "packed_attention/verify_prep_records.py": "686014165734718156f56412d43e92f826bd218fcc1229fcfe42550d76ea03b3",
+    "packed_attention/wgmma.py": "335fa80d9d9a014aaa2b790be3af67a72b38e143d893eea6d4c66a7958bca4fb",
+    "patches/0002-send-gpu-id.patch": "c43a9d03f05cb8b729d989fd0931f9e86f26ae56a59f675b0f9d6f0ea1046ac9",
+    "patches/0003-log-linear-calls.patch": "d738dace87520f68386e826455168e8a6028fcb1de01863f7ddb7fec014979db",
+    "patches/0004-log-forward-steps.patch": "c87e0e47b8bed1004290f5733e357a6b8a8e510e53f92b66a33da6ef464ed944",
+    "patches/0005-skip-proof-self-check.patch": "032ddb3c58c906ff3b4dd33da96c9be20a677caca37ba55ca5bc06c12a7524c5",
+    "patches/0006-return-tile-hash.patch": "2af61399d3dad02c7ab6310e0e0daa589a65262aea660d64d9cac9bd9177af7b",
+    "patches/0007-compact-known-weights-transport.patch": "9a3eb6486ffcd549d90ba0d1e6a45a9ac3510083cdf0062e07a41263b2d3ead5",
+    "patches/0008-cpu-winner-handoff.patch": "bd65463acb27ede1b5d088547de9519900d79db17e7f3fbaeaf6dc6d86f67910",
+    "patches/0009-keep-gil-atomic-poll.patch": "dcb62bba51c6d78c24d5fb96ec23d56994ff1adfff9f5e6459ec6ec15793bf5d",
+    "patches/0010-strict-dense-coverage.patch": "bf2cd0bc3b94fa9a30a86a59cd1cffde46687fd466cf149d98a65509c233595e",
+    "patches/0011-prove-output-head.patch": "8358466da54c33bd4c40cdadf5503964c476476aa1661ce1dfd804e9d1ff4a98",
+    "patches/0012-strict-log-flush.patch": "e36578f163e1c5e9dab275042d48fe85843a8c13d1503218922d02d3841b3fbc",
+    "patches/UPSTREAM": "5a7a0540879291a1b295379ad0f7334f62b5e65b939a77c4a2939a1e1966ca0b",
+    "pyproject.toml": "25c47a3513c9ee7479bf9fcbeb8cd781c3e7a91b3793cd3ba496ddfa3a00368f",
+    "scripts/fetch_upstream.sh": "67231bb6d732417a4a628a233f0126b055c7d53862769cef1471e486ce8f5fc3",
+    "scripts/setup_pod.sh": "adacc5ff884d542939103834cba8e568e3230d95a38ac462c01e7349b9b5d8c7",
+    "src/pouw/__init__.py": "c644b8a33fa6c4d46ecd97b789ec541cfd4f7c1be1da21be8b29c630da2f649e",
+    "src/pouw/__main__.py": "6d8b7d7846a845059d7a3107143f11131f63c5511d669b44085b15ec5e3d2279",
+    "src/pouw/cheats/__init__.py": "36dee57040d4f13371001852b4e6c68f3adf6a8f37ca2d8bb665d3138d72cadd",
+    "src/pouw/cheats/relay.py": "207345ee70c0cce26c0c889bd42fdf7bc2dd979416e33193f8f5a49f45b6ac1f",
+    "src/pouw/cli.py": "35ed07a94c64bb5ea7f9cf4ddd0b7bfba50d36bab2aec37752d58d7681bc3036",
+    "src/pouw/hash_tree.py": "32b97710ee415ba8f38944e521712e1329474247d8bc29bbe60404bb5fd3f7b4",
+    "src/pouw/json_rpc.py": "ba0d3248c77b8eac88501bd5307f4360328a7c8bc429d90415d1ce171a92876a",
+    "src/pouw/prover/__init__.py": "2b22b5d01d6edd790175313682ea43203dd22355d76203c46ea2b70adcb8e9ae",
+    "src/pouw/prover/cpu_prover.py": "34a1243d4a217a85199a1890370d05ca16815c770c721ecda99c0b6b70525ee3",
+    "src/pouw/prover/packed_qk.py": "3a32f3923f651c12d9f085b85ec279ea3d20b2e1623ac6a8b001a5e652829bf2",
+    "src/pouw/record/__init__.py": "4951015fc3afc507811fce181b75276509d430f34dd11a2bc61af2086688b195",
+    "src/pouw/record/changed_model.py": "6662a5de3d828ec4fdb561413dedc2cafdd95ae1a1fddc4e2b8bc6b008fe5d3a",
+    "src/pouw/record/coverage.py": "9614c6754f4bcc5e250242858205f24f5afa1ebca8e2adff322ce69f9ee6a43a",
+    "src/pouw/record/recorder.py": "aeed048f178384c35fc4aaf661f91a9376038e6da387b1b5fd97d2f0a8304fec",
+    "src/pouw/record/session.py": "18440694eb4d6032b1d876ddf185a3b31dcf12dc0bc76bad60332740b8133c88",
+    "src/pouw/setup/__init__.py": "65839fc81767d6c31f4598c227cad1fb7d20b3ce49dbbf6498dc83ce06a238bb",
+    "src/pouw/setup/checkpoint_download.py": "75dbe8fbca053751456db12ef6be5fa54637dbb46923538f50305a25a98dfae0",
+    "src/pouw/setup/declared_weights.py": "36a533ea44d1bc367f44786893844df9e31d42895cbbdcd4ab5a3907e8e1c68d",
+    "src/pouw/setup/protocol_settings.py": "7c91813058b718dc2abb0736debf9265c5731b02ca4bd335c72ab4fed19f8d4f",
+    "src/pouw/upstream/__init__.py": "602395f966f00ff9d144c11fb7c2a14ca05789784f2e20d456891fc08696bda3",
+    "src/pouw/upstream/attention_dynamic.py": "bdebf5dd933707d6d57b49526613dc2f31f8f368a25e86e07cff0e3a9a46dac0",
+    "src/pouw/upstream/attention_forward.py": "2a96d440447e1056e7949e5c5db68adeaaa74aad273b1d4a318781d20dafced4",
+    "src/pouw/upstream/attention_reference.py": "c2cb132f38aab2afe01d137d8490eed83b74f89146e2dc686c4ed4fe9d5d5b35",
+    "src/pouw/upstream/calls.py": "418f8bf51c42550b2dbae5bfbb061e8e8ffb7acc17ebff3ba2bd281b667b65ed",
+    "src/pouw/upstream/encoding.py": "2f7a110e0dc2eca04bcf873353826879f5e3eafc38ccd15eaadf9942d2cb3a5c",
+    "src/pouw/upstream/job_header.py": "13bccd8251eacc4bcfc23ca3a7a239617a8aedf7c850be58a09556d3ebadf6ef",
+    "src/pouw/upstream/known_weights.py": "4a67bcae4bea798558990cbb2af45e2fcc3d9e1afb468dbbe4ce50eac1907537",
+    "src/pouw/upstream/proofs.py": "94904f244adf23da0f64097962d2b7c6a494ef34e5c1fb7bb39565f7a8015c1e",
+    "src/pouw/upstream/target.py": "c1fda3b75484ceebec270ae77efecfd285e5178750cccb3acb553c072dfba574",
+    "src/pouw/verifier/__init__.py": "36b25f91e507b6f77d94a69df7ede6d387a55372aeb2b3a86d713e84a56a8e6d",
+    "src/pouw/verifier/checks.py": "7830a5f01b20d4d9ce9ecead1d5addcc87da1046891270a524d29e5d49155438",
+    "src/pouw/verifier/commitments.py": "3330cca2251aa8cf7d7064157da239df041b8f33eb74a796b2c393638ec1130a",
+    "src/pouw/verifier/jobs.py": "7e5187deba18174955c9b6c06d2e62963d9612ed2a3e176368eb2e787690c305",
+    "src/pouw/verifier/packed_qk.py": "c7768b0f00ec95c5e61611ce5ccb504782ede679b2daf6661fa23f2b90370de6",
+    "src/pouw/verifier/service.py": "bf57cc4f2c71db9d1ae713033593bc7c569548594daffc59accb11246b942561",
+    "src/pouw/verifier/summary.py": "bca3af12b1dc0be95224fd9193c5eee6e78f4be9ecbb8a4f7dfa766353d9157e"
+  },
+  "started_at": "2026-12-19T19:00:34.814998+00:00",
+  "storage_and_tax_extra": true,
+  "summary": {
+    "pearl": {
+      "count": 2,
+      "median_s": 22.802218144061044,
+      "phase_medians_s": {
+        "decode_full": 17.45619095885195,
+        "decode_tail": 0.40471154428087175,
+        "mixed": 4.7261762984562665,
+        "prefill": 0.19928010157309473
+      },
+      "samples_s": [
+        22.595149762928486,
+        23.009286525193602
+      ]
+    },
+    "reference": {
+      "count": 3,
+      "median_s": 26.7258690870367,
+      "phase_medians_s": {
+        "decode_full": 17.811785289552063,
+        "decode_tail": 0.3583340640179813,
+        "mixed": 8.238873863127083,
+        "prefill": 0.28906703600659966
+      },
+      "samples_s": [
+        26.71417095931247,
+        26.72702833591029,
+        26.7258690870367
+      ]
+    },
+    "rotate": {
+      "count": 3,
+      "median_s": 25.16743526700884,
+      "phase_medians_s": {
+        "decode_full": 17.854988924693316,
+        "decode_tail": 0.35522133531048894,
+        "mixed": 6.676090289838612,
+        "prefill": 0.2601149957627058
+      },
+      "samples_s": [
+        25.078133065253496,
+        25.177084086928517,
+        25.16743526700884
+      ]
+    }
+  },
+  "termination_verified_at": "2026-12-19T19:15:33.495159+00:00"
+}
