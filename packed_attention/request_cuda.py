@@ -91,8 +91,12 @@ T join_rows(T a,T b,T map,bool qkv) {
     c10::cuda::CUDAGuard guard(a.device());
     TORCH_CHECK(a.dim()==2 && b.dim()==2 && a.size(1)==b.size(1) && map.dim()==1);
     TORCH_CHECK(map.scalar_type()==at::kLong && a.scalar_type()==at::kBFloat16 && b.scalar_type()==at::kBFloat16);
-    int n=a.size(1),m=map.numel();
-    TORCH_CHECK(n%2048==0 && (!qkv || n==6144) && m==8192 && (a.size(0)==8192||a.size(0)==8320));
+    auto n=a.size(1),m=map.numel();
+    TORCH_CHECK(qkv ? n==6144 : (n==4096 || n==28672));
+    TORCH_CHECK(a.size(0)==2048 || a.size(0)==8192 || a.size(0)==8320);
+    bool prompt_only = ptr(a)==ptr(b);
+    TORCH_CHECK(prompt_only ? a.size(0)==b.size(0) : (b.size(0)==16 || b.size(0)==32));
+    TORCH_CHECK(m>0 && m<=8192 && m<=a.size(0)+(prompt_only ? 0 : b.size(0)));
     T y=torch::empty({m,n},a.options());
     join_direct<<<m,256,0,at::cuda::getCurrentCUDAStream()>>>(
         (uint16_t*)ptr(a),(uint16_t*)ptr(b),(int64_t*)ptr(map),(uint16_t*)ptr(y),a.size(0),n,qkv);

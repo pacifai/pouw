@@ -10,6 +10,7 @@ import triton
 import triton.language as tl
 
 from .dense_basis import basis
+from .full_rows import join_rows, rotate_rows
 from .request_long import GEN, ORDER, Optimized, Run
 
 
@@ -19,22 +20,6 @@ def _signed(X, Signs, Rows, Y, K: tl.constexpr):
     j = tl.program_id(1) * 1024 + tl.arange(0, 1024)
     r = tl.load(Rows + i).to(tl.int32)
     tl.store(Y + i * K + j, tl.load(X + r * K + j) * tl.load(Signs + j))
-
-
-@triton.jit
-def _rotate(X, Signs, Rows, H, G, Y, K: tl.constexpr, R: tl.constexpr):
-    i = tl.program_id(0)
-    r = tl.load(Rows + i).to(tl.int32)
-    k = tl.program_id(1) * R * 64
-    cols = tl.arange(0, 64)
-    rows = tl.arange(0, R)
-    col = k + rows[:, None] * 64 + cols[None, :]
-    a = (tl.load(X + r * K + col) * tl.load(Signs + col)).to(tl.bfloat16)
-    h = tl.load(H + cols[:, None] * 64 + cols[None, :])
-    g = tl.load(G + rows[:, None] * R + rows[None, :])
-    z = tl.dot(a, h).to(tl.bfloat16)
-    w = tl.dot(tl.trans(z), g)
-    tl.store(Y + i * K + k + cols[:, None] * R + rows[None, :], w.to(tl.bfloat16))
 
 
 class Timer:
@@ -152,16 +137,15 @@ class Experiment(Optimized):
         )
 
     def transform(self, x):
+        if self.variant == "rotate":
+            return rotate_rows(x, self.pre)
+        if self.variant != "join":
+            raise RuntimeError("invalid input variant")
         n = len(self.pre)
         k = x.size(1)
         signs, h, g, _ = basis(k, x.device, x.dtype)
         y = x.new_empty((n, k))
         r = g.size(0)
-        if self.variant == "rotate":
-            _rotate[(n, k // (r * 64))](x, signs, self.pre, h, g, y, k, r, num_warps=4)
-            return y
-        if self.variant != "join":
-            raise RuntimeError("invalid input variant")
         _signed[(n, k // 1024)](x, signs, self.pre, y, k)
         mid = y.view(-1, r, 64) @ h
         return (mid.transpose(1, 2) @ g).reshape(n, k).contiguous()
@@ -210,11 +194,11 @@ class Experiment(Optimized):
             if t:
                 t.mark("separate_decode")
         else:
-            d = top
+            d = None
         if self.simple and not qkv:
             out = top
         else:
-            out = self.p.ext.join_rows(top, d, self.restore, qkv)
+            out = join_rows(self.p, top, d, self.restore, qkv)
         if t:
             t.mark("join")
         return out, record
