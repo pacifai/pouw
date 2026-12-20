@@ -1,5 +1,9 @@
 # Packed query–key products on Hopper
 
+The [integrated prefill experiment](INTEGRATED.md) adds proof-enabled
+probability–value products, dense projections and the full output head.
+The QK timings below apply only to the earlier experiments.
+
 This experiment measures the cost of using a proof-enabled query–key (QK)
 product in every attention layer of Llama 3.1 8B Instruct. At batch 32,
 128-token prefill took 138.17 ms with all three kernel changes, 122.79 ms

@@ -207,6 +207,7 @@ def run(args):
         ["--suite=prep-sweep"],
         ["--suite=graph-ab"],
         ["--suite=factorial"],
+        ["--suite=integrated"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if not os.environ.get("RUNPOD_API_KEY"):

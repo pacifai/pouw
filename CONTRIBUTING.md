@@ -14,7 +14,7 @@ them.
 
 | Path | Contents |
 |---|---|
-| [`packed_attention/`](packed_attention/README.md) | Local packed query–key experiments, CPU regressions and Hopper benchmarks |
+| [`packed_attention/`](packed_attention/README.md) | Local attention experiments, CPU regressions and Hopper benchmarks including [batch-16 prefill](packed_attention/INTEGRATED.md) |
 | `src/pouw/cli.py` | The single entry point, `python -m pouw <command>` |
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |
 | `src/pouw/upstream/calls.py` | The plugin's two calls, and a job as it travels over the socket |

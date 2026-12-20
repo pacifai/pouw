@@ -93,7 +93,7 @@ def _sequence_key(inputs, valid_length, quantum, tensors, *, causal_only=False):
     )
 
 
-def _replay(task, sample_diagnostics=False, *, causal_only=False):
+def _replay(task, sample_diagnostics=False, *, causal_only=False, census=False):
     import numpy as np
     from miner_base.protocol import a_keys, commitment_keys, noise_seed_b
     from pearl_mining import diagnose_jackpot_policy_v4
@@ -161,7 +161,7 @@ def _replay(task, sample_diagnostics=False, *, causal_only=False):
         count += 1
         useful += real
         if digest is None:
-            if causal_only:
+            if causal_only and not census:
                 raise RuntimeError(f"policy rejected required causal tile at {(index, i, j)}")
             # tile_hash already applied the full policy. Only limit the
             # additional diagnostic replay for this chunk's later rejections.
@@ -189,7 +189,13 @@ def _replay(task, sample_diagnostics=False, *, causal_only=False):
     return count, admitted, useful, valid, dict(reasons), rejected, failures, skipped, mismatches
 
 
-def audit(pipe, p, total, hashes, queries, length, *, valid_length=None, causal_only=False):
+class PolicyRejection(RuntimeError):
+    def __init__(self, count, admitted, failure_counts, rejected):
+        super().__init__(f"policy rejected {count - admitted} of {count} tiles")
+        self.report = dict(tiles=count, admitted=admitted, failures=dict(failure_counts), examples=rejected[:1])
+
+
+def audit(pipe, p, total, hashes, queries, length, *, valid_length=None, causal_only=False, census=False):
     start = time.monotonic()
     batch = len(p.proofs)
     valid_length = length if valid_length is None else valid_length
@@ -236,7 +242,8 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None, causal_
             for index, inputs in pending.items():
                 for begin, end in ranges:
                     task = (*inputs, begin, end, valid_length)
-                    future = executor.submit(_replay, task, cache is not None, causal_only=causal_only)
+                    extra = {"census": True} if census else {}
+                    future = executor.submit(_replay, task, cache is not None, causal_only=causal_only, **extra)
                     futures.append((index, future))
                 completed[index] = []
             for index, future in futures:
@@ -248,7 +255,7 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None, causal_
         for index in range(batch):
             if sum(result[0] for result in completed[index]) != tiles:
                 raise RuntimeError(f"incomplete tile replay at sequence {index}")
-            for c, a, u, v, why, first, failed, census, errors in completed[index]:
+            for c, a, u, v, why, first, failed, skipped_counts, errors in completed[index]:
                 if errors and not getattr(pipe, "diagnose_mismatch", False):
                     raise RuntimeError(f"GPU digest differs from verifier at {errors[0][:3]}")
                 mismatches.extend(errors)
@@ -258,10 +265,21 @@ def audit(pipe, p, total, hashes, queries, length, *, valid_length=None, causal_
                 valid += v
                 reasons.update(why)
                 failures.update(failed)
-                skipped.extend(census)
+                skipped.extend(skipped_counts)
                 rejected.extend(item.copy() for item in first[: max(0, 8 - len(rejected))])
+        if (
+            census
+            and reasons
+            and not mismatches
+            and count == batch * tiles
+            and count == admitted + sum(reasons.values())
+        ):
+            raise PolicyRejection(count, admitted, failures, rejected)
         if causal_only and (count != admitted or valid != useful or mismatches or reasons):
             raise RuntimeError("incomplete causal replay")
+    except PolicyRejection:
+        # Every future has finished. Keep the pool for the next independent product.
+        raise
     except BaseException:
         for _, future in futures:
             future.cancel()

@@ -216,6 +216,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
     suites = ("rotation", "prep", "cache", "fusion", "profile", "fold", "scale", "prep-sweep", "graph-ab", "factorial")
+    suites += ("integrated",)
     parser.add_argument("--suite", choices=("smoke", "full", *suites), default="full")
     parser.add_argument("--repeats", type=int, default=11)
     parser.add_argument(
@@ -256,7 +257,11 @@ def main():
             "kernel": "sm90a_wgmma_transposed_m64n8k32_decode_m64n64k32_prefill",
             "cuda": torch.version.cuda,
             "cases": list(tasks),
-            "scope": "packed QK only, unprotected BF16 PV, diagnostic jobs and local exhaustive opening replay",
+            "scope": (
+                "packed QK and PV, dense and full head, local diagnostic job"
+                if args.suite == "integrated"
+                else "packed QK only, unprotected BF16 PV, diagnostic jobs and local exhaustive opening replay"
+            ),
         }
     )
     # Exercise the compiled kernel before the expensive model pass. Never time synthetic cases as real.
@@ -265,7 +270,7 @@ def main():
     from .wgmma import launch
 
     torch.manual_seed(20261213)
-    if args.suite == "factorial":
+    if args.suite in ("factorial", "integrated"):
         from .factorial import build_extensions
 
         build_extensions()
@@ -359,6 +364,11 @@ def main():
         if relative(total, a.float() @ b.float().transpose(1, 2)) > 0.02:
             raise RuntimeError("kernel product layout check failed")
     log({"event": "synthetic_layout_ok"})
+    if args.suite == "integrated":
+        from .integrated import run
+
+        run(args.model, log, args.repeats)
+        return
     if args.suite in ("prep-sweep", "graph-ab", "factorial"):
         from .prep_sweep import run
 
