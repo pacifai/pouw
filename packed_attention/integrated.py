@@ -520,7 +520,7 @@ def measure(model, bench, tokens, log, repeats):
 
 
 @torch.no_grad()
-def run(path, log, repeats):
+def run(path, log, repeats, *, experiment=measure):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     info = _local_provenance(Path(path))
@@ -543,4 +543,4 @@ def run(path, log, repeats):
         raise RuntimeError("incomplete checkpoint")
     model.eval()
     bench = Prefill(model, log)
-    measure(model, bench, tokens.cuda(), log, repeats)
+    experiment(model, bench, tokens.cuda(), log, repeats)

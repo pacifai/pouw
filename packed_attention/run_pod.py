@@ -208,8 +208,13 @@ def run(args):
         ["--suite=graph-ab"],
         ["--suite=factorial"],
         ["--suite=integrated"],
+        ["--suite=isolation"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
+    if args.benchmark_arg == ["--suite=isolation-pad"]:
+        # Tiny JSON-only diagnostics. The runner still reserves an additional
+        # 45 seconds and enforces the independent absolute lifetime limit.
+        reserve = 45
     if not os.environ.get("RUNPOD_API_KEY"):
         raise ValueError("RUNPOD_API_KEY is required for run")
     args.key = os.path.expanduser(args.key or os.environ.get("POUW_SSH_KEY", ""))
