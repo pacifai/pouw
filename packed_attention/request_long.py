@@ -302,6 +302,7 @@ class Run:
         self.checked = []
         self.coords = []
         self.calls = 0
+        self.length = LENGTH
 
     def prepare(self, input_batch):
         b = input_batch
@@ -315,9 +316,12 @@ class Run:
             entries.append((i, start, n, self.serial[i]))
             self.pos[i] += n
             self.serial[i] += (n + 127) // 128
-        self.pr = sum(n for _, s, n, _ in entries if s < LENGTH)
+        self.pr = sum(n for _, s, n, _ in entries if s < self.length)
         self.dr = b.num_tokens - self.pr
-        if self.dr != sum(1 for _, s, _, _ in entries if s >= LENGTH) or sum(v[2] for v in entries) != b.num_tokens:
+        if (
+            self.dr != sum(1 for _, s, _, _ in entries if s >= self.length)
+            or sum(v[2] for v in entries) != b.num_tokens
+        ):
             raise RuntimeError("unable to classify batch")
         self.kind = (
             "mixed"
@@ -342,7 +346,7 @@ class Run:
             req = torch.tensor([e[0] for e in entries], device=device)
             pos = torch.tensor([s + n for _, s, n, _ in entries], device=device)
             self.index = (req, pos)
-            self.coords.extend((i, s + n - LENGTH) for i, s, n, _ in entries)
+            self.coords.extend((i, s + n - self.length) for i, s, n, _ in entries)
             self.checked.append((b.input_ids.clone(), torch.cat([self.tokens[i, s : s + n] for i, s, n, _ in entries])))
         self.nsteps += 1
         return self.prepare_orig(input_batch)
@@ -389,13 +393,16 @@ class Run:
             self.launches += 128
         return result
 
-    def generate(self, tokens, outputs):
+    def generate(self, tokens, outputs, *, reference_length=None):
         from vllm import SamplingParams
 
+        if reference_length is not None and (self.mode != "native" or not self.teacher):
+            raise ValueError("the in-memory control requires teacher-forced native BF16")
+        self.length = LENGTH if reference_length is None else reference_length
         self.batch = len(tokens)
         self.tokens = tokens.cuda()
         params = SamplingParams(temperature=0.0, max_tokens=outputs, ignore_eos=True, detokenize=False)
-        prompts = [{"prompt_token_ids": row} for row in tokens[:, :LENGTH].tolist()]
+        prompts = [{"prompt_token_ids": row} for row in tokens[:, : self.length].tolist()]
         base = self.base
         self.step_orig = base.engine.step
         self.prepare_orig = base.runner.prepare_attn
@@ -416,7 +423,11 @@ class Run:
             result = base.llm.generate(prompts, params, use_tqdm=False)
             torch.cuda.synchronize()
             wall = time.perf_counter() - start
-        if len(result) != self.batch or len(self.ids) != self.batch or set(self.pos.values()) != {LENGTH + outputs - 1}:
+        if (
+            len(result) != self.batch
+            or len(self.ids) != self.batch
+            or set(self.pos.values()) != {self.length + outputs - 1}
+        ):
             raise RuntimeError("missing requests or scheduled tokens")
         actual = torch.tensor([list(r.outputs[0].token_ids) for r in result])
         if actual.shape != (self.batch, outputs) or any(
@@ -432,10 +443,10 @@ class Run:
             declined=dict(self.declined),
             slots_busy=self.busy,
             physical_projection_rows=self.physical,
-            coverage=coverage(self.batch, outputs, self.prefill, self.decode),
+            coverage=coverage(self.batch, outputs, self.prefill, self.decode) if reference_length is None else None,
         )
         if self.teacher:
-            if not torch.equal(actual, tokens[:, LENGTH : LENGTH + outputs]) or not torch.equal(
+            if not torch.equal(actual, tokens[:, self.length : self.length + outputs]) or not torch.equal(
                 *[torch.cat(z) for z in zip(*self.checked, strict=True)]
             ):
                 raise RuntimeError("teacher histories differ")
@@ -455,12 +466,16 @@ class Run:
             loss[req, t] = ce[select]
             if not torch.isfinite(loss).all():
                 raise RuntimeError("non-finite loss")
-            torch.save(top, CACHE / (self.mode + ".pt"))
-            refs = {
-                mode: torch.load(CACHE / (mode + ".pt"), weights_only=True)
-                for mode in ("off", "native", "on", "matched")
-                if (CACHE / (mode + ".pt")).exists()
-            }
+            if reference_length is not None:
+                self.top = top
+                refs = {}
+            else:
+                torch.save(top, CACHE / (self.mode + ".pt"))
+                refs = {
+                    mode: torch.load(CACHE / (mode + ".pt"), weights_only=True)
+                    for mode in ("off", "native", "on", "matched")
+                    if (CACHE / (mode + ".pt")).exists()
+                }
             for phase, sl in (("prefill", slice(0, 1)), ("decode", slice(1, None))):
                 info[phase] = dict(
                     n=actual[:, sl].numel(),

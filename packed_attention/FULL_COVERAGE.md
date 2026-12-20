@@ -51,6 +51,24 @@ event records graph counts and prompt shapes. `full_generation` reports
 `graph_replays` by shape after checking the counts against the schedule.
 An unexpected shape or a missing replay fails the run.
 
+## Matched BF16 baseline
+
+The [native control](full_control.py) runs before the proof hooks are
+installed on the same vLLM instance. After warmup, it measures three
+teacher-forced generations and selects the median by elapsed time.
+Both paths use the same prompts, target tokens and schedule. Each step
+must match the expected requests and token positions, including decode
+rows in mixed batches and the final single-request step.
+
+The [offline ledger check](../scripts/long_verification/verify.py) divides
+elapsed time through the last proof verdict by the median BF16 generation
+time. Both exclude model loading and warmup. PoUW includes synchronous
+proof assembly and CPU verification. For each phase the report includes
+top-1 agreement with BF16, target accuracy and mean negative log likelihood.
+The fixed input passages repeat, so these metrics describe this workload
+only. The first prediction belongs to prefill. The rest belong to decode.
+Earlier runs without a matched control retain their original report format.
+
 ## Two verifier scopes
 
 The [network verifier](../src/pouw/verifier/commitments.py) implements

@@ -375,7 +375,7 @@ class Generation:
             self.log(dict(event="engine_step", step=self.step_index, kind=self.kind, inputs=sum(self.pos.values())))
         return result
 
-    def generate(self, tokens):
+    def generate(self, tokens, reference):
         import torch
         from vllm import SamplingParams
 
@@ -447,6 +447,7 @@ class Generation:
                 correct=int((top[select] == actual[req[select], t[select]]).sum()),
                 nll=float(loss[select].double().mean()) if select.any() else None,
             )
+        reference.attach(info, req, t, top)
         self.log(dict(event="full_generation", **info))
         self.sink.finish()
         info["end_to_end_seconds"] = time.perf_counter() - start
@@ -460,6 +461,7 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
 
     from . import request_ops
     from .capture import _local_provenance, _token_ids
+    from .full_control import measure
     from .pearl_repro import Probe
     from .request_sm90 import DenseGemm
     from .rotation import REVISION
@@ -496,7 +498,9 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
     base = Probe(llm, "llama")
     tokens, hashes = _token_ids(llm.get_tokenizer(), batch, length + outputs)
     prompts = [hashlib.sha256(struct.pack(f"<{length}I", *row)).hexdigest() for row in tokens[:, :length].tolist()]
-    log(dict(event="prompts", hashes=prompts, full=hashes))
+    with torch.no_grad():
+        reference = measure(base, tokens, sink.plan, outputs)
+    log(dict(event="prompts", hashes=prompts, full=hashes, bf16=reference.metrics))
 
     def shared_job():
         msg = sink.master
@@ -541,4 +545,4 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
             )
         )
         sink.ready(p, hashes)
-        return Generation(base, p, sink, log, length, outputs).generate(tokens)
+        return Generation(base, p, sink, log, length, outputs).generate(tokens, reference)

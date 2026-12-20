@@ -161,6 +161,39 @@ class Schedule:
             )
 
 
+def compare_native(row, seconds):
+    """Use the median complete BF16 trial and include the last PoUW verdict."""
+    native = row["bf16"]
+    check(native, schedule=row["schedule"], steps=row["steps"], rows=row["rows"], projection_calls=0)
+    trials = native["trials_s"]
+    require(len(trials) == 3 and all(0 < x < math.inf for x in trials), "invalid BF16 trials")
+    baseline = sorted(trials)[1]
+    require(native["seconds"] == baseline and 0 < seconds < math.inf, "invalid matched runtime")
+    accuracy = {}
+    for phase in PHASES:
+        a, b = row[phase], native[phase]
+        n = a["n"]
+        check(b, n=n)
+        require(0 <= b["correct"] <= n and 0 <= b["nll"] < math.inf, "invalid BF16 accuracy")
+        matches = a["agree_bf16"]
+        require(0 <= matches <= n - abs(a["correct"] - b["correct"]), "invalid top-1 agreement")
+        accuracy[phase] = dict(
+            n=n,
+            agreement=matches / n,
+            bf16_accuracy=b["correct"] / n,
+            pouw_accuracy=a["correct"] / n,
+            bf16_nll=b["nll"],
+            pouw_nll=a["nll"],
+        )
+    return dict(
+        bf16_seconds=baseline,
+        bf16_trials_s=trials,
+        end_to_end_multiple=seconds / baseline,
+        overhead_percent=100 * (seconds / baseline - 1),
+        accuracy=accuracy,
+    )
+
+
 def check(row, **fields):
     for key, value in fields.items():
         require(row[key] == value and type(value) is type(row[key]), f"wrong {key}")
@@ -384,7 +417,7 @@ class Audit:
                 proportional_fraction=self.prorated[key] / n,
                 draws=self.draws[key],
             )
-        return dict(
+        result = dict(
             mode=self.mode,
             complete_run=self.complete,
             schedule=self.plan.digest,
@@ -401,6 +434,9 @@ class Audit:
             by_window_type=self.by_mix,
             coverage=coverage,
         )
+        if self.execution is not None and "bf16" in self.generation:
+            result["comparison"] = compare_native(self.generation, self.execution)
+        return result
 
 
 def main():
