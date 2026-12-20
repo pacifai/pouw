@@ -1,0 +1,203 @@
+"""Compare incremental live MAC coverage and measured time in a complete full-long ledger.
+
+Coverage points are percentages of all live MACs. The dense and attention
+subtotals overlap their individual products. Engine steps can contain both
+phases and verification of earlier steps. Window and CUDA event times overlap
+these steps. CUDA events include waits. Removing a product can change other
+timings. Work credit applies to whole windows only. Synchronous flushes
+include GPU synchronization and are charged to the step that waits, or
+to the final verdict after generation. Worker CPU seconds sum parallel
+opening tasks, excluding staging. Native wall time uses the median run.
+Native CUDA events come from a separate instrumented trial.
+"""
+
+import argparse
+import json
+import math
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from verify import LAYERS, PHASES, PROJECTIONS, Audit, close, groups, require, unique
+
+DIRECT = (*PROJECTIONS, "head")
+ATTENTION = ("qk", "pv", "attention_shared")
+
+
+def work_by_kind(plan):
+    """Use the independent schedule, including causal pairs and selected vocabulary rows."""
+    by_kind = defaultdict(Counter)
+    for index, (macs, _) in enumerate(plan.layers):
+        kind, _ = plan.progress[index // LAYERS + 1]
+        by_kind[kind].update(macs)
+    require(sum(by_kind.values(), Counter()) == plan.expected, "incomplete step coverage")
+    return by_kind
+
+
+def coverage(work, total):
+    def share(macs):
+        return dict(macs=macs, coverage_points=100 * macs / total)
+
+    def split(ops):
+        return dict(**share(sum(ops.values())), by_product={op: share(n) for op, n in ops.items()})
+
+    products = Counter()
+    phases = defaultdict(Counter)
+    for tag, n in work.items():
+        phase, op = tag.split("/")
+        products[op] += n
+        phases[phase][op] += n
+    require(phases.keys() <= set(PHASES) and products.keys() == {*DIRECT, "qk", "pv"}, "bad work inventory")
+    return dict(
+        **split(products),
+        dense_projections=share(sum(products[op] for op in PROJECTIONS)),
+        attention=share(products["qk"] + products["pv"]),
+        by_phase={phase: split(ops) for phase, ops in phases.items()},
+    )
+
+
+def interval(pouw, native=None):
+    require(type(pouw) in (int, float) and 0 <= pouw < math.inf, "invalid PoUW time")
+    result = dict(pouw_s=pouw)
+    if native is not None:
+        require(type(native) in (int, float) and 0 <= native < math.inf, "invalid native time")
+        multiple = pouw / native if native else None
+        result.update(bf16_s=native, extra_s=pouw - native, multiple=multiple)
+        result["overhead_percent"] = 100 * (multiple - 1) if multiple is not None else None
+    return result
+
+
+def devices(record, kinds, names):
+    samples = record.get("device_seconds")
+    if samples is None:
+        return {}
+    require(samples.keys() == kinds, "incorrect CUDA step inventory")
+    total = Counter()
+    for values in samples.values():
+        require(values.keys() == set(names), "incorrect CUDA product inventory")
+        require(all(type(v) in (int, float) and 0 <= v < math.inf for v in values.values()), "invalid CUDA interval")
+        total.update(values)
+    return {**samples, "all": total}
+
+
+def compare_device(pouw, native):
+    result = {op: interval(pouw[op], native.get(op)) for op in DIRECT}
+    parts = {op: pouw[op] for op in ATTENTION}
+    result["attention"] = interval(sum(parts.values()), native.get("attention"))
+    result["attention"]["pouw_components_s"] = parts
+    return result
+
+
+def window(row, plan):
+    first, last = row["first"], row["last"]
+    kinds = sorted({plan.progress[s + 1][0] for s in range(first[0], last[0] + 1)})
+    record = dict(
+        window=row["window"],
+        first=first,
+        last=last,
+        step_kinds=kinds,
+        macs=sum(row["work"].values()),
+        credited_macs=row["credited"],
+        complete=row["complete"],
+        unresolved=row["unresolved"],
+        wall_s=row["wall_s"],
+        issue_to_seal_s=row["commit_age_s"],
+        assemble_s=row["assemble_s"],
+        after_assembly_s=row["wall_s"] - row["commit_age_s"] - row["assemble_s"],
+    )
+    if "flush_s" in row or "flush_in_step" in row:
+        next_step = (plan.index(last) + 1) // LAYERS
+        step = row["flush_in_step"]
+        expected = next_step if next_step < len(plan.progress) else None
+        require(type(step) is type(expected) and step == expected, "incorrect flush step")
+        seconds = row["flush_s"]
+        require(type(seconds) in (int, float) and 0 <= seconds < math.inf, "invalid flush time")
+        record.update(flush_s=seconds, flush_in_step=step)
+    if "worker_cpu_s" in row:
+        cpu = row["worker_cpu_s"]
+        require(cpu.keys() == row["draws"].keys(), "incomplete worker timing")
+        require(all(type(t) in (int, float) and 0 <= t < math.inf for t in cpu.values()), "invalid worker time")
+        record["worker_cpu_s"] = cpu
+    return record
+
+
+def timing_totals(windows, plan):
+    times = {k: sum(w[k] for w in windows) for k in ("wall_s", "issue_to_seal_s", "assemble_s", "after_assembly_s")}
+    flush = Counter()
+    if any("flush_s" in w for w in windows):
+        for w in windows:
+            step = w["flush_in_step"]
+            kind = plan.progress[step + 1][0] if step is not None else "after_generation"
+            flush[kind] += w["flush_s"]
+        times.update(flush_s=sum(flush.values()), after_generation_flush_s=flush["after_generation"])
+    if any("worker_cpu_s" in w for w in windows):
+        cpu = Counter()
+        for w in windows:
+            cpu.update(w["worker_cpu_s"])
+        # Each partition reports the same worker seconds at a different granularity.
+        times["worker_cpu_s"] = groups(cpu)
+    return times, flush
+
+
+def report(ledger):
+    windows = []
+    with ledger.open(encoding="utf-8") as src:
+        first = next(src, None)
+        require(first is not None, "empty ledger")
+        audit = Audit(json.loads(first, object_pairs_hook=unique))
+        for line in src:
+            row = json.loads(line, object_pairs_hook=unique)
+            audit.consume(row)
+            if row["event"] == "verdict":
+                windows.append(window(row, audit.plan))
+    audit.result(False)  # Require completion and validate any paired BF16 comparison.
+    generation = audit.generation
+    native = generation.get("bf16", {})
+    kinds = audit.plan.steps.keys()
+    require(generation["step_seconds"].keys() == kinds, "incorrect PoUW step times")
+    if native:
+        require(native["step_seconds"].keys() == kinds, "incorrect BF16 step times")
+    p = devices(generation, kinds, (*DIRECT, *ATTENTION))
+    b = devices(native, kinds, (*DIRECT, "attention"))
+    total = sum(audit.plan.expected.values())
+    times, flush = timing_totals(windows, audit.plan)
+    by_step = {}
+    for kind, work in work_by_kind(audit.plan).items():
+        seconds = interval(generation["step_seconds"][kind], native.get("step_seconds", {}).get(kind))
+        by_step[kind] = dict(steps=audit.plan.steps[kind], wall=seconds, coverage=coverage(work, total))
+        if flush:
+            by_step[kind]["flush_s"] = flush[kind]
+            by_step[kind]["wall_without_flush"] = interval(seconds["pouw_s"] - flush[kind], seconds.get("bf16_s"))
+        if p:
+            by_step[kind]["cuda"] = compare_device(p[kind], b.get(kind, {}))
+
+    require(sum(w["macs"] for w in windows) == total, "wrong window work")
+    credited = sum(w["credited_macs"] for w in windows)
+    require(close(credited, audit.credited), "wrong window credit")
+    after_generation = audit.execution - generation["generation_seconds"]
+    require(flush["after_generation"] <= after_generation, "invalid final flush duration")
+    if "profile_seconds" in native:
+        require(0 < native["profile_seconds"] < math.inf and b, "invalid BF16 profile")
+    return dict(
+        mode=audit.mode,
+        schedule=audit.plan.digest,
+        coverage=coverage(audit.plan.expected, total),
+        by_step_kind=by_step,
+        end_to_end=interval(audit.execution, native.get("seconds")),
+        pouw_generation_s=generation["generation_seconds"],
+        pouw_after_generation_s=after_generation,
+        bf16_trials_s=native.get("trials_s"),
+        bf16_profile_s=native.get("profile_seconds"),
+        cuda=compare_device(p["all"], b.get("all", {})) if p else None,
+        window_totals=dict(count=len(windows), complete=audit.completed, credited_macs=credited, **times),
+        windows=windows,
+        interpretation=__doc__.strip(),
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ledger", type=Path)
+    try:
+        print(json.dumps(report(parser.parse_args().ledger), indent=2, allow_nan=False))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as error:
+        parser.exit(1, f"{error}\n")

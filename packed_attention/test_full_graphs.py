@@ -98,6 +98,7 @@ def test_live_dispatch_and_order(monkeypatch, index):
     g = full_engine.Generation(None, p, sink, Mock(), 8192, 96)
     g.require = Mock()
     g.plan = step
+    g.kind = "mixed" if step.decode and step.prompt else "prefill" if step.prompt else "decode_tail"
     g.simple = not step.decode and len(step.gather_prompt) == step.rows
     g.pre, g.dec, g.restore = map(torch.tensor, (step.gather_prompt, step.gather_decode, step.restore))
     g.side = Mock()

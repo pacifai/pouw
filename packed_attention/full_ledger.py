@@ -298,6 +298,7 @@ class Ledger:
         self.plan.end(index)
 
     def flush(self):
+        flush_start = time.perf_counter()
         require(self.pending is None and self.window, "incomplete statement")
         torch.cuda.synchronize()
         root, work = commit(self.raw, self.session, self.seq, self.window)
@@ -334,6 +335,11 @@ class Ledger:
         self.window.clear()
         checks = self.workers.check(self.key.raw, tasks, diagnose=self.capture_pv)
         report = verdict(self.issued, arrived, work, metadata, checks)
+        cpu_by_product = Counter()
+        for (_, _, tags), cpu in zip(metadata, self.workers.cpu_seconds, strict=True):
+            require(len(tags) == 1, "ambiguous opening phase")
+            cpu_by_product[next(iter(tags))] += cpu
+        self.timing.flush()
         if self.capture_pv:
             observe(self.diagnostics, self.seq, root, self.issued, observations, metadata, checks, tasks)
         self.audited.update(work)
@@ -346,6 +352,9 @@ class Ledger:
                 last=self.last,
                 root=root.hex(),
                 assemble_s=built - arrived,
+                worker_cpu_s=dict(cpu_by_product),
+                flush_s=time.perf_counter() - flush_start,
+                flush_in_step=self.executing_step,
                 wall_s=time.time() - self.issued,
                 remaining=self.end - time.monotonic(),
                 **report,

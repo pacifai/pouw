@@ -436,8 +436,14 @@ def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
 
 
 def _group(p, i, q, cache, tables, layout, sink):
+    timing = getattr(sink, "timing", None)
+    if timing is not None:
+        start = timing.start()
     pages, kv = layout.read(cache, tables)
     live = layout.gathered
+    if timing is not None:
+        timing.end(sink.kind, "attention_shared", start)
+        start = timing.start()
     queries = q.index_select(0, layout.query).reshape(-1, layout.tokens, 32, 128)[layout.owner]
     mean = layout.center(kv[..., :128])
     keys = _keys(kv[..., :128], live, mean[layout.owner], p.pad)
@@ -447,6 +453,9 @@ def _group(p, i, q, cache, tables, layout, sink):
     del r, queries, keys, ka, mean
     probs = layout.probabilities(scores[: layout.live])
     del scores
+    if timing is not None:
+        timing.end(sink.kind, "qk", start)
+        start = timing.start()
     values, scales = _values(kv[..., 128:], live, p.pad)
     del kv
     a, b = _pv_inputs(probs, values, scales, p.time)
@@ -455,11 +464,17 @@ def _group(p, i, q, cache, tables, layout, sink):
     ka = sink.keys(i, "pv", layout.coords, layout.padded)
     contributions, r = p.graphs.attention(_padded(a, layout.padded), _padded(b, layout.padded), ka)
     _retain(sink, p, i, "pv", layout, cache, pages, r, None, pv)
-    return layout.merge(contributions[: layout.live])
+    merged = layout.merge(contributions[: layout.live])
+    if timing is not None:
+        timing.end(sink.kind, "pv", start)
+    return merged
 
 
 def attend(p, i, module, q, k, v, tables, slots, entries, sink):
     """Supply the actual attention output consumed by vLLM's output projection."""
+    timing = getattr(sink, "timing", None)
+    if timing is not None:
+        start = timing.start()
     cache = module.kv_cache
     if (
         not p.fused_attention
@@ -481,7 +496,14 @@ def attend(p, i, module, q, k, v, tables, slots, entries, sink):
     v = v.reshape(rows, 8, 128).contiguous()
     module.impl.do_kv_cache_update(module, k, v, cache, slots)
     plans = _plans(tuple(map(tuple, entries)), sink.length, cache.size(2), q.device)
-    result = torch.cat([_group(p, i, q, cache, tables, plan, sink) for plan in plans], 0)
+    if timing is not None:
+        timing.end(sink.kind, "attention_shared", start)
+    parts = [_group(p, i, q, cache, tables, plan, sink) for plan in plans]
+    if timing is not None:
+        start = timing.start()
+    result = torch.cat(parts, 0)
+    if timing is not None:
+        timing.end(sink.kind, "attention_shared", start)
     if result.shape != (rows, 4096):
         raise RuntimeError("missing attention rows")
     return result

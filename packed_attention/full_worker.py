@@ -168,6 +168,7 @@ def _open_group(args):
     previous = None
     result = []
     for idx, header, weight, a, b, roots, row, col, digest in tasks:
+        begin = time.process_time()
         submitted, size = None, 0
         try:
             statement = (header, weight, a, b)
@@ -195,7 +196,7 @@ def _open_group(args):
         except (ValueError, TypeError, OverflowError) as exc:
             previous = None
             status, reason = "invalid", str(exc)[:240]
-        result.append((idx, (status, reason, submitted or time.time(), size)))
+        result.append((idx, (status, reason, submitted or time.time(), size), time.process_time() - begin))
     return result
 
 
@@ -251,6 +252,7 @@ class Workers:
         self.prepare(key_raw)
         items = list(tasks)
         results = [None] * len(items)
+        self.cpu_seconds = [0.0] * len(items)
         refs, work = {}, []
 
         with tempfile.TemporaryFile(dir=self._dir.name) as shared:
@@ -284,7 +286,8 @@ class Workers:
                 for start in range(0, len(work), 16)
             ]
             for group in self._pool.map(_open_group, chunks):
-                for idx, result in group:
+                for idx, result, cpu in group:
+                    self.cpu_seconds[idx] = cpu
                     results[idx] = result
         if any(x is None for x in results):
             raise RuntimeError("missing CPU verdict")

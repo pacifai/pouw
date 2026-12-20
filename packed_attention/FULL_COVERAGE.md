@@ -69,6 +69,35 @@ The fixed input passages repeat, so these metrics describe this workload
 only. The first prediction belongs to prefill. The rest belong to decode.
 Earlier runs without a matched control retain their original report format.
 
+## Timing and work breakdown
+
+For a complete ledger, run the [breakdown](../scripts/long_verification/tradeoffs.py)
+from the repository root.
+
+```sh
+python3 -B scripts/long_verification/tradeoffs.py "$LEDGER"
+```
+
+The breakdown counts live MACs for each product and divides by the expected
+MACs for the whole workload. These coverage points add up to 100 across
+distinct products. The same work also appears grouped by schedule step
+and by prefill or decode. A mixed step includes both phases.
+
+The engine measures elapsed time by step type. A step can block to verify
+an earlier window. The ledger times those waits and the final check after
+generation separately. A window can cover several steps. Only the entire
+window earns credit.
+
+CUDA events bracket operations in the live PoUW run and a separate fourth
+BF16 run. These intervals include stream waits and gaps between launches.
+Native attention runs as one operation. The PoUW profile separates QK
+through softmax, PV through reduction, and shared cache and layout work.
+Each CPU worker also records its process time per opening, including any
+tree construction, proof encoding and verification. Worker times run in
+parallel and exclude staging. Adding worker seconds to CUDA or elapsed
+seconds would double count time. The breakdown describes where this run
+spent time. Savings from omitting a product need a separate comparison.
+
 ## Two verifier scopes
 
 The [network verifier](../src/pouw/verifier/commitments.py) implements

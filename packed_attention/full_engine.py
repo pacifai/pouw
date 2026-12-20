@@ -248,6 +248,7 @@ class Generation:
         self.tables, self.slots = blocks[0], slots[0]
         self.check_slots()
         self.ordinal = 0
+        self.sink.kind = self.kind
         self.sink.step(self.step_index, entries)
         self.state = "layers"
         return blocks, slots
@@ -274,8 +275,7 @@ class Generation:
     def linear(self, i, name):
         import torch
 
-        def run(x):
-            self.require(i, name)
+        def compute(x):
             if x.size(0) != self.plan.rows:
                 raise RuntimeError("missing or padded input rows")
             if not self.plan.prompt:
@@ -296,6 +296,13 @@ class Generation:
             if self.simple and name != "qkv":
                 return top, None
             return join_rows(self.p, top, decode, self.restore, name == "qkv"), None
+
+        def run(x):
+            self.require(i, name)
+            start = self.sink.timing.start()
+            y = compute(x)
+            self.sink.timing.end(self.kind, name, start)
+            return y
 
         return run
 
@@ -322,6 +329,7 @@ class Generation:
             or hidden_states.shape != (len(self.entries), 4096)
         ):
             raise RuntimeError("missing model product or unexpected head input")
+        start = self.sink.timing.start()
         coords = self.plan.head
         x = hidden_states.index_select(0, self.selected)
         pad = (16 if len(x) <= 16 else 32) - len(x)
@@ -330,6 +338,7 @@ class Generation:
         logits = torch.cat(
             [self.project(i, "head", x, coords, False)[: len(coords)] for i in range(0, VOCAB, CHUNK)], dim=1
         )
+        self.sink.timing.end(self.kind, "head", start)
         self.state = "head"
         # vLLM discards the sampler slot for a still-incomplete prompt chunk.
         if len(coords) < len(self.entries):
@@ -362,6 +371,7 @@ class Generation:
         if self.state != "idle":
             raise RuntimeError("overlapping engine steps")
         self.state = "pending"
+        self.sink.executing_step = self.step_index
         start = time.perf_counter()
         result = self.original_step(*args, **kwargs)
         if self.state != "sampled":
@@ -440,6 +450,7 @@ class Generation:
             head_rows=len(flat),
             peak_device_bytes=torch.cuda.max_memory_allocated(),
             graph_replays=self.p.graphs.report(),
+            device_seconds=self.sink.timing.report(),
         )
         for phase, select in (("prefill", t == 0), ("decode", t > 0)):
             info[phase] = dict(
@@ -449,6 +460,7 @@ class Generation:
             )
         reference.attach(info, req, t, top)
         self.log(dict(event="full_generation", **info))
+        self.sink.executing_step = None
         self.sink.finish()
         info["end_to_end_seconds"] = time.perf_counter() - start
         self.log(dict(event="full_execution", **info))
@@ -544,5 +556,8 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
                 replay_checks_per_graph=2,
             )
         )
+        from .full_timing import Timings
+
+        sink.timing = Timings()
         sink.ready(p, hashes)
         return Generation(base, p, sink, log, length, outputs).generate(tokens, reference)
