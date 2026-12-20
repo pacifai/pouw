@@ -19,6 +19,7 @@ from .full_policy import DENSE, DYNAMIC, Policy, required
 HEADS = tuple(range(0, 128256, 16384))
 PICKS = 4414
 DOMAIN = b"pouw/experimental/long-live/v1/"
+SPLIT_DOMAIN = b"pouw/experimental/long-live/v2/"
 FULL_SCHEDULE = "3ad6de5d57fad61d71741f3ce129a939fec9c7721c2fe0815dd83142d6a47c5f"
 
 
@@ -196,17 +197,17 @@ class Batch:
         return (self.bases[j] + key // 128, t * 4, col // 64 * 64), self.types[j]
 
 
-def child_prefix(raw, batch):
-    return blake3(DOMAIN + b"child" + raw + batch.payload).digest(length=24)
+def child_prefix(raw, batch, domain=DOMAIN):
+    return blake3(domain + b"child" + raw + batch.payload).digest(length=24)
 
 
 def child(raw, prefix, i):
     return raw[:36] + prefix + i.to_bytes(8, "little") + raw[68:]
 
 
-def draw(root, ends):
+def draw(root, ends, domain=DOMAIN):
     require(len(root) == 32 and ends and ends[-1] > 0, "bad commitment")
-    data = blake3(DOMAIN + b"picks" + root).digest(length=16 * PICKS)
+    data = blake3(domain + b"picks" + root).digest(length=16 * PICKS)
     for j in range(0, len(data), 16):
         pos = int.from_bytes(data[j : j + 16], "little") % ends[-1]
         group = bisect_right(ends, pos)

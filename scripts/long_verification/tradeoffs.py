@@ -1,15 +1,4 @@
-"""Compare incremental live MAC coverage and measured time in a complete full-long ledger.
-
-Coverage points are percentages of all live MACs. The dense and attention
-subtotals overlap their individual products. Engine steps can contain both
-phases and verification of earlier steps. Window and CUDA event times overlap
-these steps. CUDA events include waits. Removing a product can change other
-timings. Work credit applies to whole windows only. Synchronous flushes
-include GPU synchronization and are charged to the step that waits, or
-to the final verdict after generation. Worker CPU seconds sum parallel
-opening tasks, excluding staging. Native wall time uses the median run.
-Native CUDA events come from a separate instrumented trial.
-"""
+"""Report coverage, credit and timing from a complete long benchmark ledger."""
 
 import argparse
 import json
@@ -24,6 +13,17 @@ else:
 
 DIRECT = (*PROJECTIONS, "head")
 ATTENTION = ("qk", "pv", "attention_shared")
+INTERPRETATION = """Compare incremental live MAC coverage and measured time in a complete full-long ledger.
+
+Coverage points are percentages of all live MACs. The dense and attention
+subtotals overlap their individual products. Engine steps can contain both
+phases and verification of earlier steps. Window and CUDA event times overlap
+these steps. CUDA events include waits. Removing a product can change other
+timings. {credit} Synchronous flushes
+include GPU synchronization and are charged to the step that waits, or
+to the final verdict after generation. Worker CPU seconds sum parallel
+opening tasks, excluding staging. Native wall time uses the median run.
+Native CUDA events come from a separate instrumented trial."""
 
 
 def work_by_kind(plan):
@@ -148,6 +148,22 @@ def window(row, plan):
         require(cpu.keys() == row["draws"].keys(), "incomplete worker timing")
         require(all(type(t) in (int, float) and 0 <= t < math.inf for t in cpu.values()), "invalid worker time")
         record["worker_cpu_s"] = cpu
+    if "commitments" in row:
+        record["commitments"] = {
+            key: dict(
+                root=c["root"],
+                macs=sum(c["work"].values()),
+                credited_macs=c["credited"],
+                accepted=c["accepted"],
+                complete=c["complete"],
+                unresolved=c["unresolved"],
+                distinct_statuses=c["statuses"],
+                picks=c["picks"],
+                bad_draws=c["bad_draws"],
+                max_open_age_s=c["max_open_age_s"],
+            )
+            for key, c in row["commitments"].items()
+        }
     return record
 
 
@@ -167,6 +183,53 @@ def timing_totals(windows, plan):
         # Each partition reports the same worker seconds at a different granularity.
         times["worker_cpu_s"] = groups(cpu)
     return times, flush
+
+
+def eligibility_label(fraction):
+    if fraction is None:
+        return "unknown"
+    if 0.99999 < fraction < 1:
+        return ">99.999%"
+    if 0 < fraction < 0.00001:
+        return "<0.001%"
+    return f"{fraction:.3%}"
+
+
+def commitment_summary(rows, shadow):
+    """Compare each independent verdict group to its schedule and the entire workload."""
+    title = "Independent shadow commitments" if shadow else "Independent commitments"
+    lines = [
+        "",
+        f"### {title}",
+        "",
+        "A window can earn partial credit. Each active phase and product group has its own verdict.",
+        "Credit uses scheduled work, including skipped products. Eligibility estimates cover audited work.",
+        "Credited multiply-accumulates (MACs) are rounded to the nearest whole MAC.",
+        "",
+        "| Group | Phase | Complete | Eligible | Credited MACs | % of row | % of workload |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    outcomes = []
+    for key, label in (("dense", "Dense + head"), ("qk", "QK"), ("pv", "PV"), ("total", "All")):
+        for phase in (*PHASES, "both"):
+            scope = key if phase == "both" else phase if key == "total" else f"{phase}/{key}"
+            row = rows[scope]
+            count, fraction = row["commitments"], row["estimated_eligible_fraction"]
+            complete = f"{row['completed']}/{count}" if count else "—"
+            eligible = eligibility_label(fraction) if count else "—"
+            lines.append(
+                f"| {label} | {phase.capitalize()} | {complete} | {eligible} | {row['credited_macs']:,.0f} | "
+                f"{row['credited_fraction']:.4%} | {row['credited_workload_fraction']:.4%} |"
+            )
+            if "/" in scope:
+                reasons = [f"`{s}` × {n:,}" for s, n in sorted(row["distinct_statuses"].items()) if s != "match" and n]
+                if row["refused_commits"]:
+                    reasons.append(f"{row['refused_commits']:,} refused commitments")
+                if reasons:
+                    outcomes.append(f"- {label}, {phase} — " + ", ".join(reasons))
+    if outcomes:
+        lines.extend(["", "Distinct opening exceptions and refused commitments", "", *outcomes])
+    return lines
 
 
 def summary(audit, checked):
@@ -217,8 +280,7 @@ def summary(audit, checked):
             "",
             f"- Audited against the full schedule — {total['audited']:,}/{total['expected']:,} multiply-accumulates "
             f"({total['audited_fraction']:.4%})",
-            "- Estimated numerical eligibility of audited work — "
-            + ("unknown" if eligible is None else f"{eligible:.3%}"),
+            f"- Estimated numerical eligibility of audited work — {eligibility_label(eligible)}",
             f"- Credited against the full schedule — {share:.4%} ({audit.completed}/{audit.windows} windows complete)",
         ]
     )
@@ -230,6 +292,8 @@ def summary(audit, checked):
     if audit.statuses.keys() - {"match"}:
         counts = ", ".join(f"{n:,} {k}" for k, n in sorted(audit.statuses.items()))
         lines.append(f"- Distinct opening outcomes — {counts}")
+    if "commitment_groups" in checked:
+        lines.extend(commitment_summary(checked["commitment_groups"], shadow))
     return "\n".join(lines)
 
 
@@ -274,6 +338,14 @@ def report(ledger, *, markdown=False):
     require(flush["after_generation"] <= after_generation, "invalid final flush duration")
     if "profile_seconds" in native:
         require(0 < native["profile_seconds"] < math.inf and b, "invalid BF16 profile")
+    credit = "Work credit applies to whole windows only."
+    if "commitment_groups" in checked:
+        credit = (
+            "Credit is independent for dense projections including the head, QK and PV in each phase. "
+            "Each window counts time once even when some commitments fail. "
+            "In commitment_groups, credited_fraction uses the group's scheduled MACs and "
+            "credited_workload_fraction uses the full schedule. Totals overlap their constituent groups."
+        )
     result = dict(
         mode=audit.mode,
         schedule=audit.plan.digest,
@@ -287,8 +359,10 @@ def report(ledger, *, markdown=False):
         cuda=compare_device(p["all"], b.get("all", {})) if p else None,
         window_totals=dict(count=len(windows), complete=audit.completed, credited_macs=credited, **times),
         windows=windows,
-        interpretation=__doc__.strip(),
+        interpretation=INTERPRETATION.format(credit=credit),
     )
+    if "commitment_groups" in checked:
+        result.update(commitment_mode=checked["commitment_mode"], commitment_groups=checked["commitment_groups"])
     if audit.plan.policy:
         result["interpretation"] += (
             " Coverage and credited fractions use the entire scheduled workload. "

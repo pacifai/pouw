@@ -403,7 +403,7 @@ def main():
         policy = parse_policy(args, full_long)
     except ValueError as exc:
         parser.error(str(exc))
-    live = ("--suite=full-long", "--suite=pv-diagnostic", "--pouw-")
+    live = ("--suite=full-long", "--suite=pv-diagnostic", "--pouw-", "--split-commitments")
     if any(x.startswith(live) for x in args.benchmark_arg) and args.benchmark_arg not in LIVE_SUITES:
         parser.error("use one live suite and pass --pouw-* options directly to the runner")
     if args.benchmark_arg in LIVE_SUITES:
@@ -411,11 +411,14 @@ def main():
             parser.error(f"the long verifier requires --model-revision={MODEL_REVISION}")
         args.model_revision = MODEL_REVISION
     args.selection = policy.argv() if full_long else []
+    if args.split_commitments:
+        args.selection.append("--split-commitments")
     if any(not math.isfinite(x) or x <= 0 for x in (args.max_hours, args.max_gpu_price, args.retry_minutes)):
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
     if args.benchmark_arg == ["--suite=pv-diagnostic"] and (args.max_hours > 0.75 or args.max_gpu_price > 4.40):
         parser.error("PV diagnostic cap exceeded")
-    if args.benchmark_arg == ["--suite=full-long"] and (args.max_hours > 1.5 or args.max_gpu_price > 4.40):
+    full_limit = 2.5 if args.split_commitments else 1.5
+    if full_long and (args.max_hours > full_limit or args.max_gpu_price > 4.40):
         parser.error("full-long cap exceeded")
     if args.benchmark_arg == ["--suite=pearl-repro"]:
         if args.max_gpu_price > 9.30 or args.max_hours * args.max_gpu_price > 2.94 or args.max_hours > 0.5:
@@ -438,6 +441,7 @@ def main():
                     "storage_tax_extra": True,
                     "commands": commands(args),
                     **({"long_plan": policy.plan(24, 8192, 1024)} if full_long else {}),
+                    **({"commitment_mode": "phase_product"} if args.split_commitments else {}),
                     "env_file_read_only_on_run": str(args.env_file),
                     "retry_minutes": args.retry_minutes,
                     "benchmark_present": (ROOT / "packed_attention/benchmark.py").is_file(),

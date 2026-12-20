@@ -42,7 +42,7 @@ def preview(name, policy):
     )
 
 
-def completed(path, name, policy):
+def completed(path, name, policy, split=False):
     if not path.is_file() or path.is_symlink():
         return False
     with path.open(encoding="utf-8") as stream:
@@ -57,6 +57,7 @@ def completed(path, name, policy):
                 return False
             if (
                 row.get("policy") != policy.as_dict()
+                or row.get("commitment_mode") != ("phase_product" if split else None)
                 or tuple(row.get(k) for k in ("batch", "length", "outputs")) != GEOMETRY[name]
             ):
                 return False
@@ -86,11 +87,13 @@ def main():
     stages = ("smoke", "pv96") if args.suite == "pv-diagnostic" else ("smoke", "long")
     if args.smoke_only:
         stages = ("smoke",)
+    mode = {"commitment_mode": "phase_product"} if args.split_commitments else {}
     if args.plan:
         plan = dict(
             model_revision=MODEL_REVISION,
             policy=policy.as_dict(),
             stages={name: preview(name, policy) for name in stages},
+            **mode,
         )
         print(json.dumps(plan, indent=2))
         return
@@ -102,7 +105,9 @@ def main():
     elif args.seconds is None or not math.isfinite(args.seconds) or args.seconds <= 110:
         parser.error("supply --seconds above 110 to allow the 30 s reserve and an 80 s verification window")
     selection = policy.argv() if args.suite == "full-long" else []
-    identifier = hashlib.sha256(json.dumps(policy.as_dict(), sort_keys=True).encode()).hexdigest()
+    if args.split_commitments:
+        selection.append("--split-commitments")
+    identifier = hashlib.sha256(json.dumps({**policy.as_dict(), **mode}, sort_keys=True).encode()).hexdigest()
     os.environ["PATH"] = os.pathsep.join((os.path.dirname(sys.executable), "/usr/local/cuda/bin", os.environ["PATH"]))
     if not args.child:
         args.out.mkdir(exist_ok=True, parents=True)
@@ -111,7 +116,9 @@ def main():
             marker = args.out / f".{args.suite}-{name}-{identifier}-finished"
             if marker.is_file():
                 previous = marker.read_text()
-                if Path(previous).name == previous and completed(args.out / previous, name, policy):
+                if Path(previous).name == previous and completed(
+                    args.out / previous, name, policy, args.split_commitments
+                ):
                     print("Finished in prior attempt:", args.out / previous, flush=True)
                     continue
                 raise RuntimeError(f"stale or incomplete stage marker {marker}, use a fresh --out directory")
@@ -136,14 +143,14 @@ def main():
                 ],
                 check=True,
             )
-            if not completed(path, name, policy):
+            if not completed(path, name, policy, args.split_commitments):
                 raise RuntimeError("incomplete serving pass")
             marker.write_text(path.name)
             print(f"{name} ledger: {path}", flush=True)
         return
 
     def log(row):
-        line = json.dumps(dict(row, ts=time.time(), mode=args.child), sort_keys=True, allow_nan=False)
+        line = json.dumps(dict(row, ts=time.time(), mode=args.child, **mode), sort_keys=True, allow_nan=False)
         with args.out.open("a") as output:
             output.write(line + "\n")
         print(line, flush=True)
@@ -176,7 +183,7 @@ def main():
     diagnostics = args.out.with_suffix(".observations.ndjson") if args.suite == "pv-diagnostic" else None
     if diagnostics is not None:
         diagnostics.touch(exist_ok=False)
-    sink = Ledger(log, args.end, diagnostics=diagnostics, policy=policy, **cfg)
+    sink = Ledger(log, args.end, diagnostics=diagnostics, policy=policy, split=args.split_commitments, **cfg)
     try:
         info = serve(args.model, sink, log, **cfg)
         if info["schedule"] != sink.plan.schedule:

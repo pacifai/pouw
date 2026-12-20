@@ -15,8 +15,9 @@ from pouw.upstream import EncodedMatrix, JobHeader, Target
 from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.summary import CommittedWork
 
-from .full_layout import DENSE, DOMAIN, HEADS, PICKS, Manifest, child, child_prefix, draw, encode, require
+from .full_layout import DENSE, DOMAIN, HEADS, PICKS, SPLIT_DOMAIN, Manifest, child, child_prefix, draw, encode, require
 from .full_policy import Policy
+from .full_split import aggregate, partition
 
 GIB = 1 << 30
 KA = subkey(LABEL_KEY_A)
@@ -62,21 +63,25 @@ class Submission:
     declared: bytes
     source: object
 
-    def consume(self, h):
+    def consume(self, h, indices=None):
         # The verifier receives the entire immutable digest transcript. No
         # prover-supplied sibling paths or unauthenticated post-pick digests.
         b = self.layout
         h.update(len(b.payload).to_bytes(4, "little"))
         h.update(b.payload)
         h.update(self.declared)
-        h.update(self.roots.numpy().reshape(-1))
-        h.update(self.hashes.numpy().reshape(-1))
+        roots, hashes = self.roots, self.hashes
+        if indices is not None:
+            h.update(encode(indices))
+            roots, hashes = roots[indices], hashes[indices]
+        h.update(roots.numpy().reshape(-1))
+        h.update(hashes.numpy().reshape(-1))
 
-    def open(self, raw, observed):
+    def open(self, raw, observed, domain=DOMAIN):
         b = self.layout
         indices = sorted({idx for idx, _, _ in observed})
         mats = {}
-        prefix = child_prefix(raw, b)
+        prefix = child_prefix(raw, b, domain)
         if b.dynamic:
             ac, asc, bc, bs = [x.contiguous().cpu() for x in self.source(indices)]
             require(
@@ -162,7 +167,10 @@ def verdict(issued, arrived, work, metadata, checks):
 
 
 class Ledger:
-    def __init__(self, log, end, *, batch, length, outputs, diagnostics=None, policy=Policy()):
+    def __init__(self, log, end, *, batch, length, outputs, diagnostics=None, policy=Policy(), split=False):
+        require(not (split and diagnostics is not None), "PV diagnostic requires joint commitments")
+        self.split = split
+        self.domain = SPLIT_DOMAIN if split else DOMAIN
         self.diagnostics = diagnostics
         self.capture_pv = diagnostics is not None
         self.log = log
@@ -206,7 +214,7 @@ class Ledger:
         self.roots = self.workers.roots
         require(set(self.roots) == expected and all(len(v) == 64 for v in self.roots.values()), "bad declared roots")
         self.session = blake3(
-            DOMAIN
+            self.domain
             + encode([self.plan.schedule, token_hashes, self.policy.as_dict()])
             + self.key.raw
             + b"".join(self.roots[k] for k in sorted(expected))
@@ -227,7 +235,7 @@ class Ledger:
                 expected=self.plan.expected,
                 cpu_limit=self.cpu_limit,
                 picks=PICKS,
-                layout=DOMAIN.decode(),
+                layout=self.domain.decode(),
             )
         )
 
@@ -261,7 +269,7 @@ class Ledger:
     def keys(self, i, name, coords, padded):
         require(self.pending is None and self.window is not None, "unrecorded operation or missing challenge")
         b = self.plan.take(i, name, coords, padded)
-        prefix = child_prefix(self.raw, b)
+        prefix = child_prefix(self.raw, b, self.domain)
         base = self.raw[:36] + prefix
         tail = self.raw[68:]
         data = bytearray(
@@ -309,9 +317,15 @@ class Ledger:
         flush_start = time.perf_counter()
         require(self.pending is None and self.window, "incomplete statement")
         torch.cuda.synchronize()
-        root, work = commit(self.raw, self.session, self.seq, self.window)
+        if self.split:
+            root, roots, groups = partition(self.raw, self.session, self.seq, self.first, self.last, self.window)
+        else:
+            root, work = commit(self.raw, self.session, self.seq, self.window)
         arrived = time.time()
-        selected = select(root, self.window)
+        if self.split:
+            selections = {key: group.picks(bytes.fromhex(roots[key]), self.window) for key, group in groups.items()}
+        else:
+            selections = {None: select(root, self.window)}
         self.log(
             dict(
                 event="sealed",
@@ -320,7 +334,8 @@ class Ledger:
                 last=self.last,
                 seconds=arrived - self.issued,
                 batches=len(self.window),
-                selected=len(selected),
+                selected=len({j for picked in selections.values() for j in picked}),
+                **({"commitments": roots} if self.split else {}),
                 host_bytes=self.cpu,
                 device_bytes=self.gpu,
                 root=root.hex(),
@@ -332,17 +347,30 @@ class Ledger:
         observations = []
         if self.capture_pv:
             from .pv_observe import describe, observe
-        for j, indices in selected.items():
-            s = self.window[j]
-            tasks.extend(s.open(self.raw, indices))
-            if self.capture_pv:
-                observations.extend(describe(s, k, v) for k, v in indices.items())
-            metadata.extend((j, k, v) for k, v in indices.items())
+        ranges = {}
+        for key, picked in selections.items():
+            start = len(tasks)
+            for j, indices in picked.items():
+                s = self.window[j]
+                tasks.extend(s.open(self.raw, indices, self.domain))
+                if self.capture_pv:
+                    observations.extend(describe(s, k, v) for k, v in indices.items())
+                metadata.extend((j, k, v) for k, v in indices.items())
+            require(len(metadata) == len(tasks) > start, "missing selected openings")
+            ranges[key] = slice(start, len(tasks))
         torch.cuda.synchronize()
         built = time.time()
         self.window.clear()
-        checks = self.workers.check(self.key.raw, tasks, diagnose=self.capture_pv)
-        report = verdict(self.issued, arrived, work, metadata, checks)
+        checks = self.workers.check(self.key.raw, tasks, diagnose=self.capture_pv, submit_first=self.split)
+        require(len(checks) == len(tasks), "incorrect number of worker verdicts")
+        if self.split:
+            reports = {}
+            for key, indices in ranges.items():
+                v = verdict(self.issued, arrived, groups[key].work, metadata[indices], checks[indices])
+                reports[key] = dict(root=roots[key], **v)
+            report = aggregate(reports)
+        else:
+            report = verdict(self.issued, arrived, work, metadata, checks)
         cpu_by_product = Counter()
         for (_, _, tags), cpu in zip(metadata, self.workers.cpu_seconds, strict=True):
             require(len(tags) == 1, "ambiguous opening phase")
@@ -350,7 +378,7 @@ class Ledger:
         self.timing.flush()
         if self.capture_pv:
             observe(self.diagnostics, self.seq, root, self.issued, observations, metadata, checks, tasks)
-        self.audited.update(work)
+        self.audited.update(report["work"])
         self.reports.append(report)
         self.log(
             dict(
@@ -376,9 +404,11 @@ class Ledger:
         paid = sum(x["credited"] for x in self.reports)
         complete = sum(x["complete"] for x in self.reports)
         by_phase = Counter()
-        for r in self.reports:
-            for tag, m in r["work"].items():
-                by_phase[tag] += m * r["credited"] / sum(r["work"].values())
+        for window in self.reports:
+            parts = window["commitments"].values() if "commitments" in window else (window,)
+            for r in parts:
+                for tag, m in r["work"].items():
+                    by_phase[tag] += m * r["credited"] / sum(r["work"].values())
         return dict(
             windows=len(self.reports),
             completed=complete,

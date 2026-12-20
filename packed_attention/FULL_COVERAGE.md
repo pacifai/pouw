@@ -156,8 +156,8 @@ and by prefill or decode. A mixed step includes both phases.
 
 The engine measures elapsed time by step type. A step can block to verify
 an earlier window. The ledger times those waits and the final check after
-generation separately. A window can cover several steps. Only the entire
-window earns credit.
+generation separately. A window can cover several steps. Each commitment
+in the window receives a separate verdict.
 
 CUDA events bracket operations in the live PoUW run and a separate fourth
 BF16 run. These intervals include stream waits and gaps between launches.
@@ -178,7 +178,8 @@ QK on 128-token prefill. The operator sets a process-wide allowance in
 credit. They make no claim about the model that produced the inputs.
 
 The [long verifier](full_ledger.py) runs in the serving experiment's process
-and uses a separate `pouw/experimental/long-live/v1/` transcript. Its
+and uses a separate transcript, `pouw/experimental/long-live/v1/` for
+joint commitments and `pouw/experimental/long-live/v2/` for split ones. Its
 results describe this local experiment. The network verifier does not
 accept long transcripts. The long timer includes synchronous opening and
 CPU checking.
@@ -190,14 +191,44 @@ CPU checking.
    no work. Both long suites first exercise a four-request smoke test.
 2. **Eligibility** estimates the share of work passing upstream's numerical
    rules. Each window commits all its digests. The verifier draws 4,414
-   positions weighted by live MACs, then [checks the selected output
+   positions per commitment weighted by live MACs, then [checks the selected output
    blocks](full_worker.py). The selection uses the commitment, without a
    mining difficulty cutoff. The estimate comes from sampled openings.
 3. **Credit** is the work left after the verifier applies its acceptance
    rules. A dense numerical rejection disclosed against a committed zero
    digest permits a statistical deduction. A rejected dynamic attention
-   opening, a mismatched proof or an unresolved pick leaves the whole
-   window with zero credit. The ledger records the causes separately.
+   opening, a mismatched proof or an unresolved pick leaves the affected
+   commitment with zero credit. The ledger records the causes separately.
+
+## Independent commitments
+
+Pass `--split-commitments` to `full-long` for separate results for dense
+projections plus the head, QK and PV in each of prefill and decode.
+The default joint mode preserves the earlier experiment. The
+[partition](full_split.py) follows the selected schedule before sampling.
+The head can launch both phases at once. Each commitment binds just its
+own rows' evidence and opens them with the original launch indices.
+
+Each nonempty group has its own root, draw population, deadline checks
+and statistical deduction. The root binds the session, window, job,
+phase and family. The verifier receives every root before selecting any
+openings. A mixed window with all six groups uses 26,484 draws. The
+window digest records the ordered set of roots for the offline check.
+It does not decide which openings to request.
+
+The groups share the same clock and 15-second commitment deadline. The
+worker pool submits the encoded proofs to temporary files before verifying
+them. Receipt time follows the write of each complete proof. The 60-second
+opening deadline still runs from job issuance. A late commitment submission
+can affect every group in a window. A rejected PV opening affects only
+that phase's PV credit. The offline reader rejects missing groups, wrong
+draw counts, mismatched roots between records and incorrect credit totals.
+
+The report sums credits across groups. A window can earn credit even when
+its `complete` field is false. The per-commitment statistical discount
+remains the same. A guarantee across an entire run with many commitments
+would need to account for their number. Old joint logs cannot be rescored
+as independent commitments because the roots and samples change.
 
 ## H100 measurements before long graph replay
 

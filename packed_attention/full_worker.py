@@ -12,6 +12,7 @@ import os
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from functools import lru_cache
 from multiprocessing.reduction import DupFd
 from pathlib import Path
@@ -165,6 +166,25 @@ def _open_group(args):
     directory, raw, fd, tasks, diagnose = args
     with os.fdopen(fd.detach(), "rb") as f:
         data = np.memmap(f, dtype=np.uint8, mode="r")
+    return _build_group(directory, raw, data, tasks, diagnose=diagnose)
+
+
+@dataclass(frozen=True)
+class _Submitted:
+    received: float
+    size: int
+    statement: tuple
+
+
+def _submit_group(args):
+    directory, raw, operands, tasks, path = args
+    data = np.memmap(operands, dtype=np.uint8, mode="r")
+    # A successful unbuffered write makes all bytes available to the verifier.
+    with path.open("xb", buffering=0) as proofs:
+        return _build_group(directory, raw, data, tasks, proofs=proofs)
+
+
+def _build_group(directory, raw, data, tasks, *, diagnose=False, proofs=None):
     previous = None
     result = []
     for idx, header, weight, a, b, roots, row, col, digest in tasks:
@@ -188,15 +208,45 @@ def _open_group(args):
             if row % 4 or col % 64 or not 0 <= row <= shape[0] - 4 or not 0 <= col <= shape[1] - 64:
                 raise ValueError("invalid opening corner")
             encoded = _encode(raw, shape, left, right, row, col)
-            submitted = time.time()
             size = len(encoded)
-            status, reason = _verify(
-                encoded, raw, header, shape, roots, row, col, digest, b is not None, diagnose=diagnose
-            )
+            expected = (header, shape, roots, row, col, digest, b is not None)
+            if proofs is not None:
+                if proofs.write(encoded.encode("ascii")) != size:
+                    raise OSError("short opening submission")
+                pending = _Submitted(time.time(), size, expected)
+                result.append((idx, pending, time.process_time() - begin))
+                continue
+            submitted = time.time()
+            status, reason = _verify(encoded, raw, *expected, diagnose=diagnose)
         except (ValueError, TypeError, OverflowError) as exc:
             previous = None
             status, reason = "invalid", str(exc)[:240]
         result.append((idx, (status, reason, submitted or time.time(), size), time.process_time() - begin))
+    return result
+
+
+def _verify_group(args):
+    path, raw, submitted, diagnose = args
+    result = []
+    with path.open("rb") as proofs:
+        for idx, item, cpu in submitted:
+            if not isinstance(item, _Submitted):
+                # A failed construction already has its final invalid verdict.
+                result.append((idx, item, cpu))
+                continue
+            begin = time.process_time()
+            encoded = proofs.read(item.size)
+            if len(encoded) != item.size:
+                raise ValueError("truncated opening submission")
+            try:
+                status, reason = _verify(encoded.decode("ascii"), raw, *item.statement, diagnose=diagnose)
+            except (ValueError, TypeError, OverflowError) as exc:
+                status, reason = "invalid", str(exc)[:240]
+            verdict = status, reason, item.received, item.size
+            result.append((idx, verdict, cpu + (time.process_time() - begin)))
+        if proofs.read(1):
+            raise ValueError("trailing opening bytes")
+    path.unlink()
     return result
 
 
@@ -238,7 +288,18 @@ class Workers:
         self.roots = dict(zip(self._index, values, strict=True))
         self._raw = raw
 
-    def check(self, key_raw, tasks, *, diagnose=False):
+    def _submit_first(self, operands, work, diagnose):
+        with tempfile.TemporaryDirectory(dir=self._dir.name) as inbox:
+            chunks = [
+                (self._dir.name, self._raw, operands, work[start : start + 16], Path(inbox) / str(start))
+                for start in range(0, len(work), 16)
+            ]
+            # No verification task can delay another group's submission.
+            pending = list(self._pool.map(_submit_group, chunks))
+            jobs = [(chunk[-1], self._raw, items, diagnose) for chunk, items in zip(chunks, pending, strict=True)]
+            return list(self._pool.map(_verify_group, jobs))
+
+    def check(self, key_raw, tasks, *, diagnose=False, submit_first=False):
         """With diagnostics on, the reason for policy and zero includes all failed checks and the raw report."""
         if diagnose:
             # Detect a missing upstream binding even if every sampled opening matches.
@@ -255,7 +316,8 @@ class Workers:
         self.cpu_seconds = [0.0] * len(items)
         refs, work = {}, []
 
-        with tempfile.TemporaryFile(dir=self._dir.name) as shared:
+        shared_file = tempfile.NamedTemporaryFile if submit_first else tempfile.TemporaryFile
+        with shared_file(dir=self._dir.name) as shared:
 
             def store(matrix):
                 ident = id(matrix)
@@ -281,11 +343,15 @@ class Workers:
             shared.flush()
             # A group can reuse one opening's trees for adjacent picks.
             work.sort(key=lambda t: (-t[3][2], t[3][0]))
-            chunks = [
-                (self._dir.name, self._raw, DupFd(shared.fileno()), work[start : start + 16], diagnose)
-                for start in range(0, len(work), 16)
-            ]
-            for group in self._pool.map(_open_group, chunks):
+            if submit_first:
+                groups = self._submit_first(shared.name, work, diagnose)
+            else:
+                chunks = [
+                    (self._dir.name, self._raw, DupFd(shared.fileno()), work[start : start + 16], diagnose)
+                    for start in range(0, len(work), 16)
+                ]
+                groups = self._pool.map(_open_group, chunks)
+            for group in groups:
                 for idx, result, cpu in group:
                     self.cpu_seconds[idx] = cpu
                     results[idx] = result

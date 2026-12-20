@@ -14,6 +14,7 @@ only the standard library. They neither allocate a GPU nor read credentials.
 
 ```sh
 python3 -m packed_attention.full_run --plan
+python3 -m packed_attention.full_run --plan --split-commitments
 python3 -m packed_attention.full_run --plan \
   --pouw-prefill=dense,head --pouw-decode=dense,head --pouw-output=bf16-shadow
 ```
@@ -38,6 +39,11 @@ These are **planned shares** for 24 requests with 8,192 prompt tokens and
 first four. `attention` selects both query–key (QK) and probability–value
 (PV) products. The [routing rules](FULL_COVERAGE.md#choose-which-products-to-cover)
 cover mixed batches and individual attention products.
+
+Use [`--split-commitments`](FULL_COVERAGE.md#independent-commitments)
+to get independent credit for dense plus head, QK and PV, separately for
+prefill and decode. The flag leaves the coverage selection unchanged.
+Omitting it reproduces the joint accounting used in the historical runs.
 
 - **`--pouw-output=pouw`** feeds corrected FP8 results into inference for
   selected products. Skipped products earn zero. An omitted required
@@ -150,8 +156,13 @@ these fields from the second command's JSON for a current run.
 | `coverage.coverage_points` | Audited MACs as a percentage of all scheduled MACs. Phase contributions in this JSON use the whole workload denominator. |
 | `estimated_eligible_fraction` | Work estimated to pass numerical checks divided by audited work. A null value means unknown. |
 | `credited_fraction` | Credit divided by all scheduled MACs, including skipped products in the denominator. |
+| `commitment_groups` | Split runs only. For example, `decode/dense` includes decode projections and head. `credited_macs` sums their commitment verdicts. `credited_fraction` uses that group's scheduled work and `credited_workload_fraction` uses the whole workload. |
 | `output_accounting` | Keep `credited_output_macs` separate from `credited_shadow_macs`. |
 | `logit_check` | Present only for shadow mode. Includes matched rows, dtype, byte count and comparison time. |
+
+For a split run, read `commitment_groups.total` for the total decision
+count and credit. The group, phase and overall subtotals overlap. A
+zero count of fully successful windows can coexist with positive credit.
 
 The offline reader checks recorded accounting. It cannot authenticate
 a log or replay missing proof bodies. The [network verifier](FULL_COVERAGE.md#two-verifier-scopes)

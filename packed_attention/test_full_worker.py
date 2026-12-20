@@ -2,6 +2,7 @@
 
 import json
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -12,7 +13,7 @@ from pouw.upstream import CommittedProduct, EncodedMatrix, JobHeader, Target, We
 from pouw.upstream.policy import _failures, policy_rejection
 from pouw.verifier.commitments import NO_HASH
 
-from .full_worker import Workers, _encode, _make_trees
+from .full_worker import Workers, _encode, _make_trees, _submit_group, _verify_group
 
 
 def fixture(m, n, k, row, col):
@@ -89,6 +90,16 @@ def test_both_sources_and_failures():
             "invalid",
         ]
         assert got[2][1] == "mismatched plane roots: A scales, B codes"
+        files = set(Path(workers._dir.name).iterdir())
+        first = time.time()
+        staged = workers.check(key.raw, ([static, dy, wrong_root] + bad) * 3, diagnose=True, submit_first=True)
+        last = time.time()
+        assert [(s, r, n) for s, r, _, n in staged] == [(s, r, n) for s, r, _, n in got] * 3
+        assert all(first <= t <= last for _, _, t, _ in staged)
+        assert len(workers.cpu_seconds) == len(staged)
+        assert all(cpu > 0 for cpu, (_, _, _, n) in zip(workers.cpu_seconds, staged, strict=True) if n)
+        assert not workers.check(key.raw, [], submit_first=True)
+        assert set(Path(workers._dir.name).iterdir()) == files
         with patch("pouw.upstream.policy.diagnose_jackpot_policy_v4", None):
             with pytest.raises(RuntimeError, match="missing V4"):
                 workers.check(key.raw, [static], diagnose=True)
@@ -119,6 +130,8 @@ def test_policy_rejection_requires_disclosed_zero_on_dense_only():
         assert [v[0] for v in original] == ["zero", "policy", "policy", "policy"]
         assert all(isinstance(v[1], str) for v in original)
         explained = workers.check(key.raw, tasks, diagnose=True)
+        staged = workers.check(key.raw, tasks, diagnose=True, submit_first=True)
+        assert [(s, r, n) for s, r, _, n in explained] == [(s, r, n) for s, r, _, n in staged]
         assert [(v[0], v[3]) for v in explained] == [(v[0], v[3]) for v in original]
         detail = policy_rejection(proof, h)
         assert all(v[1] == detail for v in explained)
@@ -142,3 +155,34 @@ def test_policy_rejection_requires_disclosed_zero_on_dense_only():
                 policy_rejection(proof, h)
     finally:
         workers.close()
+
+
+def test_submission_time_and_exact_framing(tmp_path):
+    key, h, a, b, proof = fixture(4, 128, 1024, 0, 64)
+    roots = b"".join(proof.activation_roots + proof.weight_roots)
+    digest, err = proof.tile_hash(h)
+    assert not err and digest
+    operands, inbox = tmp_path / "operands", tmp_path / "inbox"
+    with operands.open("wb") as stream:
+        a_ref = stream.tell(), *a.shape
+        stream.write(a.codes.tobytes() + a.scales.tobytes())
+        b_ref = stream.tell(), *b.shape
+        stream.write(b.codes.tobytes() + b.scales.tobytes())
+    task = (0, h.raw, None, a_ref, b_ref, roots, 0, 64, digest)
+    wire = proof.encode().encode("ascii")
+
+    def now():
+        assert inbox.read_bytes() == wire
+        return 61.5
+
+    with patch("packed_attention.full_worker.time.time", side_effect=now):
+        pending = _submit_group((tmp_path, key.raw, operands, [task], inbox))
+    args = (inbox, key.raw, pending, False)
+    for payload, message in ((wire[:-1], "truncated"), (wire + b"x", "trailing")):
+        inbox.write_bytes(payload)
+        with pytest.raises(ValueError, match=message):
+            _verify_group(args)
+    inbox.write_bytes(wire)
+    [(idx, check, cpu)] = _verify_group(args)
+    assert idx == 0 and check == ("match", "", 61.5, len(wire))
+    assert cpu > pending[0][2] > 0 and not inbox.exists()

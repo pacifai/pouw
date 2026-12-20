@@ -84,6 +84,11 @@ class Policy:
 
 
 def arguments(parser):
+    parser.add_argument(
+        "--split-commitments",
+        action="store_true",
+        help="full-long only. Verify dense plus head, QK and PV separately in each phase",
+    )
     for phase in ("prefill", "decode"):
         parser.add_argument(
             f"--pouw-{phase}",
@@ -97,7 +102,7 @@ def arguments(parser):
 
 def parse_policy(args, full_long):
     raw = (args.pouw_prefill, args.pouw_decode, args.pouw_output)
-    if not full_long and any(x is not None for x in raw):
+    if not full_long and (args.split_commitments or any(x is not None for x in raw)):
         raise ValueError("PoUW selection requires --suite=full-long")
     return Policy.parse(*(v if v is not None else d for v, d in zip(raw, ("all", "all", "pouw"), strict=True)))
 
