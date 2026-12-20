@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..cheats import CHEATS
+from ..cheats.proof_cheats import CHEATS
 from ..cheats.relay import submission_hash
 from ..setup.declared_weights import DeclaredWeights
 from ..upstream import GPU_FORMAT

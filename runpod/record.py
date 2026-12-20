@@ -15,6 +15,9 @@ deadline watchdog and a retrying in-pod stop command limit its lifetime.
 With --attention-smoke, it runs only the experimental attention arithmetic
 diagnostic: no serving, RPC submission, acceptance, or work credit.
 
+Ordinary setup and recording survive dropped SSH connections. The pod runs
+each step independently while this script follows its log over fresh connections.
+
 Reads RUNPOD_API_KEY and POUW_SSH_KEY from the shell or the repo's .env.
 Run with: uv run runpod/record.py
 Exit: 0 done, 1 a prerequisite is missing, 2 renting failed, 3 the pod failed.
@@ -32,7 +35,6 @@ import sys
 import tarfile
 import threading
 import time
-from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -49,6 +51,9 @@ SESSIONS = ROOT / "results" / "sessions"
 IMAGE = "nvidia/cuda:13.0.3-devel-ubuntu24.04"
 HOST_CUDA_VERSIONS = ["13.0", "13.1", "13.2"]
 SSH_WAIT_S = 900
+POLL_S = 30
+CALL_TIMEOUT_S = 60
+FETCH_WAIT_S = 900
 SETUP_TIMEOUT_S = 7200
 RECORD_TIMEOUT_S = 5400
 SSH_COMMAND_TIMEOUT_S = 30
@@ -96,6 +101,76 @@ def connect(host, port, key):
             "channel_timeout": SSH_COMMAND_TIMEOUT_S,
         },
     )
+
+
+class Pod:
+    """A rented pod's ssh address. Every call opens its own connection."""
+
+    def __init__(self, host, port, key):
+        self.host, self.port, self.key = host, port, key
+
+    def connection(self):
+        return connect(self.host, self.port, self.key)
+
+    def download(self, remote, local):
+        with self.connection() as conn:
+            conn.sftp().get_channel().settimeout(SFTP_TIMEOUT_S)
+            conn.get(remote, str(local))
+
+    def run(self, command):
+        """A short command's output. Raises if the command fails."""
+        with self.connection() as conn:
+            return conn.run(command, hide=True, timeout=CALL_TIMEOUT_S).stdout
+
+    def run_until(self, deadline, command):
+        return until(deadline, lambda: self.run(command))
+
+    def follow(self, name, command, timeout_s):
+        """Runs a step detached on the pod and prints its log. Returns its exit status, or None after timeout_s."""
+        log, status = f"/root/{name}.log", f"/root/{name}.exit"
+        step = shlex.quote(f"({command}); echo $? > {status}")
+        deadline = time.monotonic() + timeout_s
+        self.run_until(deadline, f"[ -e {log} ] || nohup bash -c {step} > {log} 2>&1 < /dev/null &")
+        shown = 0
+        while time.monotonic() < deadline:
+            time.sleep(POLL_S)
+            try:
+                exited = self.run(f"cat {status} 2>/dev/null || true").strip()
+                lines = self.run(f"tail -n +{shown + 1} {log}")
+            except unreachable() as err:
+                print(f"  the pod can't be reached ({reason(err)}); the step runs on", flush=True)
+                continue
+            whole = lines[: lines.rfind("\n") + 1] if not exited else lines
+            shown += whole.count("\n")
+            print(whole, end="", flush=True)
+            if exited:
+                return int(exited)
+        return None
+
+
+def unreachable():
+    from invoke.exceptions import CommandTimedOut
+    from paramiko.ssh_exception import SSHException
+
+    return (OSError, EOFError, SSHException, CommandTimedOut)
+
+
+def reason(err):
+    return (str(err).splitlines() or [type(err).__name__])[0]
+
+
+def until(deadline, call):
+    """call()'s result, tried again every POLL_S while the pod can't be reached, until the deadline."""
+    while True:
+        try:
+            return call()
+        except FileNotFoundError:
+            raise
+        except unreachable() as err:
+            if time.monotonic() >= deadline:
+                raise
+            print(f"  the pod can't be reached ({reason(err)}); trying again", flush=True)
+            time.sleep(POLL_S)
 
 
 def confirm_price(args):
@@ -163,13 +238,14 @@ def wait_for_ssh(pod_id, key):
     except TimeoutError as err:
         print(err)
         return None
-    conn = connect(host, port, key)
     while time.monotonic() < deadline:
+        conn = connect(host, port, key)
         try:
-            conn.run("true", hide=True)
+            conn.run("true", hide=True, timeout=CALL_TIMEOUT_S)
             print(f"ssh -i {key} -p {port} root@{host}")
             return conn
         except Exception:
+            conn.close()
             time.sleep(10)
     return None
 
@@ -212,13 +288,19 @@ def fetch(conn, stamp, with_session=True):
     """Downloads the raw runs and logs, then the session file. Returns the session file's path, or None."""
     runs = ROOT / "runs" / stamp
     runs.mkdir(parents=True, exist_ok=True)
-    conn.run(
-        "bash -c 'mkdir -p /root/runs; cd /root; shopt -s nullglob; tar czf /root/runs.tar.gz runs runs-*.log'",
-        hide=True,
-        timeout=FETCH_TAR_TIMEOUT_S,
-    )
-    conn.sftp().get_channel().settimeout(SFTP_TIMEOUT_S)
-    conn.get("/root/runs.tar.gz", str(runs / "runs.tar.gz"))
+    pack = "bash -c 'mkdir -p /root/runs; cd /root; shopt -s nullglob; tar czf runs.tar.gz runs runs-*.log'"
+    if isinstance(conn, Pod):
+        deadline = time.monotonic() + FETCH_WAIT_S
+        if conn.follow("pack", pack, FETCH_WAIT_S) != 0:
+            fail("packing the recording failed or ran out of time", 3)
+
+        def download(remote, local):
+            until(deadline, lambda: conn.download(remote, local))
+    else:
+        conn.run(pack, hide=True, timeout=FETCH_TAR_TIMEOUT_S)
+        conn.sftp().get_channel().settimeout(SFTP_TIMEOUT_S)
+        download = conn.get
+    download("/root/runs.tar.gz", str(runs / "runs.tar.gz"))
     with tarfile.open(runs / "runs.tar.gz") as tar:
         tar.extractall(runs, filter="data")
     (runs / "runs.tar.gz").unlink()
@@ -228,7 +310,7 @@ def fetch(conn, stamp, with_session=True):
     SESSIONS.mkdir(parents=True, exist_ok=True)
     session = SESSIONS / f"{stamp}.json"
     try:
-        conn.get(POD_SESSION, str(session))
+        download(POD_SESSION, str(session))
     except Exception as err:
         session.unlink(missing_ok=True)
         print(f"no session file ({err}); rebuild it from {runs.relative_to(ROOT)} with python -m pouw session")
@@ -340,14 +422,20 @@ def record(args):
             fail(f"pod {pod_id} never answered over ssh", 2)
         ship(conn, excluded_paths=(args.key,))
         conn.run("mkdir -p /root/runs", hide=True)
+        pod = Pod(conn.host, conn.port, args.key)
         fetch_ready = True
         say("building upstream" if attention_smoke else "building upstream and downloading the model")
         setup_env = "env SKIP_MODEL_DOWNLOAD=1 " if attention_smoke else ""
         setup = "bash -o pipefail -c " + shlex.quote(
             f"{setup_env}bash {POD_REPO}/scripts/setup_pod.sh 2>&1 | tee /root/runs-setup.log"
         )
-        if conn.run(setup, warn=True, timeout=SETUP_TIMEOUT_S).exited != 0:
-            fail("setup_pod.sh failed (see above)", 3)
+        if detached:
+            setup_code = conn.run(setup, warn=True, timeout=SETUP_TIMEOUT_S).exited
+        else:
+            conn.close()
+            setup_code = pod.follow("runs-setup", f"bash {POD_REPO}/scripts/setup_pod.sh", SETUP_TIMEOUT_S)
+        if setup_code != 0:
+            fail("setup_pod.sh failed or ran out of time (see above)", 3)
         say("attention arithmetic diagnostic (zero RPC credit)" if attention_smoke else "recording")
         if attention_smoke:
             smoke_seconds = min(ATTENTION_SMOKE_TIMEOUT_S, int(deadline - time.monotonic() - 600))
@@ -410,17 +498,15 @@ def record(args):
             else:
                 recorded = run_detached_benchmark(conn.host, conn.port, args.key, command, minutes * 60 + 120)
         else:
-            recorded = conn.run(command, warn=True, timeout=RECORD_TIMEOUT_S).exited
+            recorded = pod.follow("runs-record", command, RECORD_TIMEOUT_S)
     finally:
         try:
             if fetch_ready:
-                fresh = connect(conn.host, conn.port, args.key) if detached else nullcontext(conn)
-                with fresh as fetch_conn:
-                    session = fetch(
-                        fetch_conn,
-                        stamp,
-                        with_session=recorded is not None and not (coverage or detached),
-                    )
+                if detached:
+                    with pod.connection() as fresh:
+                        fetch(fresh, stamp, with_session=False)
+                else:
+                    session = fetch(pod, stamp, with_session=recorded is not None and not coverage)
         finally:
             terminate(pod_id)
             watchdog_cancel.set()

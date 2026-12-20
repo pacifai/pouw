@@ -9,7 +9,7 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from pouw.cheats import CHEATS, Context, EasierTarget, OtherGpuJob, OtherGpuType, Skipped, all_cheats
+from pouw.cheats.proof_cheats import CHEATS, Context, EasierTarget, OtherGpuJob, OtherGpuType, Skipped, all_cheats
 from pouw.cheats.relay import Relay
 from pouw.cli import main
 from pouw.json_rpc import RpcClient, stop_server
