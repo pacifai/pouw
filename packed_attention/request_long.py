@@ -194,7 +194,9 @@ def stock_hooks(run):
     cap = getattr(run, "capture", None)
     if cap:
         import pearl_gemm
+
         from .stock_evidence import capture_launch
+
         original_gemm = pearl_gemm.mixed_gemm
 
         def observed_gemm(*args, **kwargs):
@@ -229,7 +231,7 @@ def stock_hooks(run):
         if out is not None:
             lid, physical, hits, held = observed.pop()
             if cap:
-                cap.stock_call(run.calls-1, state, held)
+                cap.stock_call(run.calls - 1, state, held)
             op = state.layer_name.split(".")[-1]
             if (
                 not hits
@@ -472,6 +474,16 @@ class Run:
 CACHE = Path("/root/long-cache")
 
 
+def experiment_for(suite):
+    if suite == "paired-replay":
+        from .paired_capture import experiment
+    elif suite == "request-long":
+        from .long_profile import experiment
+    else:
+        raise ValueError(f"unknown long benchmark suite {suite}")
+    return experiment
+
+
 def serve(args, log):
     import vllm
 
@@ -513,7 +525,7 @@ def serve(args, log):
     tokens, hashes = _token_ids(llm.get_tokenizer(), BATCH, LENGTH + GEN)
     prompts = [hashlib.sha256(struct.pack(f"<{LENGTH}I", *row)).hexdigest() for row in tokens[:, :LENGTH].tolist()]
     log(dict(event="prompts", hashes=prompts, full=hashes))
-    from .paired_capture import experiment
+    experiment = experiment_for(args.suite)
 
     with torch.no_grad():
         experiment(base, stock, tokens, log, args.end)
@@ -528,12 +540,19 @@ def run(args, out, log):
     pin = PIN.read_text().strip()
     if subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != pin:
         raise RuntimeError("wrong Pearl pin")
-    CACHE.mkdir(exist_ok=True)
-    from .paired_finish import prepare, finish
-    prepare(CACHE)
+    # A replay can resume from its saved proofs. A profile has different
+    # outputs and must never reuse the replay's completion markers.
+    paired = args.suite == "paired-replay"
+    cache = CACHE if paired else CACHE / "profile"
+    cache.mkdir(parents=True, exist_ok=True)
+    if paired:
+        from .paired_finish import finish, prepare
+
+        prepare(cache)
     log(
         dict(
             event="start",
+            suite=args.suite,
             gpu=torch.cuda.get_device_name(),
             torch=str(torch.__version__),
             cuda=torch.version.cuda,
@@ -546,7 +565,7 @@ def run(args, out, log):
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             tar.extractall(folder / "clean", filter="data")
         for name in ("stock", "custom"):
-            done = CACHE / name
+            done = cache / name
             if done.exists():
                 log(dict(event="prior", role=name, file=done.read_text()))
                 continue
@@ -555,6 +574,8 @@ def run(args, out, log):
                 "-u",
                 "-m",
                 "packed_attention.request_long",
+                "--suite",
+                args.suite,
                 "--child",
                 name,
                 "--model",
@@ -576,7 +597,8 @@ def run(args, out, log):
             else:
                 subprocess.run(cmd, check=True)
             done.write_text(out.name)
-    finish(CACHE, out, log, end)
+    if paired:
+        finish(cache, out, log, end)
     log(dict(event="complete", seconds_left=end - time.monotonic()))
 
 
@@ -588,8 +610,10 @@ def main():
     parser.add_argument("--end", type=float)
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--suite", choices=["request-long"])
+    parser.add_argument("--suite", choices=["request-long", "paired-replay"], default="request-long")
     args = parser.parse_args()
+    if args.suite == "request-long":
+        os.environ.pop("PAIRED_MASTER_PATH", None)
     if args.child:
         out = args.out
     else:

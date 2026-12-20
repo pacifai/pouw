@@ -31,7 +31,9 @@ REPO = ROOT
 REMOTE = "/root/pouw"
 PYTHON = "/opt/upstream/.venv/bin/python"
 RETRIEVAL_RESERVE_S = 600
+LONG_SUITES = (["--suite=request-long"], ["--suite=paired-replay"])
 LIVE_SUITES = (["--suite=full-long"], ["--suite=pv-diagnostic"])
+TIMED_SUITES = (["--suite=pearl-repro"], *LONG_SUITES, *LIVE_SUITES)
 SOURCE_SUFFIXES = {".py", ".cu", ".cuh", ".cpp", ".h", ".hpp"}
 
 
@@ -139,15 +141,13 @@ def commands(args):
                     "OMP_NUM_THREADS=2",
                     "RAYON_NUM_THREADS=2",
                 ]
-                if blackwell
-                or args.benchmark_arg
-                in (
+                if args.benchmark_arg in (
                     ["--suite=request-vllm"],
                     ["--suite=request-profile"],
                     ["--suite=request-five"],
                     ["--suite=request-rotation"],
                     ["--suite=request-kernel-ab"],
-                    ["--suite=request-long"], *LIVE_SUITES,
+                    *TIMED_SUITES,
                 )
                 else []
             ),
@@ -162,7 +162,7 @@ def commands(args):
             else "packed_attention.full_run"
             if args.benchmark_arg in LIVE_SUITES
             else "packed_attention.request_long"
-            if args.benchmark_arg == ["--suite=request-long"]
+            if args.benchmark_arg in LONG_SUITES
             else "packed_attention.benchmark",
             "--model",
             "/root/model",
@@ -245,14 +245,12 @@ def run(args):
         ["--suite=request-five"],
         ["--suite=request-rotation"],
         ["--suite=request-kernel-ab"],
-        ["--suite=request-long"], *LIVE_SUITES,
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg in (
         ["--suite=isolation-pad"],
         ["--suite=request-profile"],
-        ["--suite=pearl-repro"],
-        ["--suite=request-long"], *LIVE_SUITES,
+        *TIMED_SUITES,
     ):
         # Tiny JSON-only diagnostics. The runner still reserves an additional
         # 45 seconds and enforces the independent absolute lifetime limit.
@@ -321,7 +319,7 @@ def run(args):
                 if stage_seconds < 60:
                     raise TimeoutError("upload consumed the available stage time")
                 logfile = f"/root/runs/{stage}-attempt-{attempt}.log"
-                if stage == "benchmark" and args.benchmark_arg in (["--suite=pearl-repro"], ["--suite=request-long"], *LIVE_SUITES):
+                if stage == "benchmark" and args.benchmark_arg in TIMED_SUITES:
                     command = command.split(" --seconds=", 1)[0] + f" --seconds={stage_seconds}"
                 shell = "set -o pipefail; { " + command + "; } 2>&1 | tee " + shlex.quote(logfile)
                 bounded = shlex.join(
