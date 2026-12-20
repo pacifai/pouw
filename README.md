@@ -121,6 +121,10 @@ also accepts a limited number of commitments on prover-chosen inputs.
 This is disabled by default. When enabled, `summarize` reports this work
 separately. Use the declared-weight subtotal for claims about model weights.
 
+The [Hopper review guide](packed_attention/FULL_COVERAGE.md) covers the
+optimized generation benchmark and the experimental long-context verifier.
+It explains how to check coverage, numerical eligibility and credited work.
+
 ## Supported models
 
 The tests use Llama 3.1 8B from

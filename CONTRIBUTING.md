@@ -5,8 +5,9 @@ for changes. The [README](README.md) describes what pouw is.
 
 ## Layout
 
-In this profiling build, [the long Hopper profile](packed_attention/PROFILE_LONG.md)
-uses the request-long command to compare equivalent projection schedules.
+The [Hopper review guide](packed_attention/FULL_COVERAGE.md) maps the short
+kernel comparison, long profile, paired replay and full-coverage experiments
+to their entry points and verifier rules.
 
 The package follows the protocol. `setup` holds what the verifier fixes
 before serving starts, `verifier` issues jobs and checks proofs, and `prover`
@@ -17,6 +18,7 @@ them.
 
 | Path | Contents |
 |---|---|
+| [`scripts/long_verification/`](scripts/long_verification/) | Reconstruct the long workload from a local ledger, check its accounting and summarize numerical rejections |
 | [`packed_attention/`](packed_attention/README.md) | Local attention experiments, CPU regressions, [batch-16 prefill](packed_attention/INTEGRATED.md), [per-request vLLM](packed_attention/VLLM_REQUESTS.md), [five-way Hopper comparison](packed_attention/REQUEST_FIVE.md), [Hadamard rotations](packed_attention/ROTATION_AB.md), [Hopper kernel comparison](packed_attention/REQUEST_KERNEL_AB.md), [long Hopper serving](packed_attention/REQUEST_LONG.md) and [Blackwell serving comparison](packed_attention/PEARL_REPRO.md) |
 | `src/pouw/cli.py` | The single entry point, `python -m pouw <command>` |
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |
@@ -113,7 +115,9 @@ records into authenticated evidence. Experimental attention adapters remain
 unregistered until their protocol scope and GPU validation are complete.
 
 The [packed attention guide](packed_attention/README.md#reproduction) describes its separate
-CPU tests, which also import the pinned plugin source. The GPU tests are opt-in.
+CPU tests, which also import the pinned plugin source. To run both suites
+in that image, use `python -m pytest -q tests packed_attention` with the same
+environment. The GPU tests are opt-in.
 The [causal prefill tests](packed_attention/README.md#causal-prefill-and-verification)
 also support exhaustive and sampled CPU replay of the archived 128-token inputs.
 

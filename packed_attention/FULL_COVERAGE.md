@@ -1,0 +1,99 @@
+# Reviewing full matrix coverage on Hopper
+
+The short benchmark measures generation speed. The long experiment asks
+how much work a verifier can credit when it checks proofs during serving.
+Both use the adapted [Hopper dense kernel](request_sm90.py). Their timers
+and verification procedures differ.
+
+## Where to start
+
+| Suite | Code and scope |
+| --- | --- |
+| [`request-kernel-ab`](REQUEST_KERNEL_AB.md) | [Compare four configurations](request_kernel_ab.py) at batch 16. The `both` configuration uses the adapted dense kernel and [fused attention](request_attention.py) with rotations on every product. |
+| [`request-long`](PROFILE_LONG.md) | [Profile long serving](long_profile.py) with a matched projection schedule, including the fused rotation and decode overlap trials. |
+| `paired-replay` | [Capture](paired_capture.py) and [check](paired_finish.py) paired dense samples from upstream and the custom path. The profiler and replay have separate retry markers. |
+| `full-long` | [Serve](full_engine.py) 24 prompts of 8,192 tokens with 1,024 outputs each. Check dense projections, the vocabulary head, query–key (QK) and probability–value (PV) attention products in prefill, mixed steps and decode. |
+| `pv-diagnostic` | Run the same [long harness](full_run.py) with 96 outputs. Record [PV observations](pv_observe.py) and the [upstream numerical checks](../src/pouw/upstream/policy.py) for rejected openings. |
+
+The [short H100 result](../docs/benchmarks/2026-12/results/KERNEL_AB_RESULTS.md)
+was **524.73 ms versus 141.96 ms for BF16, or 3.70×**. That generation call
+used 128 prompt tokens and nine outputs per request. Its timer included GPU
+proof capture and excluded evidence transfer and CPU verification. The
+fixed-challenge CUDA graph replay earned no remote work credit.
+
+## Two verifier scopes
+
+The [network verifier](../src/pouw/verifier/commitments.py) implements
+[ADR 0015](../docs/decisions/0015-qk-compute-budget.md) for packed causal
+QK on 128-token prefill. The operator sets a process-wide allowance in
+`qk_batches`, which defaults to zero. Those products earn compute-only
+credit. They make no claim about the model that produced the inputs.
+
+The [long verifier](full_ledger.py) runs in the serving experiment's process
+and uses a separate `pouw/experimental/long-live/v1/` transcript. Its
+results describe this local experiment. The network verifier does not
+accept long transcripts. The long timer includes synchronous opening and
+CPU checking.
+
+1. **Coverage** counts live multiply-accumulates (MACs) in the
+   [expected schedule](full_layout.py). The engine rejects missing or
+   reordered operations. [Paged attention](full_attention.py) counts only
+   positions allowed by the causal mask. Padding and future positions earn
+   no work. Both long suites first exercise a four-request smoke test.
+2. **Eligibility** estimates the share of work passing upstream's numerical
+   rules. Each window commits all its digests. The verifier draws 4,414
+   positions weighted by live MACs, then [checks the selected output
+   blocks](full_worker.py). The selection uses the commitment, without a
+   mining difficulty cutoff. The estimate comes from sampled openings.
+3. **Credit** is the work left after the verifier applies its acceptance
+   rules. A dense numerical rejection disclosed against a committed zero
+   digest permits a statistical deduction. A rejected dynamic attention
+   opening, a mismatched proof or an unresolved pick leaves the whole
+   window with zero credit. The ledger records the causes separately.
+
+## What the H100 runs showed
+
+| Workload | Executed live MACs | Distinct numerical rejections | Root mismatches | Windows earning credit |
+| --- | ---: | ---: | ---: | ---: |
+| 1,024 outputs, before the cache fix | 100% | 1,405 | 3 | 0 / 115 |
+| 96 outputs, after the cache fix | 100% | 427 | 0 | 0 / 40 |
+
+The second run estimated **99.83% eligibility overall** and **99.66% in
+decode**. All 427 rejections involved the upstream unpredictable-summands
+check. PV accounted for 390, QK for 36 and the combined query, key and
+value projection for one. Every window had a rejected PV opening. The
+cache fix has only been measured on the shorter diagnostic workload.
+Neither run establishes a 3.70× end-to-end verification cost.
+
+## Reproduction
+
+From the repository root, [run the CPU tests](README.md#reproduction)
+or inspect a GPU plan offline. Planning reads no credentials and rents
+no GPU.
+
+```sh
+python3 -B packed_attention/run_pod.py plan \
+  --gpu 'NVIDIA H100 80GB HBM3' --max-hours=1.5 --max-gpu-price=4.40 \
+  --benchmark-arg=--suite=full-long \
+  --model-revision=a2856192dd7c25b842431f39c179a6c2c2f627d1
+```
+
+For the diagnostic plan, use `--benchmark-arg=--suite=pv-diagnostic` and
+`--max-hours=0.75`. Each stage has its own timestamped JSONL ledger.
+Supply the ledger for the target workload, keeping its matching
+`.observations.ndjson` file beside it for diagnostic analysis.
+
+```sh
+python3 -B scripts/long_verification/verify.py "$LEDGER"
+
+# For a diagnostic ledger with its observations
+python3 -B scripts/long_verification/analyze.py "$LEDGER"
+python3 -B scripts/long_verification/work.py "$LEDGER"
+python3 -B scripts/long_verification/breakdown.py "$LEDGER"
+```
+
+These scripts check recorded accounting and summarize the outcomes.
+Rechecking proofs would require the original proof bodies and operands.
+Keep local ledgers and the resulting CSVs under `runs/`. The separate
+[benchmark archive](../docs/benchmarks/2026-12/) contains the earlier
+11 comparisons and their source revisions.
