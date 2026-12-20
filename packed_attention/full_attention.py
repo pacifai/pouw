@@ -123,9 +123,7 @@ class Layout:
             raise ValueError("incomplete QK score grid")
         # Group by request and query block. Mask filler banks and absolute
         # future positions *before* computing a single denominator per query.
-        x = scores[self.rect].permute(0, 2, 3, 1, 4).reshape(
-            len(self.coords), 32, self.tokens, -1
-        ).float()
+        x = scores[self.rect].permute(0, 2, 3, 1, 4).reshape(len(self.coords), 32, self.tokens, -1).float()
         bad = self.columns[None, None, :] > self.last[:, :, None]
         x.mul_(BLOCK**-0.5).masked_fill_(bad[:, None], -torch.inf)
         probs = torch.softmax(x, dim=-1).unflatten(-1, (self.width, BLOCK))
@@ -262,7 +260,8 @@ def _packer():
         functions=["fused_pack_cuda"],
         extra_cflags=["-O3", "-std=c++20"],
         extra_cuda_cflags=["-O3", "-std=c++20", "-gencode=arch=compute_90,code=sm_90", "--ftz=false"],
-        with_cuda=True, verbose=False,
+        with_cuda=True,
+        verbose=False,
     )
 
 
@@ -285,13 +284,36 @@ def _recover(ready, windows, sa, sb):
     left = left_projection(ready.x, ready.u, segments(ready.f2))
     right = torch.empty((batch, 8, BLOCK, 64), dtype=torch.bfloat16, device=ready.x.device)
     _project[(2, batch * 8)](
-        ready.x, ready.y, ready.u, ready.v, ready.f1, ready.f2, left, right,
-        m, 64, *ready.f1.stride()[1:], num_warps=4, num_stages=1, enable_fp_fusion=False
+        ready.x,
+        ready.y,
+        ready.u,
+        ready.v,
+        ready.f1,
+        ready.f2,
+        left,
+        right,
+        m,
+        64,
+        *ready.f1.stride()[1:],
+        num_warps=4,
+        num_stages=1,
+        enable_fp_fusion=False,
     )
     out = torch.empty((batch, 32, 1, BLOCK), device=windows.device, dtype=torch.bfloat16)
     _correct[(1, batch * 8)](
-        windows, left, right, ready.alpha.float().reciprocal(), ready.gamma.float().reciprocal(),
-        sa, sb, out, m, 16, num_warps=4, num_stages=1, enable_fp_fusion=False
+        windows,
+        left,
+        right,
+        ready.alpha.float().reciprocal(),
+        ready.gamma.float().reciprocal(),
+        sa,
+        sb,
+        out,
+        m,
+        16,
+        num_warps=4,
+        num_stages=1,
+        enable_fp_fusion=False,
     )
     return out
 
@@ -320,8 +342,7 @@ def _packed(p, a, b, ka):
     owner = keys[:, 64:].contiguous()
     fp = torch.float8_e4m3fn
     ready = Ready(
-        x.view(fp), y.view(fp), u, v, alpha, gamma,
-        f1.view(fp).transpose(1, 2), f2.view(fp).transpose(1, 2), owner
+        x.view(fp), y.view(fp), u, v, alpha, gamma, f1.view(fp).transpose(1, 2), f2.view(fp).transpose(1, 2), owner
     )
     # Off-diagonal QK banks are fully live. Apply causality using absolute
     # coordinates, never the old local diagonal shortcut.
@@ -389,10 +410,11 @@ def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
         ac = r.codes.index_select(0, layout.starts)
         asc = r.scales.index_select(0, layout.starts)
     else:
-        ac = r.codes[:layout.live]
-        asc = r.scales[:layout.live]
+        ac = r.codes[: layout.live]
+        asc = r.scales[: layout.live]
     copied = None
     if layout.prefill and getattr(sink, "offload", False):
+
         def copy(x):
             host = torch.empty_like(x, device="cpu", pin_memory=True)
             return host.copy_(x, non_blocking=True)
@@ -419,7 +441,7 @@ def _group(p, i, q, cache, tables, layout, sink):
     scores, r = _packed(p, _padded(queries, layout.padded), _padded(keys, layout.padded), ka)
     _retain(sink, p, i, "qk", layout, cache, pages, r, mean)
     del r, queries, keys, ka, mean
-    probs = layout.probabilities(scores[:layout.live])
+    probs = layout.probabilities(scores[: layout.live])
     del scores
     values, scales = _values(kv[..., 128:], live, p.pad)
     del kv
@@ -429,17 +451,22 @@ def _group(p, i, q, cache, tables, layout, sink):
     ka = sink.keys(i, "pv", layout.coords, layout.padded)
     contributions, r = _packed(p, _padded(a, layout.padded), _padded(b, layout.padded), ka)
     _retain(sink, p, i, "pv", layout, cache, pages, r, None, pv)
-    return layout.merge(contributions[:layout.live])
+    return layout.merge(contributions[: layout.live])
 
 
 def attend(p, i, module, q, k, v, tables, slots, entries, sink):
     """Supply the actual attention output consumed by vLLM's output projection."""
     cache = module.kv_cache
     if (
-        not p.fused_attention or p.rotate is None or p.time is None or
-        cache.ndim != 4 or cache.size(1) != 8 or cache.size(3) != 256 or
-        tables.ndim != 2 or tables.size(0) < len(entries) or
-        any(x.dtype != torch.bfloat16 or x.device != cache.device for x in (q, k, v, cache))
+        not p.fused_attention
+        or p.rotate is None
+        or p.time is None
+        or cache.ndim != 4
+        or cache.size(1) != 8
+        or cache.size(3) != 256
+        or tables.ndim != 2
+        or tables.size(0) < len(entries)
+        or any(x.dtype != torch.bfloat16 or x.device != cache.device for x in (q, k, v, cache))
     ):
         raise ValueError("unexpected packed attention configuration")
     rows = sum(n for _, _, n, _ in entries)
@@ -459,6 +486,7 @@ def attend(p, i, module, q, k, v, tables, slots, entries, sink):
 def warm_attention(p):
     """Compile both query sizes and the larger decode batch before live jobs."""
     from .gpu_seed import warmup
+
     warmup()
     for batch, rows in ((16, 128), (32, 1), (96, 1)):
         a = torch.randn((batch, rows, 32, BLOCK), dtype=torch.bfloat16, device=p.device)

@@ -157,14 +157,13 @@ class Generation:
         if overlap:
             if self.sink.window:
                 self.sink.flush()
-            self.log(dict(event="cache_recycle", step=self.step_index, rows=len(overlap),
-                          verified_windows=self.sink.seq))
+            self.log(
+                dict(event="cache_recycle", step=self.step_index, rows=len(overlap), verified_windows=self.sink.seq)
+            )
             # The next window will re-read each surviving request's entire
             # prefix, including rows first written before this flush.
             self.written = {
-                self.pages[r][t // size] * size + t % size
-                for r, start, _, _ in self.entries
-                for t in range(start)
+                self.pages[r][t // size] * size + t % size for r, start, _, _ in self.entries for t in range(start)
             }
         self.written.update(expected)
 

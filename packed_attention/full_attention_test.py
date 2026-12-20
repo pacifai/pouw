@@ -33,10 +33,9 @@ def test_real_schedule():
     assert steps == 1048 and total * 32 == 55_459_616
 
 
-@pytest.mark.parametrize("entries", [
-    (), ((0, 0, 0, 0),), ((0, 0, 1, 0), (0, 1, 1, 1)),
-    ((0, 255, 2, 0),), ((0, 258, 2, 5),)
-])
+@pytest.mark.parametrize(
+    "entries", [(), ((0, 0, 0, 0),), ((0, 0, 1, 0), (0, 1, 1, 1)), ((0, 255, 2, 0),), ((0, 258, 2, 5),)]
+)
 def test_invalid_schedule(entries):
     with pytest.raises(ValueError):
         tuple(att.batches(entries, 256))
@@ -44,7 +43,7 @@ def test_invalid_schedule(entries):
 
 def test_last_decode_step():
     entries = ((17, 9214, 1, 1087),)
-    plan, = att._plans(entries, 8192, 16, torch.device("cpu"))
+    (plan,) = att._plans(entries, 8192, 16, torch.device("cpu"))
     assert plan.live == 72 and plan.valid[-1] == 127
     out = plan.probabilities(torch.zeros((72, 32, 1, 128)))
     assert out[-1, :, :, -1].count_nonzero() == 0
@@ -54,12 +53,15 @@ def test_last_decode_step():
 
 def test_uniform_pv_mass_across_ragged_queries():
     entries = ((3, 129, 3, 2), (5, 255, 2, 4))
-    plan, = att._plans(entries, 512, 16, torch.device("cpu"))
+    (plan,) = att._plans(entries, 512, 16, torch.device("cpu"))
     probs = plan.probabilities(torch.zeros(plan.live, 32, 128, 128))
     snap = att.PVSnapshot.capture(plan, probs, probs.transpose(1, 2).bfloat16())
     assert snap.values.nbytes == 7 * 128 * 256
     for idx, row, context, bank, live in (
-        (0, 0, 130, 0, 128), (1, 8, 132, 1, 4), (3, 0, 256, 1, 128), (6, 0, 257, 2, 1),
+        (0, 0, 130, 0, 128),
+        (1, 8, 132, 1, 4),
+        (3, 0, 256, 1, 128),
+        (6, 0, 257, 2, 1),
     ):
         r = snap.metrics(idx, row)
         assert (r["context"], r["bank"], r["live_keys"]) == (context, bank, live)
@@ -72,7 +74,7 @@ def test_uniform_pv_mass_across_ragged_queries():
 
 
 def test_pv_head_imbalance_and_zero_mass():
-    plan, = att._plans(((0, 256, 1, 2),), 256, 16, torch.device("cpu"))
+    (plan,) = att._plans(((0, 256, 1, 2),), 256, 16, torch.device("cpu"))
     scores = torch.zeros(3, 32, 1, 128)
     scores[0, :16] = -torch.inf
     scores[2] = -torch.inf
@@ -158,9 +160,9 @@ def test_mixed_global_softmax_and_reconstruction(monkeypatch):
         kv = torch.randn(pos + count, 8, 256).bfloat16()
         prior = torch.cat((kv[:pos, :, :128] @ basis, kv[:pos, :, 128:]), -1)
         cache[loc[:pos] // page_size, :, loc[:pos] % page_size] = prior
-        kv[pos:] = torch.cat((k[row:row + count], v[row:row + count]), -1)
+        kv[pos:] = torch.cat((k[row : row + count], v[row : row + count]), -1)
         keys, values = kv.float().chunk(2, -1)
-        scores = torch.einsum("tghd,kgd->ghtk", q[row:row + count].float().reshape(count, 8, 4, 128), keys)
+        scores = torch.einsum("tghd,kgd->ghtk", q[row : row + count].float().reshape(count, 8, 4, 128), keys)
         mask = t[None] > t[pos:, None]
         prob = (scores / 128**0.5).masked_fill(mask, -torch.inf).softmax(-1)
         refs.append(torch.einsum("ghtk,kgd->tghd", prob, values).reshape(count, 4096))
@@ -170,9 +172,7 @@ def test_mixed_global_softmax_and_reconstruction(monkeypatch):
         cache_[slots_ // page_size, :, slots_ % page_size] = torch.cat((key, value), -1)
 
     module = SimpleNamespace(kv_cache=cache, impl=SimpleNamespace(do_kv_cache_update=update))
-    p = SimpleNamespace(
-        fused_attention=True, rotate=basis, time=basis, pad=torch.randn(128, 8, 128).sign().bfloat16()
-    )
+    p = SimpleNamespace(fused_attention=True, rotate=basis, time=basis, pad=torch.randn(128, 8, 128).sign().bfloat16())
     monkeypatch.setattr(att, "_packed", _test_product)
     monkeypatch.setattr(att, "_pack", _test_planes)
     sink = _Sink()
