@@ -25,8 +25,8 @@ fixed-challenge CUDA graph replay earned no remote work credit.
 
 Both `full-long` and `pv-diagnostic` use the same [engine](full_engine.py).
 The archived long runs already used the optimized dense kernel, fused
-attention packing and fused correction. The graph and row changes below
-still need an H100 measurement with live proofs.
+attention packing and fused correction. The [optimized long H100 run](../docs/benchmarks/2026-12-20-full-coverage.md)
+measures the graph and row changes below with live proofs.
 
 | Work | Current execution |
 | --- | --- |
