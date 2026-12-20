@@ -2,6 +2,11 @@
 
 **Status:** CPU-tested components prepared; attention proof scope pending; no GPU rerun yet
 
+This status describes the original serving audit. The separate
+[long benchmark](../../packed_attention/INTEGRATION.md) measures the
+all-product path with a local verifier. Selective experiments report
+their omissions and do not satisfy the full-coverage requirement below.
+
 ## Requirement
 
 Every matrix multiplication in the measured inference must execute through

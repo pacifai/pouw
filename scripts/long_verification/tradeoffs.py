@@ -169,7 +169,71 @@ def timing_totals(windows, plan):
     return times, flush
 
 
-def report(ledger):
+def summary(audit, checked):
+    """Render a completed run with its own BF16 control and live-work denominator."""
+    plan, generation = audit.plan, audit.generation
+    policy = plan.policy or {"output": "pouw"}
+    shadow = policy["output"] == "bf16-shadow"
+    total = checked["coverage"]["total"]
+    eligible = audit.eligibility("total", total["audited"])
+    share = audit.credited / total["expected"]
+    b, length, outputs = plan.geometry.values()
+    lines = [
+        f"### {audit.mode} · {b} requests × {length} prompt tokens × {outputs} predictions",
+        "",
+        f"Output mode `{policy['output']}`",
+    ]
+    for phase in PHASES:
+        names = ", ".join(sorted(plan.ops[phase])) or "none"
+        lines.append(f"- {phase.capitalize()} proofs — {names}")
+    lines.extend(["", f"**Through the last verdict** {audit.execution:.3f} s"])
+    if "comparison" in checked:
+        ref = checked["comparison"]
+        lines[-1] += (
+            f" vs {ref['bf16_seconds']:.3f} s native BF16 "
+            f"({ref['end_to_end_multiple']:.2f}×, {ref['overhead_percent']:+.1f}%)"
+        )
+    lines.extend(
+        [
+            "",
+            "| Phase | Correct | BF16 correct | Agrees with BF16 | Proof path |",
+            "| --- | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for phase in PHASES:
+        acc = generation[phase]
+        native = agreement = "unmeasured"
+        if "comparison" in checked:
+            native = f"{generation['bf16'][phase]['correct']:,}/{acc['n']:,}"
+            agreement = f"{acc['agree_bf16']:,}/{acc['n']:,}"
+        fraction = checked["coverage"][phase]["audited_fraction"]
+        lines.append(
+            f"| {phase.capitalize()} | {acc['correct']:,}/{acc['n']:,} | {native} | {agreement} | {fraction:.4%} |"
+        )
+    lines.extend(
+        [
+            "",
+            "Correct counts use the supplied next tokens. Proof path uses each phase's live matrix work.",
+            "",
+            f"- Audited against the full schedule — {total['audited']:,}/{total['expected']:,} multiply-accumulates "
+            f"({total['audited_fraction']:.4%})",
+            "- Estimated numerical eligibility of audited work — "
+            + ("unknown" if eligible is None else f"{eligible:.3%}"),
+            f"- Credited against the full schedule — {share:.4%} ({audit.completed}/{audit.windows} windows complete)",
+        ]
+    )
+    if shadow:
+        lines.append(f"- Native logits matched at {checked['logit_check']['rows']:,} prediction positions.")
+        lines.append("- All audited work and credit belong to the shadow path. Native BF16 products earn zero.")
+    elif "comparison" in checked:
+        lines.append("- Agreement measures top predictions only. Logit equality remains unknown.")
+    if audit.statuses.keys() - {"match"}:
+        counts = ", ".join(f"{n:,} {k}" for k, n in sorted(audit.statuses.items()))
+        lines.append(f"- Distinct opening outcomes — {counts}")
+    return "\n".join(lines)
+
+
+def report(ledger, *, markdown=False):
     windows = []
     with ledger.open(encoding="utf-8") as src:
         first = next(src, None)
@@ -241,13 +305,16 @@ def report(ledger):
         )
         if "logit_check" in checked:
             result["logit_check"] = checked["logit_check"]
-    return result
+    return summary(audit, checked) if markdown else result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ledger", type=Path)
+    parser.add_argument("--summary", action="store_true", help="print a Markdown summary instead of the full JSON")
+    args = parser.parse_args()
     try:
-        print(json.dumps(report(parser.parse_args().ledger), indent=2, allow_nan=False))
+        result = report(args.ledger, markdown=args.summary)
+        print(result if args.summary else json.dumps(result, indent=2, allow_nan=False))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as error:
         parser.exit(1, f"{error}\n")

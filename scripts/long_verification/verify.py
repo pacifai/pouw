@@ -477,6 +477,12 @@ class Audit:
         else:
             raise ValueError(f"unexpected event {event}")
 
+    def eligibility(self, key, audited):
+        draws = self.draws[key]
+        if draws and draws.keys() <= {"match", "policy", "zero"} and self.rejected[key] <= audited:
+            return 1 - self.rejected[key] / audited
+        return None
+
     def result(self, partial):
         require(self.complete or (partial and self.ready), "incomplete run (use --partial for a ledger prefix)")
         audited = groups(self.audited)
@@ -494,12 +500,10 @@ class Audit:
                 draws=self.draws[key],
             )
             if self.policy:
-                draws = self.draws[key]
-                eligible = None
-                if draws and draws.keys() <= {"match", "policy", "zero"} and self.rejected[key] <= audited[key]:
-                    eligible = 1 - self.rejected[key] / audited[key]
                 coverage[key].update(
-                    selected=selected[key], selected_fraction=selected[key] / n, estimated_eligible_fraction=eligible
+                    selected=selected[key],
+                    selected_fraction=selected[key] / n,
+                    estimated_eligible_fraction=self.eligibility(key, audited[key]),
                 )
         result = dict(
             mode=self.mode,

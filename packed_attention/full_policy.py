@@ -7,6 +7,7 @@ DENSE = {"qkv": (6144, 4096), "o": (4096, 4096), "gate_up": (28672, 4096), "down
 DYNAMIC = ("qk", "pv")
 ALL = frozenset((*DENSE, *DYNAMIC, "head"))
 OUTPUTS = ("pouw", "bf16-shadow")
+MODEL_REVISION = "a2856192dd7c25b842431f39c179a6c2c2f627d1"
 
 
 def _products(spec):

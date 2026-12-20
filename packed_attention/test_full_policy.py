@@ -17,7 +17,7 @@ from .full_engine import CHUNK, ORDER, VOCAB, Generation, layout
 from .full_graphs import demand
 from .full_layout import HEADS, Manifest, inventory
 from .full_ledger import Ledger
-from .full_policy import DENSE, DYNAMIC, Policy
+from .full_policy import DENSE, DYNAMIC, MODEL_REVISION, Policy
 
 
 def test_plan(monkeypatch, capsys):
@@ -28,6 +28,7 @@ def test_plan(monkeypatch, capsys):
     data = json.loads(capsys.readouterr().out)
     policy = Policy.parse("dense,head", "qk", "bf16-shadow")
     assert data["long_plan"] == policy.plan(24, 8192, 1024)
+    assert f"--revision {MODEL_REVISION}" in data["commands"]["setup"]
     assert data["gpu_upper_bound_usd"] == pytest.approx(6.60)
     assert shlex.split(data["commands"]["benchmark"])[-3:] == policy.argv()
     assert sum(data["long_plan"]["workload_macs"].values()) == 1823609827885056
@@ -37,6 +38,9 @@ def test_plan(monkeypatch, capsys):
         with pytest.raises(SystemExit):
             run_pod.main()
     monkeypatch.setattr(sys, "argv", args[:-1] + flags)
+    with pytest.raises(SystemExit):
+        run_pod.main()
+    monkeypatch.setattr(sys, "argv", args + ["--model-revision=wrong"])
     with pytest.raises(SystemExit):
         run_pod.main()
 

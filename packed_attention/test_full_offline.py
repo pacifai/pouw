@@ -128,6 +128,10 @@ def test_sparse_ledger(tmp_path):
     path = tmp_path / "head.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     result = report(path)
+    summary = report(path, markdown=True)
+    assert "2.83×" in summary and "14/16" in summary and "16/16" in summary
+    assert "Native BF16 products earn zero" in summary and "20 prediction positions" in summary
+    assert "Decode proofs — none" in summary and "0.0000%" in summary
     assert result["output_accounting"]["audited_output_macs"] == 0
     assert result["output_accounting"]["credited_shadow_macs"] == result["window_totals"]["credited_macs"] > 0
     full = result["workload"]["macs"]

@@ -25,6 +25,22 @@ with the GPU's peak rate, bounds the compute left for other work.
 
 pouw is a research prototype. [NEXT_STEPS.md](NEXT_STEPS.md) lists open work.
 
+## Long-context PoUW on this branch
+
+Start with the [integration guide and measured tradeoffs](packed_attention/INTEGRATION.md).
+The H100 long benchmark routed 100% of scheduled matrix work through PoUW,
+changed 17 of 24,552 decode predictions and earned **zero local credit**.
+It took 160.45× native BF16 through the last verification result.
+This experiment uses an in-process verifier separate from the network
+verifier and GPU recorder described below.
+
+Preview prefill and decode coverage from the repository root with Python
+3.12 or later. This reads no credentials and requires no GPU or packages.
+
+```sh
+python3 -m packed_attention.full_run --plan
+```
+
 ## Installation
 
 Upstream's proof library and Python packages have no published builds, so the
@@ -87,7 +103,8 @@ three steps:
    weights once for many jobs.
 2. Multiply in small blocks of the output, called tiles, and hash each tile's
    running sums.
-3. Remove the noise. Inference continues with the exact product.
+3. Apply the noise correction. Inference continues with the corrected
+   product. FP8 rounding can change the result relative to native BF16.
 
 A tile is 4 rows of `A` times 64 rows of `B`. A tile whose hash falls below
 a bound set by the job's target is a **win**. For each win, the GPU sends a

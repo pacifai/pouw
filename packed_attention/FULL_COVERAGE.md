@@ -1,5 +1,8 @@
 # Reviewing full matrix coverage on Hopper
 
+The [integration guide](INTEGRATION.md) gives an offline preview, the
+measured accuracy and cost of each workload, and a prepared-host check.
+
 The short benchmark measures generation speed. The long experiment asks
 how much work a verifier can credit when it checks proofs during serving.
 Both use the adapted [Hopper dense kernel](request_sm90.py). Their timers
@@ -207,8 +210,8 @@ The second run estimated **99.83% eligibility overall** and **99.66% in
 decode**. All 427 rejections involved the upstream unpredictable-summands
 check. PV accounted for 390, QK for 36 and the combined query, key and
 value projection for one. Every window had a rejected PV opening. The
-cache fix has only been measured on the shorter diagnostic workload.
-Neither run establishes a 3.70× end-to-end verification cost.
+later [optimized 1,024-output run](../docs/benchmarks/2026-12-20-full-coverage.md)
+also used the cache fix. It recorded zero root mismatches and zero credited work.
 
 Of the 3,676 seconds end to end in the 1,024-output run, about 1,025
 seconds elapsed between issuing jobs and sealing their commitments, 45
@@ -236,6 +239,7 @@ Supply the ledger for the target workload, keeping its matching
 `.observations.ndjson` file beside it for diagnostic analysis.
 
 ```sh
+python3 -B scripts/long_verification/tradeoffs.py --summary "$LEDGER"
 python3 -B scripts/long_verification/verify.py "$LEDGER"
 
 # For a diagnostic ledger with its observations

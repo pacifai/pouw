@@ -5,7 +5,9 @@ for changes. The [README](README.md) describes what pouw is.
 
 ## Layout
 
-The [Hopper review guide](packed_attention/FULL_COVERAGE.md) maps the short
+The [integration guide](packed_attention/INTEGRATION.md) covers the offline
+preview, prepared-host smoke test and measured tradeoffs. The
+[Hopper review guide](packed_attention/FULL_COVERAGE.md) maps the short
 kernel comparison, long profile, paired replay and full-coverage experiments
 to their entry points and verifier rules.
 The [long benchmark options](packed_attention/FULL_COVERAGE.md#choose-which-products-to-cover)
@@ -105,6 +107,9 @@ docker run --rm -v "$PWD":/work pouw-local python -m pytest -q
 
 `tests/test_real_weights.py` needs four tensors from the real checkpoint and
 skips itself without them. The README's commands fetch them.
+The default suite includes [long runner tests](tests/test_long_integration.py)
+for offline planning, argument validation and retry behavior. The separate
+packed suite also tests product routing and the offline ledger reader.
 
 The serving experiment is described in `docs/decisions/0012-serving-ab.md`.
 `python scripts/benchmark_serving_ab.py plan` only prints a plan. Its `run`

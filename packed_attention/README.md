@@ -1,7 +1,9 @@
 # Packed query–key products on Hopper
 
-Start with the [Hopper review guide](FULL_COVERAGE.md) for the optimized
-kernels, the verifier and the long-context prefill and decode experiments.
+Start with the [integration guide](INTEGRATION.md) to choose coverage,
+compare accuracy and time, or try the long runner. The
+[Hopper review guide](FULL_COVERAGE.md) covers the kernels, verifier and
+long-context prefill and decode experiments.
 
 The [integrated prefill experiment](INTEGRATED.md) adds proof-enabled
 probability–value products, dense projections and the full output head.
@@ -134,11 +136,13 @@ extend to those cases.
 ## Reproduction
 
 Run from the repository root with the [CPU test image](../CONTRIBUTING.md#build-and-test).
-The packed tests need the pinned plugin's Python sources on the import path.
+The packed tests need the patched upstream sources on the import path.
+Rebuild the image after changing patches. Use `tests packed_attention`
+in place of `packed_attention` below to include the main verifier suite.
 
 ```sh
 docker run --rm --network none -v "$PWD":/work -w /work \
-  -e PYTHONPATH=/work:/work/src:/opt/upstream/miner/vllm-miner/src \
+  -e PYTHONPATH=/work:/work/src:/opt/upstream/miner/miner-base/src:/opt/upstream/miner/vllm-miner/src \
   -e PEARL_GEMM_SOURCE=/opt/upstream/miner/pearl-gemm/src/pearl_gemm/mixed_gemm \
   -e RAYON_NUM_THREADS=2 -e OMP_NUM_THREADS=2 \
   pouw-local python -m pytest -q packed_attention

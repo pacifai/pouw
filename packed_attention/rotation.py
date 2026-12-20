@@ -11,12 +11,12 @@ import torch
 from .benchmark import accuracy, native_qk, readout, softmax, timing
 from .capture import _local_provenance, capture
 from .fidelity import evaluate
+from .full_policy import MODEL_REVISION as REVISION
 from .hopper import Pipeline, hadamard_pair
 from .parallel_audit import audit
 
 ARMS = ("balanced", "rotated", "centered_rotated")
 PAIRS = ((111, 112), (113, 114), (115, 116), (117, 118))
-REVISION = "a2856192dd7c25b842431f39c179a6c2c2f627d1"
 TRIALS = 3
 
 

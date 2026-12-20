@@ -27,9 +27,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 if __package__:
-    from .full_policy import arguments, parse_policy
+    from .full_policy import MODEL_REVISION, arguments, parse_policy
 else:
-    from full_policy import arguments, parse_policy
+    from full_policy import MODEL_REVISION, arguments, parse_policy
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT
@@ -406,6 +406,10 @@ def main():
     live = ("--suite=full-long", "--suite=pv-diagnostic", "--pouw-")
     if any(x.startswith(live) for x in args.benchmark_arg) and args.benchmark_arg not in LIVE_SUITES:
         parser.error("use one live suite and pass --pouw-* options directly to the runner")
+    if args.benchmark_arg in LIVE_SUITES:
+        if args.model_revision not in (None, MODEL_REVISION):
+            parser.error(f"the long verifier requires --model-revision={MODEL_REVISION}")
+        args.model_revision = MODEL_REVISION
     args.selection = policy.argv() if full_long else []
     if any(not math.isfinite(x) or x <= 0 for x in (args.max_hours, args.max_gpu_price, args.retry_minutes)):
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
