@@ -2,6 +2,8 @@
 
 The [integrated prefill experiment](INTEGRATED.md) adds proof-enabled
 probability–value products, dense projections and the full output head.
+The [per-request benchmark](VLLM_REQUESTS.md) runs these operations in
+vLLM at batch 16 with one prefill and eight decode steps.
 The QK timings below apply only to the earlier experiments.
 
 This experiment measures the cost of using a proof-enabled query–key (QK)

@@ -216,7 +216,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
     suites = ("rotation", "prep", "cache", "fusion", "profile", "fold", "scale", "prep-sweep", "graph-ab", "factorial")
-    suites += ("integrated", "isolation", "isolation-pad")
+    suites += ("integrated", "isolation", "isolation-pad", "request-vllm")
     parser.add_argument("--suite", choices=("smoke", "full", *suites), default="full")
     parser.add_argument("--repeats", type=int, default=11)
     parser.add_argument(
@@ -259,11 +259,16 @@ def main():
             "cases": list(tasks),
             "scope": (
                 "packed QK and PV, dense and full head, local diagnostic job"
-                if args.suite in ("integrated", "isolation", "isolation-pad")
+                if args.suite in ("integrated", "isolation", "isolation-pad", "request-vllm")
                 else "packed QK only, unprotected BF16 PV, diagnostic jobs and local exhaustive opening replay"
             ),
         }
     )
+    if args.suite == "request-vllm":
+        from .request_vllm import run
+
+        run(args.model, log)
+        return
     # Exercise the compiled kernel before the expensive model pass. Never time synthetic cases as real.
     from .audit import check_launch
     from .packed_qk import fp8window

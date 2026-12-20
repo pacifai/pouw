@@ -126,6 +126,20 @@ def commands(args):
     benchmark = shlex.join(
         [
             "env",
+            *(
+                [
+                    "VLLM_ENABLE_V1_MULTIPROCESSING=0",
+                    "VLLM_USE_V2_MODEL_RUNNER=1",
+                    "VLLM_PLUGINS=",
+                    "VLLM_NO_USAGE_STATS=1",
+                    "HF_HUB_OFFLINE=1",
+                    "TOKENIZERS_PARALLELISM=false",
+                    "OMP_NUM_THREADS=2",
+                    "RAYON_NUM_THREADS=2",
+                ]
+                if args.benchmark_arg == ["--suite=request-vllm"]
+                else []
+            ),
             f"PYTHONPATH={REMOTE}/src:{REMOTE}:/opt/upstream/miner/vllm-miner/src",
             "CUDA_HOME=/usr/local/cuda",
             "MAX_JOBS=8",
@@ -209,6 +223,7 @@ def run(args):
         ["--suite=factorial"],
         ["--suite=integrated"],
         ["--suite=isolation"],
+        ["--suite=request-vllm"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg == ["--suite=isolation-pad"]:
