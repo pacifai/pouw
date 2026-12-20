@@ -289,7 +289,7 @@ def study(serving, tokens, log):
     )
 
 
-def run(path, log):
+def run(path, log, *, profile=False):
     from concurrent.futures import ThreadPoolExecutor
 
     from vllm import LLM, __version__
@@ -339,4 +339,9 @@ def run(path, log):
     tokens, prompts = _token_ids(llm.get_tokenizer(), B, TOKENS + STEPS)
     log(dict(event="prompts", hashes=prompts))
     with torch.no_grad():
-        study(Serving(llm, log), tokens.cuda(), log)
+        if profile:
+            from .request_profile import profile_study
+
+            profile_study(Serving(llm, log), tokens.cuda(), log)
+        else:
+            study(Serving(llm, log), tokens.cuda(), log)

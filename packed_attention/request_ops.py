@@ -147,8 +147,11 @@ def canonical_weights(ext, prep):
 
 
 class Products:
+    mark = None
+
     def __init__(self, model, log):
         self.ext = extension()
+        self.multiply = self.ext.dense
         self.device = model.lm_head.weight.device
         job, (self.key, self.master) = diagnostic_job()
         # One fixed verifier job for comparison, independent request and operation keys.
@@ -226,6 +229,9 @@ class Products:
         return self.ka[self.keys[self.step, tag, lane]]
 
     def project(self, i, name, x):
+        mark = self.mark
+        if mark:
+            mark(name, "start")
         tag = TAGS[i, name]
         ka = self.own(tag)
         block = self.blocks[tag]
@@ -239,43 +245,70 @@ class Products:
         if t == 1:
             c, s = c.expand(-1, m, -1).contiguous(), s.expand(-1, m, -1).contiguous()
         f = buf.f1.T.contiguous().view(torch.uint8).unsqueeze(0)
+        if mark:
+            mark(name, "rotate_encode")
         ax, u, alpha, keys = noisy_a(
             self.ext, c, s, ka, device_bytes(prep.config.p_a(m), self.device), buf.seed_b_dev, f
         )
         ax = ax.flatten(0, 1)
-        total, hashes = self.ext.dense(ax, buf.b_prime, keys)
+        if mark:
+            mark(name, "commit_noise")
+        total, hashes = self.multiply(ax, buf.b_prime, keys)
+        if mark:
+            mark(name, "multiply_hash")
         self.records[tag, 0] = Record(c, s, keys, hashes.view(B, m // 4, p.n // 64, 32))
         left = torch.cat((u.flatten(0, 1), ax.bfloat16() @ buf.f2.bfloat16().T), 1)
         total.add_(torch.mm(left, buf.b_peel.T, out_dtype=torch.float32))
+        if mark:
+            mark(name, "correction")
         total.mul_(alpha.float().reciprocal().reshape(-1, 1)).mul_(buf.inv_alpha_b.reshape(1, -1))
         if t == 1:
             total = total.view(B, 4, p.n).mean(1)
         out = total.bfloat16()
         if name == "qkv":
             out = out.index_select(1, self.restore_qkv)
+        if mark:
+            mark(name, "rescale")
         return out
 
     def packed(self, i, name, lane, a, b):
+        mark = self.mark
+        if mark:
+            mark(name, "start")
         tag = TAGS[i, name]
         ka = self.own(tag, lane)
         ext = self.ext
         a, b, sa, sb = pack(a, b)
         ac, asc = encode(a)
         bc, bs = encode(b)
+        if mark:
+            mark(name, "pack_encode")
         br, bsr = ext.roots(bc, self.kb), ext.roots(bs, self.kb)
         seed, nb = torch.empty_like(br), torch.empty_like(br)
         derive_b(self.kb, br, bsr, self.pb, seed, nb)
         f1, f2 = ext.factors(nb, 0), ext.factors(nb, 1)
         pa = device_bytes(self.cfg.p_a(a.size(1)), self.device)
+        if mark:
+            mark(name, "right_commit_factors")
         x, u, alpha, keys = noisy_a(ext, ac, asc, ka, pa, seed, f1)
         y, v, gamma = ext.noise(bc, bs, nb, f2, 1)
         fp = torch.float8_e4m3fn
         ready = Ready(x, y.view(fp), u, v, alpha, gamma, f1.view(fp).transpose(1, 2), f2.view(fp).transpose(1, 2), keys)
+        if mark:
+            mark(name, "left_commit_noise")
         windows, total, hashes = launch(x, ready.y, keys, causal_only=(name == "qk" and self.step == 0))
+        if mark:
+            mark(name, "multiply_hash")
         self.records[tag, lane] = Record(ac, asc, keys, hashes, (bc, bs, total))
-        return recover(ready, windows, sa, sb)
+        out = recover(ready, windows, sa, sb)
+        if mark:
+            mark(name, "correction")
+        return out
 
     def attention(self, i, module, q, k, v, tables, slots):
+        mark = self.mark
+        if mark:
+            mark("attention", "start")
         cache = module.kv_cache
         t = 1 if self.step else TOKENS
         length = TOKENS + self.step
@@ -290,10 +323,21 @@ class Products:
         kv = cache[ids].transpose(2, 3).flatten(1, 2)[:, :length]
         k, v = kv.split(128, -1)
         parts = list(banks(self.step, k, v, self.pad))
+        if mark:
+            mark("attention", "rotate_cache_center")
         logits = [self.packed(i, "qk", j, q, keys)[..., :n] for j, (keys, _, n) in enumerate(parts)]
+        if mark:
+            mark("attention", "start")
         probs = softmax(torch.cat(logits, -1))
         pieces = probs.split([n for _, _, n in parts], -1)
         pairs = value_inputs(pieces, parts, self.time)
+        if mark:
+            mark("attention", "softmax_balance_rotate")
         out = [self.packed(i, "pv", j, a, b) for j, (a, b) in enumerate(pairs)]
+        if mark:
+            mark("attention", "start")
         result = out[0] if len(out) == 1 else ((out[0].float() + out[1].float()) * 0.5).bfloat16()
-        return result.transpose(1, 2).contiguous().reshape(B * t, 4096)
+        merged = result.transpose(1, 2).contiguous().reshape(B * t, 4096)
+        if mark:
+            mark("attention", "merge")
+        return merged

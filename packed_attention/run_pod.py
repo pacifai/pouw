@@ -137,7 +137,7 @@ def commands(args):
                     "OMP_NUM_THREADS=2",
                     "RAYON_NUM_THREADS=2",
                 ]
-                if args.benchmark_arg == ["--suite=request-vllm"]
+                if args.benchmark_arg in (["--suite=request-vllm"], ["--suite=request-profile"])
                 else []
             ),
             f"PYTHONPATH={REMOTE}/src:{REMOTE}:/opt/upstream/miner/vllm-miner/src",
@@ -224,9 +224,10 @@ def run(args):
         ["--suite=integrated"],
         ["--suite=isolation"],
         ["--suite=request-vllm"],
+        ["--suite=request-profile"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
-    if args.benchmark_arg == ["--suite=isolation-pad"]:
+    if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"]):
         # Tiny JSON-only diagnostics. The runner still reserves an additional
         # 45 seconds and enforces the independent absolute lifetime limit.
         reserve = 45

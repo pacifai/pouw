@@ -7,6 +7,7 @@ from functools import lru_cache
 
 from .isolated_cuda import _CPP
 from .isolated_cuda import _CUDA as _SOURCE
+from .request_pipeline import pipeline
 
 
 def replace_once(src, find, replacement):
@@ -61,6 +62,10 @@ for old, new in (
     _CUDA = replace_once(_CUDA, old, new)
 
 
+_CUDA += pipeline(_CUDA)
+_CPP += "\nstd::vector<T> pipeline(T,T,T);\n"
+
+
 @lru_cache(maxsize=1)
 def extension():
     from torch.utils.cpp_extension import load_inline
@@ -70,7 +75,7 @@ def extension():
         name="req_" + hashlib.sha256((_CPP + _CUDA).encode()).hexdigest()[:12],
         cpp_sources=_CPP,
         cuda_sources=_CUDA,
-        functions=["roots", "keys", "factors", "noise", "dense"],
+        functions=["roots", "keys", "factors", "noise", "dense", "pipeline"],
         with_cuda=True,
         extra_cflags=["-O3", "-std=c++20"],
         extra_cuda_cflags=["-O3", "-std=c++20", "-gencode=arch=compute_90a,code=sm_90a", "--fmad=false", "--ftz=false"],
