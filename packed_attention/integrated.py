@@ -101,7 +101,7 @@ def weights(model, fold):
 
 
 class Dense:
-    def __init__(self, p, w, job, tag):
+    def __init__(self, p, w, job, tag, *, rotate_dense=None):
         from miner_base.protocol import Device
         from vllm_miner.mining_config import effective_work_per_matmul
 
@@ -111,7 +111,8 @@ class Dense:
             raise ValueError(f"incomplete tile domain for {p}")
         self.p, self.tag = p, tag
         self.runtime = HopperRuntime(max_m=p.m, max_n=p.n, max_k=p.k)
-        weight = rotate(w.detach(), weight=True) if ROTATE_DENSE else w.detach()
+        self.rotate_dense = ROTATE_DENSE if rotate_dense is None else rotate_dense
+        weight = rotate(w.detach(), weight=True) if self.rotate_dense else w.detach()
         self.prepared = self.runtime.prepare(job, weight)
         if RETAIN_PLANES:
             from pearl_gemm import HitSignal, HitSignalConfig
@@ -125,7 +126,7 @@ class Dense:
             raise ValueError(f"wrong input to {p}")
         # Call the authenticated stages directly. There is no scheduler or unprotected dispatch.
         operand = x.reshape(ROWS, p.k).contiguous()
-        if ROTATE_DENSE:
+        if self.rotate_dense:
             operand = rotate(operand, weight=False)
         if RETAIN_PLANES:
             from vllm_miner.pipeline import _launch_stages

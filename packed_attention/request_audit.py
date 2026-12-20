@@ -1,6 +1,7 @@
 """Independent upstream opening replay for one complete greedy vLLM generation."""
 
 import multiprocessing
+import random
 import secrets
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
@@ -27,7 +28,7 @@ def opening(prod, owner, hashes, row, col):
     if err:
         raise ValueError(err)
     if digest is None:
-        return diagnose_jackpot_policy_v4(prod.header.upstream(), p.plain)[:750]
+        return diagnose_jackpot_policy_v4(prod.header.upstream(), p.plain)[:750] or "rejected by policy"
     if digest != hashes[row, col].tobytes():
         raise ValueError(f"GPU and CPU digests differ at {row}/{col}")
     return None
@@ -57,8 +58,10 @@ def product(master, key, tag, step, lane, j, ac, asc, w, owner, shared=None):
     return prod
 
 
-def dense_checks(master, key, tag, planes, steps, extra):
+def dense_checks(master, key, tag, planes, steps, extra, sample_seed=None):
     weight = EncodedMatrix(*planes)
+    # Matched audit coordinates across variants. Never used by the prover.
+    draw = secrets.randbelow if sample_seed is None else random.Random(f"{sample_seed}/{tag}").randrange
     shared = None
     bad = []
     checked = Counter()
@@ -66,15 +69,12 @@ def dense_checks(master, key, tag, planes, steps, extra):
         for j in range(B):
             prod = product(master, key, tag, step, 0, j, c[j], s[j], weight, keys[j], shared)
             shared = prod
-            row = secrets.randbelow(len(c[j]) // 4)
-            col = secrets.randbelow(prod.shape[1] // 64)
-            for candidate in [col] + (extra if not j and not step else []):
-                try:
-                    error = opening(prod, keys[j], hashes[j], row, candidate)
-                except ValueError as exc:
-                    error = str(exc)
+            row = draw(len(c[j]) // 4)
+            col = draw(prod.shape[1] // 64)
+            for index, candidate in enumerate([col] + (extra if not j and not step else [])):
+                error = opening(prod, keys[j], hashes[j], row, candidate)
                 if error:
-                    bad.append((tag, step, j, row, candidate, error))
+                    bad.append((tag, step, j, row, candidate, error, bool(index)))
             checked["dense_decode" if step else "dense_prefill"] += 1
     return checked, bad
 
@@ -100,7 +100,7 @@ def planes(r):
     return tuple(cpu_array(x) for x in (r.codes, r.scales, r.owners, r.hashes))
 
 
-def replay(prover, frames, log, *, report_rejections=False):
+def replay(prover, frames, log, *, report_rejections=False, sample_seed=None):
     if len(frames) != STEPS:
         raise RuntimeError("incomplete reference")
     for t, frame in enumerate(frames):
@@ -109,6 +109,7 @@ def replay(prover, frames, log, *, report_rejections=False):
     workers = min(audit_workers(), 22)
     log(dict(event="audit_start", workers=workers))
     checked, fail = Counter(), Counter()
+    by_phase, extra_fail = Counter(), Counter()
     examples = []
     pending = deque()
 
@@ -117,7 +118,12 @@ def replay(prover, frames, log, *, report_rejections=False):
             tally, bad = pending.popleft().result()
             checked.update(tally)
             for b in bad:
-                fail[EXPECTED[b[0]].name] += 1
+                name = EXPECTED[b[0]].name
+                fail[name] += 1
+                if b[-1] is True:
+                    extra_fail[name] += 1
+                else:
+                    by_phase[name + ("_decode" if b[1] else "_prefill")] += 1
             if bad and len(examples) < 8:
                 examples.extend(bad[: 8 - len(examples)])
 
@@ -129,6 +135,8 @@ def replay(prover, frames, log, *, report_rejections=False):
                 index=index,
                 checked=dict(checked),
                 rejected=dict(fail),
+                rejected_by_phase=dict(by_phase),
+                rejected_extra=dict(extra_fail),
                 examples=examples[:8],
                 seconds=perf_counter() - start,
             )
@@ -162,7 +170,9 @@ def replay(prover, frames, log, *, report_rejections=False):
             b = tuple(cpu_array(x) for x in (w.codes, w.scales))
             steps = [planes(f[tag, 0]) for f in frames]
             pending.append(
-                pool.submit(dense_checks, prover.master, prover.key, tag, b, steps, prover.differences.get(tag, []))
+                pool.submit(
+                    dense_checks, prover.master, prover.key, tag, b, steps, prover.differences.get(tag, []), sample_seed
+                )
             )
             drain(workers)
             if index % 32 == 0:
@@ -185,6 +195,8 @@ def replay(prover, frames, log, *, report_rejections=False):
     return dict(
         checked=dict(checked),
         rejected=dict(fail),
+        rejected_by_phase=dict(by_phase),
+        rejected_extra=dict(extra_fail),
         extra_weight_checks=sum(map(len, prover.differences.values())),
         seconds=perf_counter() - start,
     )

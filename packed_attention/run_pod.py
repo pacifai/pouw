@@ -140,7 +140,12 @@ def commands(args):
                 ]
                 if blackwell
                 or args.benchmark_arg
-                in (["--suite=request-vllm"], ["--suite=request-profile"], ["--suite=request-five"])
+                in (
+                    ["--suite=request-vllm"],
+                    ["--suite=request-profile"],
+                    ["--suite=request-five"],
+                    ["--suite=request-rotation"],
+                )
                 else []
             ),
             f"PYTHONPATH={REMOTE}/src:{REMOTE}:/opt/upstream/miner/vllm-miner/src",
@@ -229,6 +234,7 @@ def run(args):
         ["--suite=request-vllm"],
         ["--suite=request-profile"],
         ["--suite=request-five"],
+        ["--suite=request-rotation"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
     if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"], ["--suite=pearl-repro"]):

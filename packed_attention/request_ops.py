@@ -20,6 +20,11 @@ DECODE = 8
 B = BATCH
 STEPS = DECODE + 1
 NAMES = {"qk", "pv"}
+ROTATIONS = {
+    "all": frozenset({"qkv", "o", "gate_up", "down", "head"} | NAMES),
+    "down": frozenset({"down"}),
+    "down_attention": frozenset({"down"} | NAMES),
+}
 
 
 def coords(step, lane, request):
@@ -118,6 +123,10 @@ def balanced_inputs(probs, values):
 
 def value_inputs(pieces, parts, basis):
     pairs = [balanced_inputs(p, v) for p, (_, v, _) in zip(pieces, parts, strict=True)]
+    if len(pairs) not in (1, 2):
+        raise ValueError("expected one prefill bank or two decode banks")
+    if basis is None:
+        return [(a.bfloat16().contiguous(), b.bfloat16().contiguous()) for a, b in pairs]
     if len(pairs) == 2:
         # Mix even and reversed odd positions before the 128-point rotation.
         # (P0+P1)(V0+V1)^T + (P0-P1)(V0-V1)^T = 2(P0 V0^T + P1 V1^T).
@@ -125,9 +134,16 @@ def value_inputs(pieces, parts, basis):
         c, d = c.flip(-1), d.float().flip(-1)
         b = b.float()
         pairs = [(a + c, b + d), (a - c, b - d)]
-    elif len(pairs) != 1:
-        raise ValueError("expected one prefill bank or two decode banks")
     return [(a.bfloat16().contiguous() @ basis, b.bfloat16().contiguous() @ basis) for a, b in pairs]
+
+
+def merge_banks(out, basis):
+    if len(out) == 1:
+        return out[0]
+    if len(out) != 2:
+        raise ValueError("expected two decode banks")
+    total = out[0].float() + out[1].float()
+    return (total if basis is None else total * 0.5).bfloat16()
 
 
 def canonical_weights(ext, prep):
@@ -155,7 +171,10 @@ class Products:
     mark = None
     dense_only = False
 
-    def __init__(self, model, log):
+    def __init__(self, model, log, *, rotation="all"):
+        rotated = ROTATIONS[rotation]
+        if {p.name for p in EXPECTED} != ROTATIONS["all"]:
+            raise RuntimeError("unknown multiplication type")
         self.ext = extension()
         self.multiply = self.ext.dense
         self.device = model.lm_head.weight.device
@@ -171,8 +190,8 @@ class Products:
                     data.extend(commitment_keys(h.raw, self.key.raw)[0])
         self.ka = torch.frombuffer(data, dtype=torch.uint8).view(-1, B, 32).to(self.device)
         self.kb = device_bytes(self.key.merkle_key, self.device)
-        self.rotate = hadamard_pair().to(self.device, dtype=torch.bfloat16)
-        self.time = hadamard_pair(211, 212).to(self.device, dtype=torch.bfloat16)
+        self.rotate = hadamard_pair().to(self.device, dtype=torch.bfloat16) if "qk" in rotated else None
+        self.time = hadamard_pair(211, 212).to(self.device, dtype=torch.bfloat16) if "pv" in rotated else None
         self.pad = public_padding(self.device)
         order, self.restore_qkv = spread_channels(6144, self.device)
         from miner_base.protocol import Device
@@ -203,7 +222,7 @@ class Products:
                 if p.name == "qkv":
                     w = w.index_select(0, order)
             tag = TAGS[p.layer, p.name]
-            self.blocks[tag] = Dense(p, w.detach(), job, tag)
+            self.blocks[tag] = Dense(p, w.detach(), job, tag, rotate_dense=p.name in rotated)
             different = canonical_weights(self.ext, self.blocks[tag].prepared)
             if different:
                 self.differences[tag] = sorted({row // 64 for row in different})
@@ -248,7 +267,10 @@ class Products:
         if x.shape != (B * t, p.k) or x.dtype != torch.bfloat16:
             raise RuntimeError(f"wrong activation {p} {x.shape} {x.dtype}")
         m = max(4, t)
-        c, s = encode(rotate(x.contiguous(), weight=False).view(B, t, p.k))
+        operand = x.contiguous()
+        if block.rotate_dense:
+            operand = rotate(operand, weight=False)
+        c, s = encode(operand.view(B, t, p.k))
         if t == 1:
             c, s = c.expand(-1, m, -1).contiguous(), s.expand(-1, m, -1).contiguous()
         f = buf.f1.T.contiguous().view(torch.uint8).unsqueeze(0)
@@ -321,8 +343,12 @@ class Products:
         length = TOKENS + self.step
         if cache.ndim != 4 or cache.size(1) != 8 or cache.size(3) != 256 or cache.dtype != torch.bfloat16:
             raise RuntimeError(f"unexpected vLLM KV cache {cache.shape}, {cache.dtype}")
-        q = q.view(B, t, 32, 128) @ self.rotate
-        k = k.view(B * t, 8, 128) @ self.rotate
+        q = q.view(B, t, 32, 128)
+        k = k.view(B * t, 8, 128)
+        if self.rotate is not None:
+            q, k = q @ self.rotate, k @ self.rotate
+        else:
+            k = k.contiguous()
         # Update the engine-owned paged KV cache at its scheduled locations.
         module.impl.do_kv_cache_update(module, k, v.view(B * t, 8, 128).contiguous(), cache, slots)
         block = cache.size(2)
@@ -343,7 +369,7 @@ class Products:
         out = [self.packed(i, "pv", j, a, b) for j, (a, b) in enumerate(pairs)]
         if mark:
             mark("attention", "start")
-        result = out[0] if len(out) == 1 else ((out[0].float() + out[1].float()) * 0.5).bfloat16()
+        result = merge_banks(out, self.time)
         merged = result.transpose(1, 2).contiguous().reshape(B * t, 4096)
         if mark:
             mark("attention", "merge")

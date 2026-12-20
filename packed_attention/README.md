@@ -8,6 +8,8 @@ The [profile](REQUEST_PROFILE.md) times both phases with CUDA graphs
 and overlapped dense input loads.
 The [five-way comparison](REQUEST_FIVE.md) measures actual mining coverage
 and accuracy alongside prefill and decode latency.
+The [Hadamard comparison](ROTATION_AB.md) varies which operands are
+rotated while covering every scheduled model matrix product.
 The [Blackwell comparison](PEARL_REPRO.md) tests the public plugin on
 short and long requests with dense and mixture-of-experts models.
 The QK timings below apply only to the earlier experiments.
