@@ -1,4 +1,4 @@
-"""Strict all-product vLLM serving on Hopper, with per-request evidence."""
+"""Scheduled vLLM serving on Hopper with explicit per-phase proof coverage."""
 
 import hashlib
 import json
@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from .full_policy import DENSE, DYNAMIC
 from .full_rows import join_rows, rotate_rows
 
 LAYERS = 32
@@ -103,23 +104,24 @@ def _project(p, i, name, x, is_prompt, keys, rows=None):
     return out, r
 
 
-def _warm_prompts(p, plan, length):
+def _warm_prompts(p, plan, length, policy):
     import torch
 
     from .full_graphs import compare
-    from .full_layout import DENSE
     from .request_ops import TAGS
 
     seen = set()
     for entries in plan:
         step = layout(entries, length)
         shape = step.rows, len(step.gather_prompt), len(step.gather_decode)
-        if not step.prompt or shape in seen:
+        if not step.prompt or shape in seen or policy.prefill.isdisjoint(DENSE):
             continue
         seen.add(shape)
         rows = torch.tensor(step.gather_prompt, device=p.device)
         restore = torch.tensor(step.restore, device=p.device)
         for name in DENSE:
+            if name not in policy.prefill:
+                continue
             block = p.blocks[TAGS[0, name]]
             x = torch.randn((step.rows, block.p.k), dtype=torch.bfloat16, device=p.device)
             keys = torch.randint(256, (len(rows) // BLOCK, 32), device=p.device, dtype=torch.uint8)
@@ -230,6 +232,7 @@ class Generation:
         self.dec = idx(plan.gather_decode)
         self.restore = idx(plan.restore)
         self.selected = idx(plan.selected)
+        self.prepare_selection(idx)
         self.simple = not plan.decode and len(self.pre) == plan.rows
         self.kind = (
             "mixed"
@@ -253,6 +256,22 @@ class Generation:
         self.state = "layers"
         return blocks, slots
 
+    def prepare_selection(self, idx):
+        policy, plan = self.sink.policy, self.plan
+        if plan.prompt and plan.decode and not policy.shadow and (policy.decode - policy.prefill).intersection(DENSE):
+            # Native prompt rows are compact. Only the proof kernels need padding.
+            pre = [j for j, r in enumerate(plan.restore) if r < len(plan.gather_prompt)]
+            self.native_pre = idx(pre)
+            order = pre + plan.gather_decode[: len(plan.decode)]
+            self.live_restore = idx(sorted(range(plan.rows), key=order.__getitem__))
+        live = list(zip(plan.selected, plan.head, strict=True))
+        self.covered_head = [c for _, c in live if policy.enabled("head", c[1] < self.length)]
+        if len(self.covered_head) == len(live):
+            self.head_indices = self.selected
+        elif self.covered_head:
+            self.head_indices = idx([j for j, c in live if policy.enabled("head", c[1] < self.length)])
+            self.native_head = idx([j for j, c in live if not policy.enabled("head", c[1] < self.length)])
+
     def require(self, i, name):
         if self.state != "layers" or self.ordinal >= len(ORDER) or ORDER[self.ordinal] != (i, name):
             raise RuntimeError(f"missing or reordered operation at {self.step_index}/{self.ordinal}, got {(i, name)}")
@@ -272,27 +291,50 @@ class Generation:
         self.sink.record(i, name, coords, r)
         return y
 
-    def linear(self, i, name):
+    def linear(self, i, name, original):
         import torch
+
+        policy = self.sink.policy
 
         def compute(x):
             if x.size(0) != self.plan.rows:
                 raise RuntimeError("missing or padded input rows")
-            if not self.plan.prompt:
+            prompt = bool(self.plan.prompt) and name in policy.prefill
+            decode_proof = bool(self.plan.decode) and name in policy.decode
+            if not prompt and not decode_proof:
+                return original(x)
+            native = original(x) if policy.shadow else None
+            if not prompt:
                 y = self.project(i, name, x.index_select(0, self.dec), self.plan.decode, False)
-                return y[: self.plan.rows], None
+                if policy.shadow:
+                    return native
+                if not self.plan.prompt:
+                    return y[: self.plan.rows], None
+                pre, bias = original(x.index_select(0, self.native_pre))
+                if bias is not None:
+                    raise RuntimeError("unexpected projection bias")
+                rows = torch.cat((pre, y[: len(self.plan.decode)]))
+                return rows.index_select(0, self.live_restore), None
 
-            if self.plan.decode:
+            if decode_proof:
                 main = torch.cuda.current_stream()
                 self.side.wait_stream(main)
             top = self.project(i, name, x, self.plan.prompt, True)
             decode = None
-            if self.plan.decode:
+            if decode_proof:
                 # Keep ledger statements ordered. The side stream needs only
                 # the input, so the two GPU projections can run concurrently.
                 with torch.cuda.stream(self.side):
                     decode = self.project(i, name, x.index_select(0, self.dec), self.plan.decode, False)
                 main.wait_stream(self.side)
+            if policy.shadow:
+                return native
+            if self.plan.decode and not decode_proof:
+                decode, bias = original(x.index_select(0, self.dec[: len(self.plan.decode)]))
+                if bias is not None:
+                    raise RuntimeError("unexpected projection bias")
+                if len(decode) < len(self.dec):
+                    decode = torch.cat((decode, decode[-1:].expand(len(self.dec) - len(decode), -1)))
             if self.simple and name != "qkv":
                 return top, None
             return join_rows(self.p, top, decode, self.restore, name == "qkv"), None
@@ -309,41 +351,67 @@ class Generation:
     def attention(self, i, module):
         from .full_attention import attend
 
+        original = module.forward
+        policy = self.sink.policy
+
         def run(query, key, value):
             self.require(i, "attention")
-            y = attend(self.p, i, module, query, key, value, self.tables, self.slots, self.entries, self.sink)
+            y = None
+            proof_pre = not policy.prefill.isdisjoint(DYNAMIC)
+            proof_dec = not policy.decode.isdisjoint(DYNAMIC)
+            if policy.shadow or (self.plan.prompt and not proof_pre) or (self.plan.decode and not proof_dec):
+                start = self.sink.timing.start()
+                y = original(query, key, value)
+                self.sink.timing.end(self.kind, "attention", start)
+            if (self.plan.prompt and proof_pre) or (self.plan.decode and proof_dec):
+                y = attend(
+                    self.p, i, module, query, key, value, self.tables, self.slots, self.entries, self.sink, native=y
+                )
             if y.shape != (self.plan.rows, 4096):
                 raise RuntimeError("incomplete attention result")
             return y
 
         return run
 
-    def head(self, lm_head, hidden_states, embedding_bias=None):
-        import torch
-
+    def head(self, lm_head, hidden_states, *args, **kwargs):
         if (
             self.state != "layers"
             or self.ordinal != len(ORDER)
             or lm_head is not self.base.model.lm_head
-            or embedding_bias is not None
+            or (args, kwargs) not in (((), {}), ((None,), {}), ((), {"embedding_bias": None}))
             or hidden_states.shape != (len(self.entries), 4096)
         ):
             raise RuntimeError("missing model product or unexpected head input")
         start = self.sink.timing.start()
-        coords = self.plan.head
-        x = hidden_states.index_select(0, self.selected)
+        coords = self.covered_head
+        if self.sink.policy.shadow or not coords:
+            logits = self.original_head(lm_head, hidden_states, *args, **kwargs)
+            if coords:
+                self.project_head(hidden_states, coords)
+        else:
+            logits = self.project_head(hidden_states, coords)
+            if len(coords) < len(self.entries):
+                # vLLM discards the sampler slot for a still-incomplete prompt chunk.
+                logits = logits.new_zeros((len(self.entries), VOCAB)).index_copy_(0, self.head_indices, logits)
+                if len(coords) != len(self.plan.head):
+                    other = self.original_head(
+                        lm_head, hidden_states.index_select(0, self.native_head), *args, **kwargs
+                    )
+                    logits.index_copy_(0, self.native_head, other)
+        self.sink.timing.end(self.kind, "head", start)
+        self.state = "head"
+        return logits
+
+    def project_head(self, hidden_states, coords):
+        import torch
+
+        x = hidden_states.index_select(0, self.head_indices)
         pad = (16 if len(x) <= 16 else 32) - len(x)
         if pad:
             x = torch.cat([x, x[-1:].expand(pad, -1)])
-        logits = torch.cat(
-            [self.project(i, "head", x, coords, False)[: len(coords)] for i in range(0, VOCAB, CHUNK)], dim=1
-        )
-        self.sink.timing.end(self.kind, "head", start)
-        self.state = "head"
-        # vLLM discards the sampler slot for a still-incomplete prompt chunk.
-        if len(coords) < len(self.entries):
-            return logits.new_zeros((len(self.entries), VOCAB)).index_copy_(0, self.selected, logits)
-        return logits
+        chunks = [self.project(i, "head", x, coords, False)[: len(coords)] for i in range(0, VOCAB, CHUNK)]
+        if not self.sink.policy.shadow:
+            return torch.cat(chunks, dim=1)
 
     def logits(self, *args, **kwargs):
         import torch
@@ -353,6 +421,8 @@ class Generation:
             raise RuntimeError("missing vocabulary projection")
         ix = self.selected
         actual = out.index_select(0, ix)
+        if self.sink.policy.shadow:
+            self.reference.check_logits(self.step_index, self.req[ix], self.ends[ix] - self.length, actual)
         loss = torch.nn.functional.cross_entropy(actual.float(), self.labels[ix], reduction="none")
         self.predictions.append((self.req[ix], self.ends[ix] - self.length, actual.argmax(1), loss))
         self.state = "logits"
@@ -377,6 +447,8 @@ class Generation:
         if self.state != "sampled":
             raise RuntimeError("engine skipped a protected stage")
         self.sink.end_step(self.step_index)
+        if self.step_index % 32 == 31 and not self.sink.window:
+            self.sink.timing.flush()
         self.steps[self.kind] += 1
         self.seconds[self.kind] += time.perf_counter() - start
         self.step_index += 1
@@ -390,6 +462,7 @@ class Generation:
         from vllm import SamplingParams
 
         self.side = torch.cuda.Stream(device=self.p.device)
+        self.reference = reference
         self.tokens = tokens.cuda()
         self.batch = len(tokens)
         prompts = [{"prompt_token_ids": row} for row in tokens[:, : self.length].tolist()]
@@ -398,6 +471,7 @@ class Generation:
         self.original_step = b.engine.step
         self.original_prepare = b.runner.prepare_attn
         self.original_logits = b.model.compute_logits
+        self.original_head = b.model.logits_processor._apply_head
         self.original_sampler = b.runner.sample
         with ExitStack() as stack:
             for obj, method, fn in (
@@ -409,7 +483,7 @@ class Generation:
             ):
                 stack.enter_context(patch.object(obj, method, fn))
             for (i, name), mod in self.p.modules.items():
-                stack.enter_context(patch.object(mod, "forward", self.linear(i, name)))
+                stack.enter_context(patch.object(mod, "forward", self.linear(i, name, mod.forward)))
             for i, layer in enumerate(b.model.model.layers):
                 module = layer.self_attn.attn
                 stack.enter_context(patch.object(module, "forward", self.attention(i, module)))
@@ -437,6 +511,7 @@ class Generation:
         if not torch.equal(flat.sort().values, torch.arange(actual.numel())) or not torch.isfinite(loss).all():
             raise RuntimeError("missing, repeated or non-finite prediction")
         info = dict(
+            policy=self.sink.policy.as_dict(),
             batch=self.batch,
             length=self.length,
             outputs=self.outputs,
@@ -459,6 +534,8 @@ class Generation:
                 nll=float(loss[select].double().mean()) if select.any() else None,
             )
         reference.attach(info, req, t, top)
+        if self.sink.policy.shadow:
+            info["logit_check"] = reference.logit_report()
         self.log(dict(event="full_generation", **info))
         self.sink.executing_step = None
         self.sink.finish()
@@ -511,7 +588,7 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
     tokens, hashes = _token_ids(llm.get_tokenizer(), batch, length + outputs)
     prompts = [hashlib.sha256(struct.pack(f"<{length}I", *row)).hexdigest() for row in tokens[:, :length].tolist()]
     with torch.no_grad():
-        reference = measure(base, tokens, sink.plan, outputs)
+        reference = measure(base, tokens, sink.plan, outputs, check_logits=sink.policy.shadow)
     log(dict(event="prompts", hashes=prompts, full=hashes, bf16=reference.metrics))
 
     def shared_job():
@@ -541,9 +618,12 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
         from .full_attention import warm_attention
         from .full_graphs import Graphs
 
-        prompt_shapes = _warm_prompts(p, sink.plan.plan, length)
-        warm_attention(p)
-        p.graphs = Graphs(p, sink.plan.plan, length)
+        policy = sink.policy
+        prompt_shapes = _warm_prompts(p, sink.plan.plan, length, policy)
+        active = policy.prefill | policy.decode
+        if not active.isdisjoint(DYNAMIC):
+            warm_attention(p, raw_keys=policy.raw_cache and "qk" in active)
+        p.graphs = Graphs(p, sink.plan.plan, length, policy)
         torch.cuda.empty_cache()
         log(
             dict(

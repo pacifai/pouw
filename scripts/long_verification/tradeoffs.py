@@ -17,7 +17,10 @@ import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from verify import LAYERS, PHASES, PROJECTIONS, Audit, close, groups, require, unique
+if __package__:
+    from .verify import LAYERS, PHASES, PROJECTIONS, Audit, close, groups, require, unique
+else:
+    from verify import LAYERS, PHASES, PROJECTIONS, Audit, close, groups, require, unique
 
 DIRECT = (*PROJECTIONS, "head")
 ATTENTION = ("qk", "pv", "attention_shared")
@@ -29,7 +32,13 @@ def work_by_kind(plan):
     for index, (macs, _) in enumerate(plan.layers):
         kind, _ = plan.progress[index // LAYERS + 1]
         by_kind[kind].update(macs)
-    require(sum(by_kind.values(), Counter()) == plan.expected, "incomplete step coverage")
+    require(sum(by_kind.values(), Counter()) == plan.selected, "incomplete step coverage")
+    if plan.policy:
+        for kind, macs in by_kind.items():
+            for tag in plan.expected:
+                phase, _ = tag.split("/")
+                if plan.rows[kind + "_" + phase]:
+                    macs.setdefault(tag, 0)
     return by_kind
 
 
@@ -66,14 +75,27 @@ def interval(pouw, native=None):
     return result
 
 
-def devices(record, kinds, names):
+def timing_names(plan, kind):
+    names = set(DIRECT)
+    shadow = plan.policy and plan.policy["output"] == "bf16-shadow"
+    if shadow or any(plan.rows[kind + "_" + phase] and ops.isdisjoint({"qk", "pv"}) for phase, ops in plan.ops.items()):
+        names.add("attention")
+    for phase, ops in plan.ops.items():
+        if plan.rows[kind + "_" + phase] and ops.intersection({"qk", "pv"}):
+            names.update(("attention_shared", "qk"))
+            if not shadow or "pv" in ops:
+                names.add("pv")
+    return names
+
+
+def devices(record, expected):
     samples = record.get("device_seconds")
     if samples is None:
         return {}
-    require(samples.keys() == kinds, "incorrect CUDA step inventory")
+    require(samples.keys() == expected.keys(), "incorrect CUDA step inventory")
     total = Counter()
-    for values in samples.values():
-        require(values.keys() == set(names), "incorrect CUDA product inventory")
+    for kind, values in samples.items():
+        require(values.keys() == expected[kind], "incorrect CUDA product inventory")
         require(all(type(v) in (int, float) and 0 <= v < math.inf for v in values.values()), "invalid CUDA interval")
         total.update(values)
     return {**samples, "all": total}
@@ -81,7 +103,9 @@ def devices(record, kinds, names):
 
 def compare_device(pouw, native):
     result = {op: interval(pouw[op], native.get(op)) for op in DIRECT}
-    parts = {op: pouw[op] for op in ATTENTION}
+    parts = {op: pouw[op] for op in ATTENTION if op in pouw}
+    if "attention" in pouw:
+        parts["native_attention"] = pouw["attention"]
     result["attention"] = interval(sum(parts.values()), native.get("attention"))
     result["attention"]["pouw_components_s"] = parts
     return result
@@ -105,10 +129,17 @@ def window(row, plan):
         after_assembly_s=row["wall_s"] - row["commit_age_s"] - row["assemble_s"],
     )
     if "flush_s" in row or "flush_in_step" in row:
-        next_step = (plan.index(last) + 1) // LAYERS
+        stop = plan.index(last) + 1
         step = row["flush_in_step"]
-        expected = next_step if next_step < len(plan.progress) else None
-        require(type(step) is type(expected) and step == expected, "incorrect flush step")
+        if step is None:
+            require(plan.empty(stop, len(plan.layers)), "premature final flush")
+        else:
+            require(
+                type(step) is int
+                and stop // LAYERS <= step < len(plan.progress)
+                and plan.empty(stop, max(stop, step * LAYERS)),
+                "incorrect flush step",
+            )
         seconds = row["flush_s"]
         require(type(seconds) in (int, float) and 0 <= seconds < math.inf, "invalid flush time")
         record.update(flush_s=seconds, flush_in_step=step)
@@ -149,15 +180,17 @@ def report(ledger):
             audit.consume(row)
             if row["event"] == "verdict":
                 windows.append(window(row, audit.plan))
-    audit.result(False)  # Require completion and validate any paired BF16 comparison.
+    checked = audit.result(False)
     generation = audit.generation
     native = generation.get("bf16", {})
     kinds = audit.plan.steps.keys()
     require(generation["step_seconds"].keys() == kinds, "incorrect PoUW step times")
     if native:
         require(native["step_seconds"].keys() == kinds, "incorrect BF16 step times")
-    p = devices(generation, kinds, (*DIRECT, *ATTENTION))
-    b = devices(native, kinds, (*DIRECT, "attention"))
+    p = devices(generation, {k: timing_names(audit.plan, k) for k in kinds})
+    b = devices(native, {k: {*DIRECT, "attention"} for k in kinds})
+    if audit.plan.policy:
+        require(p and b, "missing CUDA timing profile")
     total = sum(audit.plan.expected.values())
     times, flush = timing_totals(windows, audit.plan)
     by_step = {}
@@ -170,17 +203,17 @@ def report(ledger):
         if p:
             by_step[kind]["cuda"] = compare_device(p[kind], b.get(kind, {}))
 
-    require(sum(w["macs"] for w in windows) == total, "wrong window work")
+    require(sum(w["macs"] for w in windows) == sum(audit.plan.selected.values()), "wrong window work")
     credited = sum(w["credited_macs"] for w in windows)
     require(close(credited, audit.credited), "wrong window credit")
     after_generation = audit.execution - generation["generation_seconds"]
     require(flush["after_generation"] <= after_generation, "invalid final flush duration")
     if "profile_seconds" in native:
         require(0 < native["profile_seconds"] < math.inf and b, "invalid BF16 profile")
-    return dict(
+    result = dict(
         mode=audit.mode,
         schedule=audit.plan.digest,
-        coverage=coverage(audit.plan.expected, total),
+        coverage=coverage({k: audit.audited[k] for k in audit.plan.expected}, total),
         by_step_kind=by_step,
         end_to_end=interval(audit.execution, native.get("seconds")),
         pouw_generation_s=generation["generation_seconds"],
@@ -192,6 +225,23 @@ def report(ledger):
         windows=windows,
         interpretation=__doc__.strip(),
     )
+    if audit.plan.policy:
+        result["interpretation"] += (
+            " Coverage and credited fractions use the entire scheduled workload. "
+            "Eligibility estimates apply to audited work. Native operations and the "
+            "BF16 shadow path contribute time without earning additional credit."
+        )
+        result.update(
+            policy=audit.plan.policy,
+            output_accounting=checked["output_accounting"],
+            workload=coverage(audit.plan.expected, total),
+            comparison=checked["comparison"],
+            credited_fraction=credited / total,
+            estimated_eligible_fraction=checked["coverage"]["total"]["estimated_eligible_fraction"],
+        )
+        if "logit_check" in checked:
+            result["logit_check"] = checked["logit_check"]
+    return result
 
 
 if __name__ == "__main__":

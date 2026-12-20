@@ -14,9 +14,9 @@ from itertools import accumulate
 
 from blake3 import blake3
 
-DENSE = {"qkv": (6144, 4096), "o": (4096, 4096), "gate_up": (28672, 4096), "down": (4096, 14336)}
+from .full_policy import DENSE, DYNAMIC, Policy, required
+
 HEADS = tuple(range(0, 128256, 16384))
-DYNAMIC = ("qk", "pv")
 PICKS = 4414
 DOMAIN = b"pouw/experimental/long-live/v1/"
 FULL_SCHEDULE = "3ad6de5d57fad61d71741f3ce129a939fec9c7721c2fe0815dd83142d6a47c5f"
@@ -49,21 +49,6 @@ def schedule(batch, length, outputs):
         yield tuple(entries)
 
 
-def required(batch, length, outputs):
-    result = Counter()
-    for phase, tokens, head, last in (
-        ("prefill", length, 1, length),
-        ("decode", outputs - 1, outputs - 1, length + outputs - 1),
-    ):
-        for name, (n, k) in DENSE.items():
-            result[phase + "/" + name] = batch * 32 * tokens * n * k
-        pairs = tokens * (2 * last - tokens + 1) // 2
-        for name in DYNAMIC:
-            result[phase + "/" + name] = batch * 32 * 4096 * pairs
-        result[phase + "/head"] = batch * head * 4096 * 128256
-    return result
-
-
 def inventory(entries, length):
     dense = []
     att = []
@@ -83,11 +68,14 @@ def inventory(entries, length):
 
 
 class Manifest:
-    def __init__(self, batch, length, outputs):
+    def __init__(self, batch, length, outputs, policy=Policy()):
+        self.policy = policy
         self.length = length
         self.batch = batch
         self.plan = list(schedule(batch, length, outputs))
         self.expected = required(batch, length, outputs)
+        self.selected = policy.select(self.expected)
+        require(sum(self.selected.values()) > 0, "no selected work on this schedule")
         self.seen = Counter()
         h = hashlib.sha256()
         for e in self.plan:
@@ -106,14 +94,21 @@ class Manifest:
         require(tuple(map(tuple, entries)) == self.plan[index], "unexpected schedule or slot reuse")
         self.index, self.layer, self.closed = index, -1, False
         dense, att, heads = inventory(entries, self.length)
-        self.body = {**{k: dense for k in DENSE}, **{k: att for k in DYNAMIC}}
-        self.heads = {(i, "head"): set(heads) for i in HEADS}
+
+        def selected(name, coords):
+            return tuple(c for c in coords if self.policy.enabled(name, c[1] < self.length))
+
+        body = {**{k: dense for k in DENSE}, **{k: att for k in DYNAMIC}}
+        self.body = {k: group for k, v in body.items() if (group := selected(k, v))}
+        heads = selected("head", heads)
+        self.heads = {(i, "head"): set(heads) for i in HEADS} if heads else {}
 
     def next_layer(self, step, i):
         require(not self.closed and step == self.index and i == self.layer + 1 and i < 32, "layer discontinuity")
         require(not self.pending, "missing products before next layer")
         self.layer = i
         self.pending = {(i, k): set(v) for k, v in self.body.items()}
+        return bool(self.pending or (i == 31 and self.heads))
 
     def take(self, i, name, coords, padded):
         coords = tuple(map(tuple, coords))
@@ -142,7 +137,7 @@ class Manifest:
         self.closed = True
 
     def finish(self):
-        require(self.closed and self.index + 1 == len(self.plan) and self.seen == self.expected, "incomplete workload")
+        require(self.closed and self.index + 1 == len(self.plan) and self.seen == self.selected, "incomplete workload")
 
 
 @dataclass

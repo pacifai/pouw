@@ -4,6 +4,8 @@ Checks the recorded numbers against an independent workload reconstruction.
 This file has no proof bodies, committed tensors, or independent clock. It
 cannot authenticate the log or re-run the cryptographic or numerical verifier.
 --partial allows a stopped prefix. Only windows with verdicts earn credit.
+For a selective run, coverage and credit use the complete workload.
+Numerical eligibility uses the work included in the audited windows.
 """
 
 import argparse
@@ -18,6 +20,7 @@ LONG_SCHEDULE = "3ad6de5d57fad61d71741f3ce129a939fec9c7721c2fe0815dd83142d6a47c5
 PHASES = ("prefill", "decode")
 WIDTH, VOCAB, LAYERS = 4096, 128256, 32
 PROJECTIONS = {"qkv": 6144, "o": 4096, "gate_up": 28672, "down": 14336}
+OPERATIONS = {*PROJECTIONS, "qk", "pv", "head"}
 STATUSES = {"match", "zero", "policy", "roots", "mismatch", "invalid", "late"}
 PICKS = 4414
 
@@ -62,23 +65,44 @@ def credited_share(bad):
     return 1 - hi
 
 
+def selected_operations(policy):
+    if policy is None:
+        return {phase: OPERATIONS for phase in PHASES}
+    require(isinstance(policy, dict) and policy.keys() == {*PHASES, "output"}, "invalid policy")
+    require(policy["output"] in ("pouw", "bf16-shadow"), "invalid output mode")
+    selected = {}
+    for phase in PHASES:
+        ops = policy[phase]
+        require(isinstance(ops, list) and all(op in OPERATIONS for op in ops), "unknown operation")
+        require(sorted(set(ops)) == ops, "noncanonical operation list")
+        selected[phase] = set(ops)
+    require(any(selected.values()), "empty policy")
+    return selected
+
+
 class Schedule:
     """Build one layer's body and each step's final vocabulary projections separately."""
 
-    def __init__(self, mode):
+    def __init__(self, mode, policy=None):
         batch, length, outputs = CONFIG[mode]
         self.geometry = dict(batch=batch, length=length, outputs=outputs)
         self.steps, self.rows, self.expected = Counter(), Counter(), Counter()
+        self.policy = policy
+        self.ops = selected_operations(policy)
+        self.tags = {f"{p}/{op}" for p, ops in self.ops.items() for op in ops}
+        self.selected, self.graphs = Counter(), Counter()
+        dense = {p: len(ops & PROJECTIONS.keys()) for p, ops in self.ops.items()}
+        attention = {p: len(ops & {"qk", "pv"}) for p, ops in self.ops.items()}
         self.layers, self.progress, self.products = [], {}, [0]
         digest = hashlib.sha256()
         pos, serial = [0] * batch, [0] * batch
         end = length + outputs - 1
         while min(pos) < end:
             entries, budget = [], length
-            body, heads = Counter(), Counter()
+            full_body, full_heads = Counter(), Counter()
             phases = set()
-            inputs = products = groups = head_rows = remaining = 0
-            previous = None
+            inputs = products = head_rows = 0
+            groups = []
             for req, start in enumerate(pos):
                 if start == end:
                     continue
@@ -90,23 +114,22 @@ class Schedule:
                 pos[req] += n
                 inputs += n
                 serial[req] += math.ceil(n / 128)
-                products += len(PROJECTIONS) * math.ceil(n / 128)
+                products += dense[phase] * math.ceil(n / 128)
                 for op, dim in PROJECTIONS.items():
-                    body[f"{phase}/{op}"] += n * dim * WIDTH
+                    full_body[f"{phase}/{op}"] += n * dim * WIDTH
                 # Each query sees itself and all previous keys, including in mixed steps.
                 pairs = sum(range(start + 1, start + n + 1))
                 for op in ("qk", "pv"):
-                    body[f"{phase}/{op}"] += pairs * WIDTH
+                    full_body[f"{phase}/{op}"] += pairs * WIDTH
                 for banks in range(start // 128 + 1, math.ceil((start + n) / 128) + 1):
-                    products += 2 * banks
-                    if previous != phase or remaining < banks:
-                        groups += 1
-                        remaining = 64 if prompt else 512
-                    previous = phase
-                    remaining -= banks
+                    products += attention[phase] * banks
+                    limit = 64 if prompt else 512
+                    if not groups or groups[-1][0] != phase or groups[-1][1] + banks > limit:
+                        groups.append([phase, 0])
+                    groups[-1][1] += banks
                 if start + n >= length:
-                    heads[f"{phase}/head"] += WIDTH * VOCAB
-                    head_rows += 1
+                    full_heads[f"{phase}/head"] += WIDTH * VOCAB
+                    head_rows += "head" in self.ops[phase]
                 budget -= n
                 if not budget:
                     break
@@ -118,19 +141,35 @@ class Schedule:
             decode = sum(s >= length for _, s, _, _ in entries)
             self.rows[kind + "_decode"] += decode
             self.rows[kind + "_prefill"] += inputs - decode
-            launches = 4 * len(phases) + 2 * groups
+            launches = sum(dense[p] for p in phases)
+            if decode and dense["decode"]:
+                self.graphs[f"decode_{16 if decode <= 16 else 32}"] += LAYERS * dense["decode"]
+            if head_rows:
+                self.graphs[f"head_{16 if head_rows <= 16 else 32}"] += 8
+            for phase, live in groups:
+                if attention[phase]:
+                    launches += attention[phase]
+                    padded = (16 if live <= 16 else 64) if phase == "prefill" else 32 * math.ceil(live / 32)
+                    self.graphs[f"{phase}_attention_{padded}"] += LAYERS * attention[phase]
+            body = Counter({tag: n for tag, n in full_body.items() if tag in self.tags})
+            heads = Counter({tag: n for tag, n in full_heads.items() if tag in self.tags})
             for i in range(LAYERS):
                 last = i == LAYERS - 1
                 work = body + heads if last else body
-                self.layers.append((work, launches + (8 if last else 0)))
-                self.expected.update(work)
+                self.layers.append((work, launches + (8 if last and head_rows else 0)))
+                self.expected.update(full_body + full_heads if last else full_body)
+                self.selected.update(work)
                 self.products.append(self.products[-1] + products + (8 * head_rows if last else 0))
             self.progress[len(self.layers) // LAYERS] = (kind, sum(pos))
         self.digest = digest.hexdigest()
         if mode == "long":
             require(self.digest == LONG_SCHEDULE, "changed reference schedule")
             require(sum(self.expected.values()) == 1_823_609_827_885_056, "changed reference work")
-            require(self.products[-1] == 114_458_048, "changed reference product count")
+            if self.selected == self.expected:
+                require(self.products[-1] == 114_458_048, "changed reference product count")
+
+    def empty(self, start, stop):
+        return start <= stop <= len(self.layers) and self.products[start] == self.products[stop]
 
     def index(self, pair):
         step, layer = pair
@@ -153,6 +192,29 @@ class Schedule:
             attention_calls=n * LAYERS,
             head_rows=b * g,
         )
+        if self.policy is not None:
+            require("bf16" in row, "missing native baseline")
+        if self.policy is not None or "graph_replays" in row:
+            check(row, graph_replays=dict(self.graphs))
+        if self.policy and self.policy["output"] == "bf16-shadow":
+            logit_check = row["logit_check"]
+            width = {"torch.float32": 4, "torch.bfloat16": 2}[logit_check["dtype"]]
+            check(
+                logit_check,
+                method="sha256",
+                steps=n,
+                rows=b * g,
+                values=b * g * VOCAB,
+                bytes=b * g * VOCAB * width,
+                matched=True,
+            )
+            require(0 <= logit_check["check_seconds"] <= row["generation_seconds"], "invalid logit check time")
+            require(
+                "bf16" in row and all(row[p]["agree_bf16"] == row[p]["n"] for p in PHASES),
+                "shadow predictions differ from BF16",
+            )
+        else:
+            require("logit_check" not in row, "unexpected logit check")
         for phase, size in zip(PHASES, (b, b * (g - 1))):
             accuracy = row[phase]
             require(
@@ -212,7 +274,9 @@ def groups(work):
 class Audit:
     def __init__(self, row):
         self.mode = row["mode"]
-        self.plan = Schedule(self.mode)
+        self.policy = row.get("policy")
+        require("policy" not in row or self.policy is not None, "invalid policy")
+        self.plan = Schedule(self.mode, self.policy)
         check(row, event="start", **self.plan.geometry)
         self.ready = self.stopped = self.finalized = self.complete = self.aborted = False
         self.generation = self.execution = self.sealed = None
@@ -221,18 +285,20 @@ class Audit:
         self.credited = self.max_commit_age = self.max_open_age = 0.0
         self.audited, self.minimum, self.prorated = Counter(), Counter(), Counter()
         self.statuses, self.draws = Counter(), defaultdict(Counter)
+        self.rejected = Counter()
         self.by_mix = defaultdict(Counter)
 
     def seal(self, row):
         check(row, window=self.windows)
-        stop = self.plan.index(row["last"]) + 1
-        require(self.plan.index(row["first"]) == self.done < stop, "gap, overlap or reversed window")
-        require(self.generation is None or stop == len(self.plan.layers), "unexpected final window")
+        first, stop = self.plan.index(row["first"]), self.plan.index(row["last"]) + 1
+        require(first < stop and self.plan.empty(self.done, first), "gap, overlap or reversed window")
+        require(self.plan.layers[first][0] and self.plan.layers[stop - 1][0], "uncovered window endpoint")
+        require(self.generation is None or self.plan.empty(stop, len(self.plan.layers)), "unexpected final window")
         root = row["root"]
         require(len(root) == 64 and len(bytes.fromhex(root)) == 32 and root not in self.roots, "invalid or reused root")
         self.roots.add(root)
         work, batches = Counter(), 0
-        for part, count in self.plan.layers[self.done : stop]:
+        for part, count in self.plan.layers[first:stop]:
             work.update(part)
             batches += count
         check(row, batches=batches)
@@ -253,6 +319,7 @@ class Audit:
         require(statuses.keys() <= STATUSES and seal["selected"] <= distinct <= PICKS, "invalid distinct verdicts")
         unresolved = distinct - statuses["match"] - statuses["zero"]
         draws = Counter()
+        total = sum(work.values())
         for tag, table in row["draws"].items():
             require(tag in work, "draw outside window")
             values = counts(table)
@@ -263,6 +330,8 @@ class Audit:
             draws.update(values)
             for k in groups({tag: 1}):
                 self.draws[k].update(values)
+                # The MAC weight of a draw depends on its window, even for a single tag.
+                self.rejected[k] += (values["policy"] + values["zero"]) * total / PICKS
         require(
             draws.keys() == statuses.keys()
             and sum(draws.values()) == PICKS
@@ -277,7 +346,6 @@ class Audit:
         check(
             row, accepted=accepted, complete=complete, distinct=distinct, unresolved=unresolved, bad_draws=draws["zero"]
         )
-        total = sum(work.values())
         credit = total * credited_share(draws["zero"]) if complete else 0.0
         require(close(row["credited"], credit), "incorrect window credit")
         split = groups(work)
@@ -306,6 +374,8 @@ class Audit:
 
     def summary(self, row):
         unresolved = sum(v for k, v in self.statuses.items() if k not in ("match", "zero"))
+        if self.policy:
+            check(row, selected=dict(self.plan.selected))
         check(
             row,
             windows=self.windows,
@@ -333,11 +403,13 @@ class Audit:
         lo, hi = max(low, n * LAYERS), min((n + 1) * LAYERS, len(self.plan.layers))
         require(self.plan.products[lo] <= row["products"] <= self.plan.products[hi], "impossible product count")
         if self.stopped:
-            check(row, steps=self.done // LAYERS, products=self.plan.products[self.done])
+            check(row, steps=self.stop_step, products=self.plan.products[self.done])
 
     def consume(self, row):
         event = row["event"]
         check(row, mode=self.mode)
+        if event in ("ledger_ready", "full_generation", "full_credit", "full_execution", "aborted", "complete"):
+            require(("policy" in row) == bool(self.policy) and row.get("policy") == self.policy, "inconsistent policy")
         require(not self.complete and not self.aborted, "data after terminal event")
         if event == "aborted":
             self.summary(row)
@@ -382,21 +454,24 @@ class Audit:
         elif event == "cache_recycle":
             check(row, verified_windows=self.windows)
             require(
-                not self.generation and row["rows"] > 0 and self.done == row["step"] * LAYERS,
+                not self.generation and row["rows"] > 0 and self.plan.empty(self.done, row["step"] * LAYERS),
                 "a cache row was reused before the previous step was checked",
             )
         elif event == "budget_stop":
+            current = self.plan.index((row["step"], row["layer"]))
             require(
-                not self.generation and self.plan.index((row["step"], row["layer"])) == self.done,
+                not self.generation and self.plan.empty(self.done, current) and self.plan.layers[current][0],
                 "budget stop outside next layer",
             )
             self.stopped = True
+            self.stop_step = row["step"]
         elif event == "full_generation":
             require(not self.generation, "duplicate generation")
             self.plan.check_generation(row)
             self.generation = {k: v for k, v in row.items() if k not in ("event", "ts")}
         elif event == "full_credit":
-            require(self.generation and self.done == len(self.plan.layers), "incomplete ledger")
+            require(self.generation and self.audited == self.plan.selected, "incomplete ledger")
+            check(row, steps=len(self.plan.progress), products=self.plan.products[-1])
             self.summary(row)
             self.finalized = True
         else:
@@ -405,6 +480,7 @@ class Audit:
     def result(self, partial):
         require(self.complete or (partial and self.ready), "incomplete run (use --partial for a ledger prefix)")
         audited = groups(self.audited)
+        selected = groups(self.plan.selected)
         coverage = {}
         for key, n in groups(self.plan.expected).items():
             coverage[key] = dict(
@@ -417,6 +493,14 @@ class Audit:
                 proportional_fraction=self.prorated[key] / n,
                 draws=self.draws[key],
             )
+            if self.policy:
+                draws = self.draws[key]
+                eligible = None
+                if draws and draws.keys() <= {"match", "policy", "zero"} and self.rejected[key] <= audited[key]:
+                    eligible = 1 - self.rejected[key] / audited[key]
+                coverage[key].update(
+                    selected=selected[key], selected_fraction=selected[key] / n, estimated_eligible_fraction=eligible
+                )
         result = dict(
             mode=self.mode,
             complete_run=self.complete,
@@ -434,8 +518,20 @@ class Audit:
             by_window_type=self.by_mix,
             coverage=coverage,
         )
+        if self.policy:
+            result["policy"] = self.policy
+            shadow = self.policy["output"] == "bf16-shadow"
+            result["output_accounting"] = dict(
+                source="native" if shadow else "selected_pouw",
+                audited_output_macs=0 if shadow else sum(self.audited.values()),
+                audited_shadow_macs=sum(self.audited.values()) if shadow else 0,
+                credited_output_macs=0 if shadow else self.credited,
+                credited_shadow_macs=self.credited if shadow else 0,
+            )
         if self.execution is not None and "bf16" in self.generation:
             result["comparison"] = compare_native(self.generation, self.execution)
+            if "logit_check" in self.generation:
+                result["logit_check"] = self.generation["logit_check"]
         return result
 
 

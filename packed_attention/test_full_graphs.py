@@ -12,6 +12,7 @@ from . import full_engine
 from .full_attention import _retain
 from .full_graphs import Capture, Graphs, compare, demand
 from .full_layout import schedule
+from .full_policy import Policy
 
 
 @pytest.mark.parametrize(
@@ -95,6 +96,7 @@ def test_live_dispatch_and_order(monkeypatch, index):
     step = full_engine.layout(entries, 8192)
     calls = []
     sink, p, main = Mock(), Mock(), Mock()
+    sink.policy = Policy()
     g = full_engine.Generation(None, p, sink, Mock(), 8192, 96)
     g.require = Mock()
     g.plan = step
@@ -119,7 +121,7 @@ def test_live_dispatch_and_order(monkeypatch, index):
     p.ext.join_rows.side_effect = lambda a, b, restore, qkv: torch.cat((a, b))[restore]
     monkeypatch.setattr(full_engine, "_project", prompt)
     x = torch.arange(step.rows).view(-1, 1)
-    y, _ = g.linear(0, "qkv")(x)
+    y, _ = g.linear(0, "qkv", Mock(side_effect=AssertionError))(x)
     assert torch.equal(y, x)
     parts = [part for part in (step.prompt, step.decode) if part]
     assert calls == [v for j, part in enumerate(parts) for v in (("keys", len(part)), ("record", 2 * j + 1))]

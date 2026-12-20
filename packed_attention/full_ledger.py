@@ -16,6 +16,7 @@ from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.summary import CommittedWork
 
 from .full_layout import DENSE, DOMAIN, HEADS, PICKS, Manifest, child, child_prefix, draw, encode, require
+from .full_policy import Policy
 
 GIB = 1 << 30
 KA = subkey(LABEL_KEY_A)
@@ -161,13 +162,14 @@ def verdict(issued, arrived, work, metadata, checks):
 
 
 class Ledger:
-    def __init__(self, log, end, *, batch, length, outputs, diagnostics=None):
+    def __init__(self, log, end, *, batch, length, outputs, diagnostics=None, policy=Policy()):
         self.diagnostics = diagnostics
         self.capture_pv = diagnostics is not None
         self.log = log
         self.end = end
         self.length = length
-        self.plan = Manifest(batch, length, outputs)
+        self.policy = policy
+        self.plan = Manifest(batch, length, outputs, policy)
         self.target = Target.for_win_probability(1e-12, 4096)
         self.master = JobIssuer(self.target, 5, 15, 300).current().message()
         self.key = self.master.listed_weights_keys()[0]
@@ -191,9 +193,12 @@ class Ledger:
         require(self.workers is None and len(set(token_hashes)) == self.batch, "bad input inventory")
         declared = {}
         for block in p.blocks.values():
+            if block.p.name not in self.policy.prefill and block.p.name not in self.policy.decode:
+                continue
             x = block.prepared
             declared[block.p.layer, block.p.name] = matrix(x.codes, x.scales)
         expected = {(i, name) for i in range(32) for name in DENSE} | {(i, "head") for i in HEADS}
+        expected = {k for k in expected if k[1] in self.policy.prefill or k[1] in self.policy.decode}
         require(set(declared) == expected, "missing weight declaration")
         self.log(dict(event="preparing_cpu", available_bytes=available(), matrices=len(declared)))
         self.workers = Workers(declared)
@@ -202,7 +207,7 @@ class Ledger:
         require(set(self.roots) == expected and all(len(v) == 64 for v in self.roots.values()), "bad declared roots")
         self.session = blake3(
             DOMAIN
-            + encode([self.plan.schedule, token_hashes])
+            + encode([self.plan.schedule, token_hashes, self.policy.as_dict()])
             + self.key.raw
             + b"".join(self.roots[k] for k in sorted(expected))
         ).digest()
@@ -214,6 +219,7 @@ class Ledger:
         self.log(
             dict(
                 event="ledger_ready",
+                policy=self.policy.as_dict(),
                 seconds=time.monotonic() - start,
                 free=free,
                 session=self.session.hex(),
@@ -230,11 +236,14 @@ class Ledger:
 
     def layer(self, step, i):
         require(self.pending is None, "unrecorded operation")
+        active = self.plan.next_layer(step, i)
         if self.window is not None:
             # A layer is indivisible. Do not extend the deadline after slow launches.
             close = time.time() - self.issued >= 9.0 or self.cpu >= self.cpu_limit
             if self.gpu > self.gpu_limit or close:
                 self.flush()
+        if not active:
+            return
         if self.window is None:
             if self.end - time.monotonic() < 80:
                 self.log(dict(event="budget_stop", step=step, layer=i))
@@ -248,7 +257,6 @@ class Ledger:
             self.issued = time.time()
             self.raw = JobHeader.new(self.key, self.target.bits, self.issued).raw
         self.last = (step, i)
-        self.plan.next_layer(step, i)
 
     def keys(self, i, name, coords, padded):
         require(self.pending is None and self.window is not None, "unrecorded operation or missing challenge")
@@ -376,6 +384,8 @@ class Ledger:
             completed=complete,
             credited=paid,
             credited_fraction=paid / expected,
+            policy=self.policy.as_dict(),
+            selected=self.plan.selected,
             expected=self.plan.expected,
             audited=self.audited,
             proportional_credit=by_phase,
@@ -390,7 +400,7 @@ class Ledger:
         self.plan.finish()
         if self.window:
             self.flush()
-        require(self.audited == self.plan.expected, "missing work in finalized ledger")
+        require(self.audited == self.plan.selected, "missing work in finalized ledger")
         self.log(dict(event="full_credit", **self.summary()))
 
     def close(self):

@@ -1,12 +1,15 @@
 """Run the full-coverage serving and live verifier experiment on one bounded Hopper."""
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+from .full_policy import arguments, parse_policy
 
 GEOMETRY = {"smoke": (4, 256, 5), "long": (24, 8192, 1024), "pv96": (24, 8192, 96)}
 
@@ -19,14 +22,21 @@ def main():
     parser.add_argument("--seconds", type=float)
     parser.add_argument("--child", choices=list(GEOMETRY))
     parser.add_argument("--end", type=float)
+    arguments(parser)
     args = parser.parse_args()
+    try:
+        policy = parse_policy(args, args.suite == "full-long")
+    except ValueError as exc:
+        parser.error(str(exc))
+    selection = policy.argv() if args.suite == "full-long" else []
+    identifier = hashlib.sha256(json.dumps(policy.as_dict(), sort_keys=True).encode()).hexdigest()
     os.environ["PATH"] = os.pathsep.join((os.path.dirname(sys.executable), "/usr/local/cuda/bin", os.environ["PATH"]))
     if not args.child:
         args.out.mkdir(exist_ok=True, parents=True)
         end = time.monotonic() + args.seconds - 30
         stages = ("smoke", "pv96") if args.suite == "pv-diagnostic" else ("smoke", "long")
         for name in stages:
-            marker = Path("/root") / f"{args.suite}-{name}-finished"
+            marker = Path("/root") / f"{args.suite}-{name}-{identifier}-finished"
             if marker.is_file():
                 print("Finished in prior attempt:", name, flush=True)
                 continue
@@ -47,11 +57,12 @@ def main():
                     str(path),
                     "--end",
                     str(end),
+                    *selection,
                 ],
                 check=True,
             )
             last = json.loads(path.read_text().splitlines()[-1])
-            if last["event"] != "complete":
+            if last["event"] != "complete" or last["policy"] != policy.as_dict():
                 raise RuntimeError("incomplete serving pass")
             marker.write_text(path.name)
         return
@@ -78,6 +89,7 @@ def main():
     log(
         dict(
             event="start",
+            policy=policy.as_dict(),
             pin=pin,
             gpu=torch.cuda.get_device_name(),
             cuda=torch.version.cuda,
@@ -89,7 +101,7 @@ def main():
     diagnostics = args.out.with_suffix(".observations.ndjson") if args.suite == "pv-diagnostic" else None
     if diagnostics is not None:
         diagnostics.touch(exist_ok=False)
-    sink = Ledger(log, args.end, diagnostics=diagnostics, **cfg)
+    sink = Ledger(log, args.end, diagnostics=diagnostics, policy=policy, **cfg)
     try:
         info = serve(args.model, sink, log, **cfg)
         if info["schedule"] != sink.plan.schedule:
@@ -99,7 +111,7 @@ def main():
         raise
     finally:
         sink.close()
-    log(dict(event="complete", remaining=args.end - time.monotonic(), **cfg))
+    log(dict(event="complete", policy=policy.as_dict(), remaining=args.end - time.monotonic(), **cfg))
 
 
 if __name__ == "__main__":

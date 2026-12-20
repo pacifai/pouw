@@ -372,6 +372,7 @@ class Source:
     scales: torch.Tensor
     copied: object
     pv: PVSnapshot | None = None
+    rotate: torch.Tensor | None = None
 
     def pv_metrics(self, idx, row):
         if self.pv is None or self.mean is not None:
@@ -391,7 +392,10 @@ class Source:
             a_index = index
         else:
             a_index = self.owner[index]
-            b = _keys(kv[..., :128], live, self.mean[a_index], self.pad)
+            k = kv[..., :128]
+            if self.rotate is not None:
+                k = k @ self.rotate
+            b = _keys(k, live, self.mean[a_index], self.pad)
         # Independent warps encode B. The scratch A never enters the proof.
         scratch = torch.ones((len(indices), 1, 32, BLOCK), dtype=b.dtype, device=device)
         _, _, _, _, bc, bs = _pack(scratch, b)
@@ -403,7 +407,7 @@ class Source:
         return ac, asc, bc, bs
 
 
-def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
+def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None, *, rotate=None):
     if name == "qk":
         # The query is identical across a group's KV banks. Noising keys
         # remain independent, and the root check uses the chosen product.
@@ -426,7 +430,7 @@ def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
         # Unlike QK's index_select, these are views into reusable graph storage.
         # Keep the planes alive independently until the window has been opened.
         ac, asc = ac.clone(), asc.clone()
-    source = Source(cache, pages, layout.valid, p.pad, p.time, layout.owner, mean, ac, asc, copied, pv)
+    source = Source(cache, pages, layout.valid, p.pad, p.time, layout.owner, mean, ac, asc, copied, pv, rotate)
     gpu = pages.nbytes + layout.valid.nbytes + layout.owner.nbytes + (mean.nbytes if mean is not None else 0)
     stored = sum(t.untyped_storage().nbytes() for t in (ac, asc))
     sizes = (gpu, stored) if copied is not None else (gpu + stored, 0)
@@ -435,7 +439,27 @@ def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
     sink.record(i, name, layout.coords, r, source, retained_bytes=sizes)
 
 
-def _group(p, i, q, cache, tables, layout, sink):
+def _plain_qk(queries, keys):
+    # Group the four queries sharing a KV head into one matrix.
+    x = queries.unflatten(2, (8, 4)).permute(0, 2, 3, 1, 4).flatten(2, 3)
+    scores = x @ keys.permute(0, 2, 3, 1)
+    return scores.unflatten(2, (4, queries.size(1))).flatten(1, 2)
+
+
+def _plain_pv(probs, values, live):
+    # A zero probability cannot mask NaNs in unwritten cache slots.
+    v = values.masked_fill(~live[:, :, None, None], 0)
+    x = probs.unflatten(1, (8, 4)).flatten(2, 3).bfloat16()
+    result = x @ v.transpose(1, 2)
+    return result.unflatten(2, (4, probs.size(2))).flatten(1, 2)
+
+
+def _group(p, i, q, cache, tables, layout, sink, native):
+    policy = sink.policy
+    qk = policy.enabled("qk", layout.prefill)
+    pv = policy.enabled("pv", layout.prefill)
+    if not qk and not pv:
+        return native
     timing = getattr(sink, "timing", None)
     if timing is not None:
         start = timing.start()
@@ -445,33 +469,52 @@ def _group(p, i, q, cache, tables, layout, sink):
         timing.end(sink.kind, "attention_shared", start)
         start = timing.start()
     queries = q.index_select(0, layout.query).reshape(-1, layout.tokens, 32, 128)[layout.owner]
-    mean = layout.center(kv[..., :128])
-    keys = _keys(kv[..., :128], live, mean[layout.owner], p.pad)
-    ka = sink.keys(i, "qk", layout.coords, layout.padded)
-    scores, r = p.graphs.attention(_padded(queries, layout.padded), _padded(keys, layout.padded), ka)
-    _retain(sink, p, i, "qk", layout, cache, pages, r, mean)
-    del r, queries, keys, ka, mean
+    if qk:
+        rotation = p.rotate if policy.raw_cache else None
+        k = kv[..., :128]
+        if rotation is not None:
+            k = k @ rotation
+        mean = layout.center(k)
+        keys = _keys(k, live, mean[layout.owner], p.pad)
+        ka = sink.keys(i, "qk", layout.coords, layout.padded)
+        scores, r = p.graphs.attention(_padded(queries, layout.padded), _padded(keys, layout.padded), ka)
+        _retain(sink, p, i, "qk", layout, cache, pages, r, mean, rotate=rotation)
+        del r, k, keys, ka, mean
+    else:
+        scores = _plain_qk(queries, kv[..., :128])
+    del queries
+    if policy.shadow and not pv:
+        if timing is not None:
+            timing.end(sink.kind, "qk", start)
+        return native
     probs = layout.probabilities(scores[: layout.live])
     del scores
     if timing is not None:
         timing.end(sink.kind, "qk", start)
         start = timing.start()
-    values, scales = _values(kv[..., 128:], live, p.pad)
-    del kv
-    a, b = _pv_inputs(probs, values, scales, p.time)
-    pv = PVSnapshot.capture(layout, probs, a) if getattr(sink, "capture_pv", False) else None
-    del probs, values, scales
-    ka = sink.keys(i, "pv", layout.coords, layout.padded)
-    contributions, r = p.graphs.attention(_padded(a, layout.padded), _padded(b, layout.padded), ka)
-    _retain(sink, p, i, "pv", layout, cache, pages, r, None, pv)
-    merged = layout.merge(contributions[: layout.live])
+    if pv:
+        values, scales = _values(kv[..., 128:], live, p.pad)
+        del kv
+        a, b = _pv_inputs(probs, values, scales, p.time)
+        snapshot = PVSnapshot.capture(layout, probs, a) if getattr(sink, "capture_pv", False) else None
+        del probs, values, scales
+        ka = sink.keys(i, "pv", layout.coords, layout.padded)
+        contributions, r = p.graphs.attention(_padded(a, layout.padded), _padded(b, layout.padded), ka)
+        _retain(sink, p, i, "pv", layout, cache, pages, r, None, snapshot)
+    else:
+        contributions = _plain_pv(probs, kv[..., 128:], live)
+    merged = native if policy.shadow else layout.merge(contributions[: layout.live])
     if timing is not None:
         timing.end(sink.kind, "pv", start)
     return merged
 
 
-def attend(p, i, module, q, k, v, tables, slots, entries, sink):
-    """Supply the actual attention output consumed by vLLM's output projection."""
+def attend(p, i, module, q, k, v, tables, slots, entries, sink, *, native=None):
+    """Supply the attention output consumed by vLLM's output projection.
+
+    Passing the native result means vLLM already stored unrotated keys.
+    Keep that cache intact and rotate only the keys read for QK proofs.
+    """
     timing = getattr(sink, "timing", None)
     if timing is not None:
         start = timing.start()
@@ -491,17 +534,38 @@ def attend(p, i, module, q, k, v, tables, slots, entries, sink):
     rows = sum(n for _, _, n, _ in entries)
     if q.numel() != rows * 4096 or k.numel() != rows * 1024 or v.shape != k.shape or slots.numel() != rows:
         raise ValueError("paged attention inputs do not match schedule")
-    q = q.reshape(rows, 32, 128) @ p.rotate
-    k = k.reshape(rows, 8, 128) @ p.rotate
-    v = v.reshape(rows, 8, 128).contiguous()
-    module.impl.do_kv_cache_update(module, k, v, cache, slots)
+    policy = sink.policy
     plans = _plans(tuple(map(tuple, entries)), sink.length, cache.size(2), q.device)
+    needs_native = policy.shadow or any(
+        not (policy.enabled("qk", plan.prefill) or policy.enabled("pv", plan.prefill)) for plan in plans
+    )
+    if (native is not None) != needs_native:
+        raise ValueError("KV cache format inconsistent with attention policy")
+    q = q.reshape(rows, 32, 128)
+    if native is not None:
+        if native.shape != (rows, 4096) or native.dtype != q.dtype or native.device != q.device:
+            raise ValueError("unexpected native attention output")
+    else:
+        k = k.reshape(rows, 8, 128)
+        k = k.contiguous() if policy.raw_cache else k @ p.rotate
+        v = v.reshape(rows, 8, 128).contiguous()
+        module.impl.do_kv_cache_update(module, k, v, cache, slots)
+    rotated = (
+        q @ p.rotate if not policy.raw_cache or any(policy.enabled("qk", plan.prefill) for plan in plans) else None
+    )
     if timing is not None:
         timing.end(sink.kind, "attention_shared", start)
-    parts = [_group(p, i, q, cache, tables, plan, sink) for plan in plans]
+    parts = []
+    offset = 0
+    for plan in plans:
+        queries = rotated if not policy.raw_cache or policy.enabled("qk", plan.prefill) else q
+        end = offset + plan.real_rows
+        part = native[offset:end] if native is not None else None
+        parts.append(_group(p, i, queries, cache, tables, plan, sink, part))
+        offset = end
     if timing is not None:
         start = timing.start()
-    result = torch.cat(parts, 0)
+    result = native if policy.shadow else torch.cat(parts, 0)
     if timing is not None:
         timing.end(sink.kind, "attention_shared", start)
     if result.shape != (rows, 4096):
@@ -509,7 +573,7 @@ def attend(p, i, module, q, k, v, tables, slots, entries, sink):
     return result
 
 
-def warm_attention(p):
+def warm_attention(p, *, raw_keys=False):
     """Compile both query sizes and the larger decode batch before live jobs."""
     from .gpu_seed import warmup
 
@@ -532,3 +596,14 @@ def warm_attention(p):
         expected = (record.codes, record.scales, *record.other[:2])
         if any(not torch.equal(out, plane[sample]) for out, plane in zip(source(sample), expected, strict=True)):
             raise RuntimeError("PV proof regeneration differs from packed warmup")
+        if not raw_keys:
+            continue
+        # Check that a smaller opening batch reproduces the same rotated K bytes.
+        k = _gather(cache, index[:, None])[..., :128] @ p.rotate
+        mean = k.float().masked_fill_(~live[:, :, None, None], 0).sum(1) / valid[:, None, None]
+        _, _, ac, asc, bc, bs = _pack(a, _keys(k, live, mean, p.pad))
+        source = Source(cache, index[:, None], valid, p.pad, p.time, index, mean, ac, asc, None, rotate=p.rotate)
+        if any(
+            not torch.equal(out, plane[sample]) for out, plane in zip(source(sample), (ac, asc, bc, bs), strict=True)
+        ):
+            raise RuntimeError("raw-cache QK proof regeneration differs from packed warmup")

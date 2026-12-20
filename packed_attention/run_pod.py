@@ -26,6 +26,11 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+if __package__:
+    from .full_policy import arguments, parse_policy
+else:
+    from full_policy import arguments, parse_policy
+
 ROOT = Path(__file__).resolve().parent.parent
 REPO = ROOT
 REMOTE = "/root/pouw"
@@ -169,6 +174,7 @@ def commands(args):
             "--out",
             "/root/runs/packed",
             *args.benchmark_arg,
+            *getattr(args, "selection", []),
         ]
     )
     return {"setup": setup, "benchmark": benchmark}
@@ -390,7 +396,17 @@ def main():
     )
     parser.add_argument("--name", default=f"packed-attention-{datetime.now(UTC):%Y%m%dT%H%M%S}-{secrets.token_hex(3)}")
     parser.add_argument("--yes", action="store_true", help="skip rental prompt only after separate user approval")
+    arguments(parser)
     args = parser.parse_args()
+    full_long = args.benchmark_arg == ["--suite=full-long"]
+    try:
+        policy = parse_policy(args, full_long)
+    except ValueError as exc:
+        parser.error(str(exc))
+    live = ("--suite=full-long", "--suite=pv-diagnostic", "--pouw-")
+    if any(x.startswith(live) for x in args.benchmark_arg) and args.benchmark_arg not in LIVE_SUITES:
+        parser.error("use one live suite and pass --pouw-* options directly to the runner")
+    args.selection = policy.argv() if full_long else []
     if any(not math.isfinite(x) or x <= 0 for x in (args.max_hours, args.max_gpu_price, args.retry_minutes)):
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
     if args.benchmark_arg == ["--suite=pv-diagnostic"] and (args.max_hours > 0.75 or args.max_gpu_price > 4.40):
@@ -417,6 +433,7 @@ def main():
                     "gpu_upper_bound_usd": args.max_hours * args.max_gpu_price,
                     "storage_tax_extra": True,
                     "commands": commands(args),
+                    **({"long_plan": policy.plan(24, 8192, 1024)} if full_long else {}),
                     "env_file_read_only_on_run": str(args.env_file),
                     "retry_minutes": args.retry_minutes,
                     "benchmark_present": (ROOT / "packed_attention/benchmark.py").is_file(),

@@ -6,20 +6,24 @@ import torch
 
 from .full_attention import _packed, batches
 from .full_layout import DENSE, HEADS, require
+from .full_policy import DYNAMIC, Policy
 
 
-def demand(plan, length):
+def demand(plan, length, policy=Policy()):
     """Count every planned graph replay independently of the GPU dispatch."""
     from .full_engine import layout
 
     counts = Counter()
     for entries in plan:
         step = layout(entries, length)
-        if step.decode:
-            counts["decode", len(step.gather_decode)] += 32 * len(DENSE)
-        counts["head", 16 if len(step.head) <= 16 else 32] += len(HEADS)
+        if step.decode and (dense := len(policy.decode.intersection(DENSE))):
+            counts["decode", len(step.gather_decode)] += 32 * dense
+        heads = sum(policy.enabled("head", c[1] < length) for c in step.head)
+        if heads:
+            counts["head", 16 if heads <= 16 else 32] += len(HEADS)
         for *_, prompt, padded in batches(entries, length):
-            counts["prefill_attention" if prompt else "decode_attention", padded] += 2 * 32
+            if products := sum(policy.enabled(name, prompt) for name in DYNAMIC):
+                counts["prefill_attention" if prompt else "decode_attention", padded] += products * 32
     return counts
 
 
@@ -65,8 +69,9 @@ class Capture:
 
 
 class Graphs:
-    def __init__(self, p, plan, length):
-        self.expected = demand(plan, length)
+    def __init__(self, p, plan, length, policy=Policy()):
+        self.policy = policy
+        self.expected = demand(plan, length, policy)
         self.counts = Counter()
         self.projections = {}
         self.packed = {}
@@ -82,7 +87,11 @@ class Graphs:
         from .isolated import device_bytes
         from .request_ops import TAGS
 
-        order = [(j, "head") for j in HEADS] if kind == "head" else [(j, op) for j in range(32) for op in DENSE]
+        order = (
+            [(j, "head") for j in HEADS]
+            if kind == "head"
+            else [(j, op) for j in range(32) for op in DENSE if op in self.policy.decode]
+        )
         # Generation enforces this order. Each bucket has its own scratch pool,
         # so independent shapes and the vocabulary head never share storage.
         pool = torch.cuda.graph_pool_handle()

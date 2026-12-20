@@ -51,6 +51,74 @@ event records graph counts and prompt shapes. `full_generation` reports
 `graph_replays` by shape after checking the counts against the schedule.
 An unexpected shape or a missing replay fails the run.
 
+## Choose which products to cover
+
+`full-long` defaults to every product in both phases, with the corrected
+PoUW results feeding the model. The [selection](full_policy.py) applies to
+the smoke test and the long run. The first prediction for each request
+belongs to prefill. Subsequent predictions belong to decode, including
+decode rows scheduled in the same step as prompt rows.
+
+| Option | Values |
+| --- | --- |
+| `--pouw-prefill`, `--pouw-decode` | `all`, `none`, or a comma-separated list of `qkv`, `o`, `gate_up`, `down`, `head`, `qk`, `pv` |
+| `--pouw-output` | `pouw` or `bf16-shadow` |
+
+`dense` expands to the first four projections. `attention` expands to QK
+and PV. The vocabulary head is separate. Unknown names, overlapping
+selections and an empty selection across both phases fail before launch.
+The runner always measures an ordinary BF16 control.
+
+This offline plan selects every dense projection and the vocabulary head
+in both phases, or **85.35% of live matrix operations**. It preserves the
+native inference path and runs those proofs separately.
+
+```sh
+python3 -B packed_attention/run_pod.py plan \
+  --benchmark-arg=--suite=full-long --max-hours=1.5 --max-gpu-price=4.40 \
+  --model-revision=a2856192dd7c25b842431f39c179a6c2c2f627d1 \
+  --pouw-prefill=dense,head --pouw-decode=dense,head --pouw-output=bf16-shadow
+```
+
+The `long_plan` field reports selected and scheduled multiply-accumulates
+(MACs). A MAC multiplies two numbers and adds the result to a running sum.
+The ledger binds the selection and output mode into the session. It requires
+every selected operation, rejects extra proofs and opens windows only for
+selected work. Skipped products earn zero. Coverage and credit use the full
+schedule as their denominator. Eligibility estimates describe the selected
+work. Changing the selection can change the windows, samples, credit and
+elapsed time. A prior profile cannot predict a new run by subtraction.
+
+In `pouw` mode the model uses corrected FP8 results for selected operations
+and ordinary projections for the rest. Selecting only one attention product
+uses a grouped BF16 multiplication for its unproved partner. A phase with
+neither uses native fused attention. In mixed steps that need both paths,
+native attention runs once on the batch and the selected rows use the
+packed results. The key cache stays unrotated throughout such runs. QK
+proofs rotate the gathered keys again, including during proof reconstruction.
+
+### Match native BF16 outputs
+
+`bf16-shadow` uses the original vLLM projections, attention and vocabulary
+head for all outputs. Alongside them it runs the selected FP8 kernels on
+the native layer inputs. PV uses probabilities computed by the separate
+attention path. Native attention owns the cache. Shadow kernels can read
+it but cannot replace the stored keys or values.
+
+The control captures an extra untimed reference pass after the normal
+trials and profile. The engine checks the step, request, prediction index,
+dtype, shape and SHA-256 digest of the original logit bytes before sampling.
+This covers 24,576 predictions with 128,256 logits each in the long run.
+Unused sampler slots are excluded. A mismatch stops the run. The timed
+shadow run includes the host transfers and checks. `logit_check.check_seconds`
+includes waiting for the GPU and overlaps device time.
+
+This experiment tests output equality on the same teacher-forced histories.
+The FP8 proofs account for separate work. They give **zero credit for native
+BF16 products**, even when every logit matches. Both offline reports split
+the two paths in `output_accounting`. Neither path establishes inference
+integrity. The switches affect only the local long benchmark.
+
 ## Matched BF16 baseline
 
 The [native control](full_control.py) runs before the proof hooks are
@@ -80,7 +148,7 @@ python3 -B scripts/long_verification/tradeoffs.py "$LEDGER"
 
 The breakdown counts live MACs for each product and divides by the expected
 MACs for the whole workload. These coverage points add up to 100 across
-distinct products. The same work also appears grouped by schedule step
+distinct products when all products are selected. The same work also appears grouped by schedule step
 and by prefill or decode. A mixed step includes both phases.
 
 The engine measures elapsed time by step type. A step can block to verify

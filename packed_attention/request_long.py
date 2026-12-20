@@ -301,6 +301,7 @@ class Run:
         self.pred = []
         self.checked = []
         self.coords = []
+        self.capture_logits = None
         self.calls = 0
         self.length = LENGTH
 
@@ -356,6 +357,8 @@ class Run:
         req, pos = self.index
         if out.shape != (len(req), 128256):
             raise RuntimeError("wrong logits layout")
+        if self.capture_logits is not None:
+            self.capture_logits(self.nsteps - 1, self.coords[-len(req) :], out)
         labels = self.tokens[req, pos]
         ce = torch.nn.functional.cross_entropy(out.float(), labels, reduction="none")
         self.pred.append((out.argmax(1), ce))

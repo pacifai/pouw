@@ -8,6 +8,11 @@ for changes. The [README](README.md) describes what pouw is.
 The [Hopper review guide](packed_attention/FULL_COVERAGE.md) maps the short
 kernel comparison, long profile, paired replay and full-coverage experiments
 to their entry points and verifier rules.
+The [long benchmark options](packed_attention/FULL_COVERAGE.md#choose-which-products-to-cover)
+select proof coverage and the inference output path. The independent
+[ledger reader](scripts/long_verification/verify.py) reconstructs selected
+work from the schedule. Its CPU tests run with the other `packed_attention`
+tests.
 
 The package follows the protocol. `setup` holds what the verifier fixes
 before serving starts, `verifier` issues jobs and checks proofs, and `prover`
