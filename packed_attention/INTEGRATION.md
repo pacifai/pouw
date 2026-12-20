@@ -3,9 +3,10 @@
 Use [`packed_attention.full_run`](full_run.py) for a single-H100 experiment
 with the **local** verifier. Start with the default coverage policy to
 exercise every matrix product. Use `bf16-shadow` to test compatibility with
-native outputs. **No measured long configuration on this branch establishes
-positive credit for the full workload.** A successful process exit means
-the experiment completed. Read the verdicts before counting any work.
+native outputs. **Use `--split-commitments` for independent group credit.**
+The measured split run earned credit for dense projections and the head.
+It timed out during decode. Neither attention group earned credit.
+Check completion and the individual verdicts before counting work.
 
 ## Preview coverage offline
 
@@ -53,14 +54,29 @@ Omitting it reproduces the joint accounting used in the historical runs.
   logit bytes against a native reference and stops on a mismatch.
   `selected_output_fraction` is zero. Only the extra FP8 work can earn credit.
 
-The selectable policies and shadow mode have CPU tests. Their H100
+Selective coverage and shadow mode have CPU tests. Their H100
 latency, quality and credit remain unmeasured. Changing coverage can
 change the model outputs, the number of verification windows and which
 proofs are drawn. Subtracting operation times cannot predict the new total.
 
 ## Measured H100 tradeoffs
 
-The [full long run](../docs/benchmarks/2026-12-20-full-coverage.md) used
+The [split run](../docs/benchmarks/2026-12-20-split-commitments.md)
+selected all products in both phases. The 2.5-hour limit stopped it
+during decode. It earned **39.29% of the full schedule** or **40.73% of
+audited work**. The incomplete run has no final accuracy or slowdown.
+
+| Phase | Audited / scheduled | Dense + head credit / scheduled dense + head | QK credit | PV credit | Total credit / scheduled phase |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 100% | 43.13% | 0% | 0% | 37.38% |
+| Decode, including mixed steps | 73.01% | 67.61% | 0% | 0% | 51.85% |
+
+Each group had a separate verdict. Late proof submissions in mixed
+windows cost 32 dense commitments their credit. All 65 decode-only
+windows had on-time openings, but each had a numerical rejection in
+both QK and PV. The run left 3.56% of scheduled work unaudited.
+
+The [completed joint run](../docs/benchmarks/2026-12-20-full-coverage.md) used
 the all-product implementation before the selection switches were added.
 Time includes synchronous proof checks through the last verdict. The
 BF16 control is the median of three runs. Both exclude setup and warmup.
@@ -68,7 +84,7 @@ BF16 control is the median of three runs. Both exclude setup and warmup.
 | Long run | Elapsed | Prefill correct | Decode correct | Decode top predictions changed vs BF16 | Executed coverage | Credited |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Native BF16 | 23.64 s | 24/24 | 24,531/24,552 | Reference | 0% | 0% |
-| All products | 3,792.61 s (160.45×) | 24/24 | 24,543/24,552 | 17/24,552 | 100% | 0% |
+| All products, joint | 3,792.61 s (160.45×) | 24/24 | 24,543/24,552 | 17/24,552 | 100% | 0% |
 
 The local verifier estimated **99.773% numerical eligibility** from
 sampled proofs. A window groups several launches for one credit decision.
@@ -115,9 +131,9 @@ setup command including the checkpoint revision. Preserve the download
 metadata alongside the weights. The runner checks the revision at startup.
 
 On that prepared host, from the repository root, this runs only four
-requests with 256 prompt tokens and five predictions each. The earlier
-all-product smoke test earned 99% credit across two windows. Its success
-did not carry over to the long run.
+requests with 256 prompt tokens and five predictions each. The joint
+and split smoke tests both earned 99% credit across two windows.
+The long runs earned much less.
 
 ```sh
 export PYTHONPATH="$PWD/src:$PWD:/opt/upstream/miner/vllm-miner/src"
@@ -125,7 +141,7 @@ export VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_USE_V2_MODEL_RUNNER=1 VLLM_PLUGINS=
 export VLLM_NO_USAGE_STATS=1 HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false
 export OMP_NUM_THREADS=2 RAYON_NUM_THREADS=2 CUDA_HOME=/usr/local/cuda MAX_JOBS=8
 /opt/upstream/.venv/bin/python -m packed_attention.full_run \
-  --model /root/model --out runs/first-check --seconds 900 --smoke-only
+  --model /root/model --out runs/first-check --seconds 900 --smoke-only --split-commitments
 ```
 
 Use a fresh `--out` for each independent measurement. Reusing it resumes
@@ -145,8 +161,14 @@ python3 scripts/long_verification/tradeoffs.py --summary "$LEDGER"
 python3 scripts/long_verification/tradeoffs.py "$LEDGER" > "$LEDGER.tradeoffs.json"
 ```
 
-The summary requires a completed ledger. For automated consumers, read
-these fields from the second command's JSON for a current run.
+Both commands require a completed ledger. For an interrupted run, use
+`python3 scripts/long_verification/verify.py --partial "$LEDGER"`.
+Check `complete_run` before reporting end-to-end results. In each split
+group, divide `credited_macs` by `audited_macs` for credit on the measured
+portion, provided that denominator is positive. The reported
+`credited_fraction` keeps unaudited work in the denominator.
+
+For a completed run, read these fields from the tradeoff report's JSON.
 
 | Field | Interpretation |
 | --- | --- |

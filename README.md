@@ -28,9 +28,11 @@ pouw is a research prototype. [NEXT_STEPS.md](NEXT_STEPS.md) lists open work.
 ## Long-context PoUW on this branch
 
 Start with the [integration guide and measured tradeoffs](packed_attention/INTEGRATION.md).
-The H100 long benchmark routed 100% of scheduled matrix work through PoUW,
-changed 17 of 24,552 decode predictions and earned **zero local credit**.
-It took 160.45× native BF16 through the last verification result.
+On H100, [split commitments](docs/benchmarks/2026-12-20-split-commitments.md)
+earned **39.29% of scheduled work** before the time limit. The run audited
+all prefill and 73.01% of decode work. Only dense projections and the
+vocabulary head earned credit. The [joint run](docs/benchmarks/2026-12-20-full-coverage.md)
+finished the full schedule and earned zero.
 This experiment uses an in-process verifier separate from the network
 verifier and GPU recorder described below.
 
@@ -38,7 +40,7 @@ Preview prefill and decode coverage from the repository root with Python
 3.12 or later. This reads no credentials and requires no GPU or packages.
 
 ```sh
-python3 -m packed_attention.full_run --plan
+python3 -m packed_attention.full_run --plan --split-commitments
 ```
 
 ## Installation

@@ -230,6 +230,12 @@ remains the same. A guarantee across an entire run with many commitments
 would need to account for their number. Old joint logs cannot be rescored
 as independent commitments because the roots and samples change.
 
+The [split H100 measurement](../docs/benchmarks/2026-12-20-split-commitments.md)
+earned credit in 73 of 89 windows despite no fully successful window.
+The time limit stopped the run after all prefill and 73.01% of decode
+MACs were audited. Dense projections and the head earned 39.29% of the
+full schedule. Neither attention group earned credit.
+
 ## H100 measurements before long graph replay
 
 | Workload | Executed live MACs | Distinct numerical rejections | Root mismatches | Windows earning credit |
