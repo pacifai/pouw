@@ -184,6 +184,9 @@ class Ledger:
     def ready(self, p, token_hashes):
         from .full_worker import Workers
 
+        # The engine emptied the general cache after graph capture. Slack in
+        # those private pools is unavailable to the live proof window.
+        self.pool_slack = torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
         start = time.monotonic()
         require(self.workers is None and len(set(token_hashes)) == self.batch, "bad input inventory")
         declared = {}
@@ -237,7 +240,7 @@ class Ledger:
                 self.log(dict(event="budget_stop", step=step, layer=i))
                 raise TimeoutError("remaining time insufficient for a live window")
             free, total = torch.cuda.mem_get_info()
-            free += torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            free += max(0, torch.cuda.memory_reserved() - torch.cuda.memory_allocated() - self.pool_slack)
             self.gpu_limit = max(256 << 20, min(9 * GIB, free - 5 * GIB))
             self.gpu = self.cpu = 0
             self.window = []

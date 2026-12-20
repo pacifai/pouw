@@ -173,7 +173,7 @@ def test_mixed_global_softmax_and_reconstruction(monkeypatch):
 
     module = SimpleNamespace(kv_cache=cache, impl=SimpleNamespace(do_kv_cache_update=update))
     p = SimpleNamespace(fused_attention=True, rotate=basis, time=basis, pad=torch.randn(128, 8, 128).sign().bfloat16())
-    monkeypatch.setattr(att, "_packed", _test_product)
+    p.graphs = SimpleNamespace(attention=lambda a, b, ka: _test_product(p, a, b, ka))
     monkeypatch.setattr(att, "_pack", _test_planes)
     sink = _Sink()
     y = att.attend(p, 0, module, q.flatten(1), k.flatten(1), v.flatten(1), table, torch.tensor(slots), entries, sink)

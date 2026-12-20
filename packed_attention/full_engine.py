@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from .full_rows import join_rows, rotate_rows
+
 LAYERS = 32
 BLOCK = 128
 VOCAB = 128256
@@ -69,7 +71,7 @@ def layout(entries, length):
     return Layout(prompt, decode, head, selected, pre, dec, restore, offset)
 
 
-def _project(p, i, name, x, is_prompt, keys):
+def _project(p, i, name, x, is_prompt, keys, rows=None):
     from .request_ops import TAGS
 
     tag = TAGS[i, name]
@@ -78,7 +80,14 @@ def _project(p, i, name, x, is_prompt, keys):
         raise RuntimeError("unfinished launch or missing digest kernel")
     p.step = int(not is_prompt)
     p.records = {}
-    out = p.project(i, name, x, batch=batch, owner_keys=keys)
+    if rows is not None:
+        if not is_prompt or len(rows) != batch * BLOCK:
+            raise ValueError("incorrect fused projection row map")
+        p.fast_input = lambda operand: rotate_rows(operand, rows)
+    try:
+        out = p.project(i, name, x, batch=batch, owner_keys=keys)
+    finally:
+        p.fast_input = None
     r = p.records.pop((tag, 0))
     m, n = BLOCK if is_prompt else 4, out.size(1)
     if (
@@ -87,34 +96,42 @@ def _project(p, i, name, x, is_prompt, keys):
         or r.owners.shape != (batch, 32)
         or r.codes.shape != (batch, m, x.size(1))
         or r.scales.shape != (batch, m, x.size(1) // 8)
-        or out.shape != (len(x), p.blocks[tag].p.n)
+        or out.shape != (batch * (BLOCK if is_prompt else 1), p.blocks[tag].p.n)
     ):
         raise RuntimeError(f"missing projection evidence for {(i, name)}")
     p.records = None
     return out, r
 
 
-def _warm(p, batch, length, outputs):
+def _warm_prompts(p, plan, length):
     import torch
 
-    from .full_attention import warm_attention
+    from .full_graphs import compare
+    from .full_layout import DENSE
     from .request_ops import TAGS
 
-    # The throwaway keys for compilation never enter the serving ledger.
-    prompt_sizes = [16] if length <= 15 * BLOCK else [16, 64, 65]
-    one_row_sizes = [16] if batch <= 16 else [16, 32]
-    for i, name in [(0, n) for n in ("qkv", "o", "gate_up", "down")] + [(0, "head"), (VOCAB // CHUNK * CHUNK, "head")]:
-        block = p.blocks[TAGS[i, name]]
-        sizes = [] if name == "head" else [(True, b) for b in prompt_sizes]
-        if outputs > 1 or name == "head":
-            sizes.extend((False, b) for b in one_row_sizes)
-        for prefill, b in sizes:
-            t = BLOCK if prefill else 1
-            x = torch.randn((b * t, block.p.k), dtype=torch.bfloat16, device=p.device)
-            keys = torch.randint(0, 256, (b, 32), device=p.device, dtype=torch.uint8)
-            _project(p, i, name, x, prefill, keys)
-    warm_attention(p)
-    torch.cuda.synchronize()
+    seen = set()
+    for entries in plan:
+        step = layout(entries, length)
+        shape = step.rows, len(step.gather_prompt), len(step.gather_decode)
+        if not step.prompt or shape in seen:
+            continue
+        seen.add(shape)
+        rows = torch.tensor(step.gather_prompt, device=p.device)
+        restore = torch.tensor(step.restore, device=p.device)
+        for name in DENSE:
+            block = p.blocks[TAGS[0, name]]
+            x = torch.randn((step.rows, block.p.k), dtype=torch.bfloat16, device=p.device)
+            keys = torch.randint(256, (len(rows) // BLOCK, 32), device=p.device, dtype=torch.uint8)
+            expected, ref = _project(p, 0, name, x.index_select(0, rows), True, keys)
+            top, got = _project(p, 0, name, x, True, keys, rows)
+            decode = None
+            if step.decode:
+                decode = x.new_empty((len(step.gather_decode), block.p.n)).normal_()
+                expected = torch.cat((expected, decode))
+            merged = join_rows(p, top, decode, restore, name == "qkv")
+            compare((expected.index_select(0, restore), ref), (merged, got))
+    return sorted(seen)
 
 
 class Generation:
@@ -243,11 +260,14 @@ class Generation:
             self.sink.layer(self.step_index, i)
 
     def project(self, i, name, x, coords, prefill):
-        padded = len(x) // (BLOCK if prefill else 1)
+        padded = len(self.pre) // BLOCK if prefill else len(x)
         keys = self.sink.keys(i, name, coords, padded)
         if keys.shape != (padded, 32):
             raise RuntimeError("wrong number of activation keys")
-        y, r = _project(self.p, i, name, x, prefill, keys)
+        if prefill:
+            y, r = _project(self.p, i, name, x, True, keys, self.pre)
+        else:
+            y, r = self.p.graphs.dense(i, name, x, keys)
         self.sink.record(i, name, coords, r)
         return y
 
@@ -258,16 +278,24 @@ class Generation:
             self.require(i, name)
             if x.size(0) != self.plan.rows:
                 raise RuntimeError("missing or padded input rows")
-            if self.simple:
-                return self.project(i, name, x, self.plan.prompt, True), None
-            ys = []
-            if self.plan.prompt:
-                ys.append(self.project(i, name, x.index_select(0, self.pre), self.plan.prompt, True))
+            if not self.plan.prompt:
+                y = self.project(i, name, x.index_select(0, self.dec), self.plan.decode, False)
+                return y[: self.plan.rows], None
+
             if self.plan.decode:
-                ys.append(self.project(i, name, x.index_select(0, self.dec), self.plan.decode, False))
-            if len(ys) == 1:
-                return ys[0].index_select(0, self.restore), None
-            return torch.cat(ys).index_select(0, self.restore), None
+                main = torch.cuda.current_stream()
+                self.side.wait_stream(main)
+            top = self.project(i, name, x, self.plan.prompt, True)
+            decode = None
+            if self.plan.decode:
+                # Keep ledger statements ordered. The side stream needs only
+                # the input, so the two GPU projections can run concurrently.
+                with torch.cuda.stream(self.side):
+                    decode = self.project(i, name, x.index_select(0, self.dec), self.plan.decode, False)
+                main.wait_stream(self.side)
+            if self.simple and name != "qkv":
+                return top, None
+            return join_rows(self.p, top, decode, self.restore, name == "qkv"), None
 
         return run
 
@@ -351,6 +379,7 @@ class Generation:
         import torch
         from vllm import SamplingParams
 
+        self.side = torch.cuda.Stream(device=self.p.device)
         self.tokens = tokens.cuda()
         self.batch = len(tokens)
         prompts = [{"prompt_token_ids": row} for row in tokens[:, : self.length].tolist()]
@@ -410,6 +439,7 @@ class Generation:
             attention_calls=self.step_index * LAYERS,
             head_rows=len(flat),
             peak_device_bytes=torch.cuda.max_memory_allocated(),
+            graph_replays=self.p.graphs.report(),
         )
         for phase, select in (("prefill", t == 0), ("decode", t > 0)):
             info[phase] = dict(
@@ -492,7 +522,23 @@ def serve(model_path, sink, log, *, batch=24, length=8192, outputs=1024):
             or len(p.blocks) != 4 * LAYERS + math.ceil(VOCAB / CHUNK)
         ):
             raise RuntimeError("incomplete product inventory or disabled rotation")
-        _warm(p, batch, length, outputs)
-        log(dict(event="full_warm", compiled=len(p.dense_gemm.cache), free_bytes=torch.cuda.mem_get_info()[0]))
+        from .full_attention import warm_attention
+        from .full_graphs import Graphs
+
+        prompt_shapes = _warm_prompts(p, sink.plan.plan, length)
+        warm_attention(p)
+        p.graphs = Graphs(p, sink.plan.plan, length)
+        torch.cuda.empty_cache()
+        log(
+            dict(
+                event="full_warm",
+                compiled=len(p.dense_gemm.cache),
+                free_bytes=torch.cuda.mem_get_info()[0],
+                fused_prompt_shapes=prompt_shapes,
+                dense_graphs=len(p.graphs.projections),
+                attention_graphs=len(p.graphs.packed),
+                replay_checks_per_graph=2,
+            )
+        )
         sink.ready(p, hashes)
         return Generation(base, p, sink, log, length, outputs).generate(tokens)

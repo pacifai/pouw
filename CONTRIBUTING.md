@@ -118,6 +118,10 @@ The [packed attention guide](packed_attention/README.md#reproduction) describes 
 CPU tests, which also import the pinned plugin source. To run both suites
 in that image, use `python -m pytest -q tests packed_attention` with the same
 environment. The GPU tests are opt-in.
+The [long serving path](packed_attention/FULL_COVERAGE.md#what-runs-in-the-long-suites)
+checks captured GPU launches against eager results before serving.
+On a prepared Hopper host, `PACKED_FULL_ROWS_GPU_TEST=1 python -m pytest -q
+packed_attention/test_full_rows.py` also checks fused row handling in isolation.
 The [causal prefill tests](packed_attention/README.md#causal-prefill-and-verification)
 also support exhaustive and sampled CPU replay of the archived 128-token inputs.
 

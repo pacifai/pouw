@@ -422,6 +422,10 @@ def _retain(sink, p, i, name, layout, cache, pages, r, mean, pv=None):
         ac, asc = copy(ac), copy(asc)
         copied = torch.cuda.Event()
         copied.record()
+    elif name == "pv":
+        # Unlike QK's index_select, these are views into reusable graph storage.
+        # Keep the planes alive independently until the window has been opened.
+        ac, asc = ac.clone(), asc.clone()
     source = Source(cache, pages, layout.valid, p.pad, p.time, layout.owner, mean, ac, asc, copied, pv)
     gpu = pages.nbytes + layout.valid.nbytes + layout.owner.nbytes + (mean.nbytes if mean is not None else 0)
     stored = sum(t.untyped_storage().nbytes() for t in (ac, asc))
@@ -438,7 +442,7 @@ def _group(p, i, q, cache, tables, layout, sink):
     mean = layout.center(kv[..., :128])
     keys = _keys(kv[..., :128], live, mean[layout.owner], p.pad)
     ka = sink.keys(i, "qk", layout.coords, layout.padded)
-    scores, r = _packed(p, _padded(queries, layout.padded), _padded(keys, layout.padded), ka)
+    scores, r = p.graphs.attention(_padded(queries, layout.padded), _padded(keys, layout.padded), ka)
     _retain(sink, p, i, "qk", layout, cache, pages, r, mean)
     del r, queries, keys, ka, mean
     probs = layout.probabilities(scores[: layout.live])
@@ -449,7 +453,7 @@ def _group(p, i, q, cache, tables, layout, sink):
     pv = PVSnapshot.capture(layout, probs, a) if getattr(sink, "capture_pv", False) else None
     del probs, values, scales
     ka = sink.keys(i, "pv", layout.coords, layout.padded)
-    contributions, r = _packed(p, _padded(a, layout.padded), _padded(b, layout.padded), ka)
+    contributions, r = p.graphs.attention(_padded(a, layout.padded), _padded(b, layout.padded), ka)
     _retain(sink, p, i, "pv", layout, cache, pages, r, None, pv)
     return layout.merge(contributions[: layout.live])
 

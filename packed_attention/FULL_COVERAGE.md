@@ -21,6 +21,36 @@ used 128 prompt tokens and nine outputs per request. Its timer included GPU
 proof capture and excluded evidence transfer and CPU verification. The
 fixed-challenge CUDA graph replay earned no remote work credit.
 
+## What runs in the long suites
+
+Both `full-long` and `pv-diagnostic` use the same [engine](full_engine.py).
+The archived long runs already used the optimized dense kernel, fused
+attention packing and fused correction. The graph and row changes below
+still need an H100 measurement with live proofs.
+
+| Work | Current execution |
+| --- | --- |
+| Prompt projections | [Fuse row selection with the signed Hadamard transform](full_rows.py), then restore request and QKV channel order together. These varying input shapes run eagerly. |
+| Decode projections | Replay per-layer [CUDA graphs](full_graphs.py) for 16 or 32 padded rows. Mixed steps run decode on a second stream, then wait before joining the outputs. |
+| Vocabulary head | Replay all eight projection chunks, including the smaller last chunk. |
+| QK and PV | Replay the packed product for each scheduled shape. Page lookup, centering, the causal softmax across banks and the final reduction remain outside capture. |
+
+The short run can replay an entire fixed model step. Long serving must
+still check cache ownership, update the schedule, issue keys and retain
+proofs on every call. Each replay refreshes its operands and keys. PV
+operands retained for later openings have independent storage. The short
+prefill kernel's diagonal mask cannot be applied to all long QK banks.
+The long path still forms the complete digest grid within each scheduled
+bank and uses absolute positions to count live work.
+
+At startup, the engine compares fused prompt launches with the original
+row operations. It checks each captured graph twice with different
+inputs and keys against eager execution, including output bytes, proof
+planes, roots and digests. A mismatch stops the run. The `full_warm`
+event records graph counts and prompt shapes. `full_generation` reports
+`graph_replays` by shape after checking the counts against the schedule.
+An unexpected shape or a missing replay fails the run.
+
 ## Two verifier scopes
 
 The [network verifier](../src/pouw/verifier/commitments.py) implements
@@ -51,7 +81,7 @@ CPU checking.
    opening, a mismatched proof or an unresolved pick leaves the whole
    window with zero credit. The ledger records the causes separately.
 
-## What the H100 runs showed
+## H100 measurements before long graph replay
 
 | Workload | Executed live MACs | Distinct numerical rejections | Root mismatches | Windows earning credit |
 | --- | ---: | ---: | ---: | ---: |
@@ -64,6 +94,13 @@ check. PV accounted for 390, QK for 36 and the combined query, key and
 value projection for one. Every window had a rejected PV opening. The
 cache fix has only been measured on the shorter diagnostic workload.
 Neither run establishes a 3.70× end-to-end verification cost.
+
+Of the 3,676 seconds end to end in the 1,024-output run, about 1,025
+seconds elapsed between issuing jobs and sealing their commitments, 45
+seconds went to assembling openings and 2,603 seconds elapsed from
+assembly through the verification verdicts. Compare window counts as
+well as elapsed time when rerunning. Faster serving can change the
+number of windows and therefore the total number of checks.
 
 ## Reproduction
 
