@@ -245,7 +245,12 @@ def run(args):
         ["--suite=request-long"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
-    if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"], ["--suite=pearl-repro"]):
+    if args.benchmark_arg in (
+        ["--suite=isolation-pad"],
+        ["--suite=request-profile"],
+        ["--suite=pearl-repro"],
+        ["--suite=request-long"],
+    ):
         # Tiny JSON-only diagnostics. The runner still reserves an additional
         # 45 seconds and enforces the independent absolute lifetime limit.
         reserve = 45

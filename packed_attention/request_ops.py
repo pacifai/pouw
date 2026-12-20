@@ -269,12 +269,21 @@ class Products:
         p, prep = block.p, block.prepared
         buf = prep.buffers
         t = 1 if self.step or name == "head" else TOKENS
-        if x.shape != (batch * t, p.k) or x.dtype != torch.bfloat16:
+        fast_input = getattr(self, "fast_input", None) if t == 128 else None
+        if (fast_input is None and x.shape != (batch * t, p.k)) or x.dtype != torch.bfloat16:
             raise RuntimeError(f"wrong activation {p} {x.shape} {x.dtype}")
         m = max(4, t)
         operand = x.contiguous()
-        if block.rotate_dense:
+        if fast_input is not None:
+            if not block.rotate_dense or x.size(1) != p.k:
+                raise RuntimeError("invalid rotation")
+            operand = fast_input(operand)
+            if operand.shape != (batch * t, p.k):
+                raise RuntimeError("rotation changed shape")
+        elif block.rotate_dense:
             operand = rotate(operand, weight=False)
+        if mark:
+            mark(name, "rotate")
         c, s = encode(operand.view(batch, t, p.k))
         if t == 1:
             c, s = c.expand(-1, m, -1).contiguous(), s.expand(-1, m, -1).contiguous()
@@ -297,6 +306,8 @@ class Products:
             if mark:
                 mark(name, "correction")
             raw.mul_(alpha.float().reciprocal().reshape(-1, 1)).mul_(buf.inv_alpha_b.reshape(1, -1))
+        if mark:
+            mark(name, "left")
         if self.dense_gemm is not None:
             total, hashes = self.dense_gemm(ax, buf.b_prime, left, buf.b_peel, alpha.reshape(-1), buf.inv_alpha_b, keys)
             if self.check_kernels:
@@ -304,11 +315,13 @@ class Products:
                 check_same(total, raw.to(total.dtype), (i, name, self.step, "dense"))
         else:
             total, hashes = raw, ref_hashes
+        if mark:
+            mark(name, "fused_gemm")
         self.records[tag, 0] = Record(c, s, keys, hashes.view(batch, m // 4, p.n // 64, 32))
         if t == 1:
             total = total.view(batch, 4, p.n).mean(1)
         out = total.bfloat16()
-        if name == "qkv":
+        if name == "qkv" and fast_input is None:
             out = out.index_select(1, self.restore_qkv)
         if mark:
             mark(name, "rescale")

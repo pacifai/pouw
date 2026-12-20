@@ -119,6 +119,8 @@ class Optimized:
 
     def configure(self, entries):
         pre, ps, dec, ds, restore = split_jobs(entries)
+        if len(restore) != 8192 or not ps or min(restore) < 0 or max(restore) >= len(pre) + len(dec):
+            raise RuntimeError("invalid mixed-step map")
 
         def idx(v):
             return torch.tensor(v, device=self.p.device, dtype=torch.long)
@@ -195,12 +197,12 @@ def stock_hooks(run):
         if result is None:
             run.busy += 1
             if run.mode == "wait":
-                end = time.monotonic()+0.5
+                end = time.monotonic() + 0.5
                 while result is None:
-                    if time.monotonic()>=end:
+                    if time.monotonic() >= end:
                         raise RuntimeError("completion slot timeout")
                     time.sleep(0.00005)
-                    result=acquire(*args, **kwargs)
+                    result = acquire(*args, **kwargs)
         return result
 
     def record(*args, **kw):
@@ -267,7 +269,7 @@ def dense_hooks(run, opt):
 class Run:
     def __init__(self, base, mode, opt, teacher):
         self.base, self.mode, self.opt, self.teacher = base, mode, opt, teacher
-        self.stock = mode in ("on", "off","wait")
+        self.stock = mode in ("on", "off", "wait")
         self.busy = 0
         self.declined = Counter()
         self.steps = Counter()
@@ -311,7 +313,7 @@ class Run:
         )
         self.rows[self.kind + "_prefill"] += self.pr
         self.rows[self.kind + "_decode"] += self.dr
-        self.enabled = self.mode == "dense" or (self.mode in ("on", "matched","wait") and b.num_tokens >= 1024)
+        self.enabled = self.mode == "dense" or (self.mode in ("on", "matched", "wait") and b.num_tokens >= 1024)
         self.calls = self.launched = 0
         self.seen = set()
         if self.enabled and not self.stock:
@@ -494,32 +496,10 @@ def serve(args, log):
     tokens, hashes = _token_ids(llm.get_tokenizer(), BATCH, LENGTH + GEN)
     prompts = [hashlib.sha256(struct.pack(f"<{LENGTH}I", *row)).hexdigest() for row in tokens[:, :LENGTH].tolist()]
     log(dict(event="prompts", hashes=prompts, full=hashes))
-    modes = ["off", "on","wait"] if stock else ["native", "matched", "dense"]
+    from .long_profile import experiment
+
     with torch.no_grad():
-        opt = None if stock else Optimized(base.model, log)
-
-        def trial(mode, rep, outputs, teacher=False, warm=False):
-            data = tokens[:3] if warm else tokens
-            event = "warm" if warm else "quality" if teacher else "timing"
-            meta = dict(mode=mode, rep=rep, outputs=outputs, batch=len(data), prompt=LENGTH)
-            log(dict(event="trial", kind=event, **meta))
-            info = Run(base, mode, opt, teacher).generate(data, outputs)
-            log(dict(event=event, **meta, **info, peak_gib=torch.cuda.max_memory_allocated() / 2**30))
-
-        for mode in modes:
-            trial(mode, -1, 5, warm=True)
-        for rep in range(3):
-            left = args.end - time.monotonic()
-            if rep and left < (230 if stock else 270):
-                log(dict(event="budget_stop", left=left, rep=rep))
-                break
-            for mode in modes if rep % 2 == 0 else modes[::-1]:
-                trial(mode, rep, 1)
-                trial(mode, rep, GEN)
-            if rep == 0:
-                for mode in modes:
-                    trial(mode, rep, GEN, teacher=True)
-        log(dict(event="role_complete"))
+        experiment(base, stock, tokens, log, args.end)
 
 
 def run(args, out, log):

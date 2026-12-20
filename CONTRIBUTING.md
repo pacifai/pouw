@@ -5,6 +5,9 @@ for changes. The [README](README.md) describes what pouw is.
 
 ## Layout
 
+In this profiling build, [the long Hopper profile](packed_attention/PROFILE_LONG.md)
+uses the request-long command to compare equivalent projection schedules.
+
 The package follows the protocol. `setup` holds what the verifier fixes
 before serving starts, `verifier` issues jobs and checks proofs, and `prover`
 is the honest CPU prover. `upstream` is the only code that imports upstream's
