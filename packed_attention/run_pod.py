@@ -96,6 +96,7 @@ def upload(conn, selected, stage, attempt, output):
 
 
 def commands(args):
+    blackwell = args.benchmark_arg == ["--suite=pearl-repro"]
     model_args = f"MODEL_REPO={shlex.quote(args.model_repo)}"
     download = ""
     if args.model_revision:
@@ -137,7 +138,8 @@ def commands(args):
                     "OMP_NUM_THREADS=2",
                     "RAYON_NUM_THREADS=2",
                 ]
-                if args.benchmark_arg
+                if blackwell
+                or args.benchmark_arg
                 in (["--suite=request-vllm"], ["--suite=request-profile"], ["--suite=request-five"])
                 else []
             ),
@@ -147,7 +149,7 @@ def commands(args):
             PYTHON,
             "-u",
             "-m",
-            "packed_attention.benchmark",
+            "packed_attention.pearl_repro" if blackwell else "packed_attention.benchmark",
             "--model",
             "/root/model",
             "--out",
@@ -229,7 +231,7 @@ def run(args):
         ["--suite=request-five"],
     )
     reserve = 120 if small_logs else RETRIEVAL_RESERVE_S
-    if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"]):
+    if args.benchmark_arg in (["--suite=isolation-pad"], ["--suite=request-profile"], ["--suite=pearl-repro"]):
         # Tiny JSON-only diagnostics. The runner still reserves an additional
         # 45 seconds and enforces the independent absolute lifetime limit.
         reserve = 45
@@ -297,6 +299,8 @@ def run(args):
                 if stage_seconds < 60:
                     raise TimeoutError("upload consumed the available stage time")
                 logfile = f"/root/runs/{stage}-attempt-{attempt}.log"
+                if stage == "benchmark" and args.benchmark_arg == ["--suite=pearl-repro"]:
+                    command = command.split(" --seconds=", 1)[0] + f" --seconds={stage_seconds}"
                 shell = "set -o pipefail; { " + command + "; } 2>&1 | tee " + shlex.quote(logfile)
                 bounded = shlex.join(
                     ["timeout", "--signal=TERM", "--kill-after=30s", str(stage_seconds), "bash", "-c", shell]
@@ -369,7 +373,10 @@ def main():
     args = parser.parse_args()
     if any(not math.isfinite(x) or x <= 0 for x in (args.max_hours, args.max_gpu_price, args.retry_minutes)):
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
-    if args.max_hours > 2.5 or args.max_gpu_price > 5:
+    if args.benchmark_arg == ["--suite=pearl-repro"]:
+        if args.max_gpu_price > 9.30 or args.max_hours * args.max_gpu_price > 2.94 or args.max_hours > 0.5:
+            parser.error("Blackwell comparison capped at $2.94 total, $9.30/hour, 30 minutes")
+    elif args.max_hours > 2.5 or args.max_gpu_price > 5:
         parser.error("this experiment is capped at 2.5 hours and $5/GPU-hour")
     if args.disk <= 0 or args.setup_max_minutes <= 0:
         parser.error("disk size and setup minutes must be positive")
