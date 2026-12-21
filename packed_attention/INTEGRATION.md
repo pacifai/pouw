@@ -4,8 +4,8 @@ Use [`packed_attention.full_run`](full_run.py) for a single-H100 experiment
 with the **local** verifier. Start with the default coverage policy to
 exercise every matrix product. Use `bf16-shadow` to test compatibility with
 native outputs. **Use `--split-commitments` for independent group credit.**
-The measured split run earned credit for dense projections and the head.
-It timed out during decode. Neither attention group earned credit.
+The completed split run earned credit for dense projections and the head.
+Neither attention group earned credit.
 Check completion and the individual verdicts before counting work.
 
 ## Preview coverage offline
@@ -61,20 +61,26 @@ proofs are drawn. Subtracting operation times cannot predict the new total.
 
 ## Measured H100 tradeoffs
 
-The [split run](../docs/benchmarks/2026-12-20-split-commitments.md)
-selected all products in both phases. The 2.5-hour limit stopped it
-during decode. It earned **39.29% of the full schedule** or **40.73% of
-audited work**. The incomplete run has no final accuracy or slowdown.
+The [completed split run](../docs/benchmarks/2026-12-21-split-commitments.md)
+audited all scheduled MACs and earned **84.02% credit**. It took
+7,053.04 seconds through the final verdict, 296.64× the matched 23.78 s
+BF16 median. Waiting for proof preparation and verification accounted
+for 85.51% of elapsed time. Both paths got 24/24 prefill predictions
+correct. In decode, PoUW got 24,541/24,552 correct and BF16 got
+24,531/24,552 correct. They disagreed on 22 predictions.
 
 | Phase | Audited / scheduled | Dense + head credit / scheduled dense + head | QK credit | PV credit | Total credit / scheduled phase |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Prefill | 100% | 43.13% | 0% | 0% | 37.38% |
-| Decode, including mixed steps | 73.01% | 67.61% | 0% | 0% | 51.85% |
+| Prefill | 100% | 99.00% | 0% | 0% | 85.80% |
+| Decode, including mixed steps | 100% | 94.30% | 0% | 0% | 72.32% |
+| Both | 100% | 98.44% | 0% | 0% | 84.02% |
 
-Each group had a separate verdict. Late proof submissions in mixed
-windows cost 32 dense commitments their credit. All 65 decode-only
-windows had on-time openings, but each had a numerical rejection in
-both QK and PV. The run left 3.56% of scheduled work unaudited.
+All openings arrived within 35.04 seconds. Increasing the 60-second
+cutoff would have added no credit. The [earlier partial run](../docs/benchmarks/2026-12-20-split-commitments.md)
+had late submissions in mixed windows and stopped during decode. Its
+39.29% credit includes the unaudited tail in the denominator.
+
+### Historical joint run
 
 The [completed joint run](../docs/benchmarks/2026-12-20-full-coverage.md) used
 the all-product implementation before the selection switches were added.
@@ -131,9 +137,9 @@ setup command including the checkpoint revision. Preserve the download
 metadata alongside the weights. The runner checks the revision at startup.
 
 On that prepared host, from the repository root, this runs only four
-requests with 256 prompt tokens and five predictions each. The joint
-and split smoke tests both earned 99% credit across two windows.
-The long runs earned much less.
+requests with 256 prompt tokens and five predictions each. The latest
+split smoke test earned 98.76% credit across two windows. The long run
+earned less.
 
 ```sh
 export PYTHONPATH="$PWD/src:$PWD:/opt/upstream/miner/vllm-miner/src"
@@ -161,7 +167,11 @@ python3 scripts/long_verification/tradeoffs.py --summary "$LEDGER"
 python3 scripts/long_verification/tradeoffs.py "$LEDGER" > "$LEDGER.tradeoffs.json"
 ```
 
-Both commands require a completed ledger. For an interrupted run, use
+For a completed split run with [late opening diagnostics](FULL_COVERAGE.md#opening-deadlines),
+use `python3 scripts/long_verification/deadlines.py "$LEDGER"` to compare
+delivery cutoffs offline. Only the 60-second row is live credit.
+
+For an interrupted run, use
 `python3 scripts/long_verification/verify.py --partial "$LEDGER"`.
 Check `complete_run` before reporting end-to-end results. In each split
 group, divide `credited_macs` by `audited_macs` for credit on the measured

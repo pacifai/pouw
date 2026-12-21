@@ -28,11 +28,11 @@ pouw is a research prototype. [NEXT_STEPS.md](NEXT_STEPS.md) lists open work.
 ## Long-context PoUW on this branch
 
 Start with the [integration guide and measured tradeoffs](packed_attention/INTEGRATION.md).
-On H100, [split commitments](docs/benchmarks/2026-12-20-split-commitments.md)
-earned **39.29% of scheduled work** before the time limit. The run audited
-all prefill and 73.01% of decode work. Only dense projections and the
-vocabulary head earned credit. The [joint run](docs/benchmarks/2026-12-20-full-coverage.md)
-finished the full schedule and earned zero.
+On H100, the [completed split run](docs/benchmarks/2026-12-21-split-commitments.md)
+audited all scheduled matrix work and credited **84.02%**. Only dense
+projections and the vocabulary head earned credit. It took 296.64× the
+matched BF16 time through the last verdict. The two paths disagreed on
+22 of 24,552 decode predictions.
 This experiment uses an in-process verifier separate from the network
 verifier and GPU recorder described below.
 
