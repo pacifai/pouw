@@ -7,6 +7,11 @@ evaluator or its input domain. These results give no unconditional
 fraction of dense multiplication work for a party that can choose
 both operands and the evaluation method.
 
+The [overlapping-input results](OVERLAPPING_INPUTS.md) allow cancellation
+and arbitrary overlap of activation dependencies. The finite-state proof
+uses no monotonicity condition. It gives an explicit deduction for
+additional inputs to shared computations.
+
 The target is the [complete native transcript](TRANSCRIPT_BOUNDS.md#1-definition-and-hardware-assumptions)
 of a specified BF16 kernel. It contains every required FP32 accumulator
 at a fixed interval in the reduction. The inference outputs must retain
@@ -23,6 +28,8 @@ comparisons on a correctness domain.
 | Fixed weights and fixed graph with known fan-in and output sharing | [Proposition 3](TRANSCRIPT_BOUNDS.md#5-a-graph-specialized-to-a-single-fixed-matrix) bounds combining gates by input dependence. [Proposition 5](TRANSCRIPT_BOUNDS.md#7-a-bound-on-an-individual-execution-with-branching) handles individual paths. |
 | Fixed weights and arbitrary sharing, with local preservation of probe magnitudes or ratios | [Theorem 1](SHARED_TRANSCRIPTS.md#2-counting-across-checkpoint-blocks) counts binary combinations by feature multiplicity. [Theorem 2](SHARED_TRANSCRIPTS.md#3-additional-result-for-ordered-reductions) adds an order condition on the reduction. |
 | Fixed weights, disjoint raw inputs to each combination, weakly monotone or antitone paths | [Theorems 3 and 4](ORDER_BOUNDS.md) allow rounding ties and count binary combinations even on a data-dependent path after a control deduction. |
+| Fixed weights, overlapping inputs, arbitrary arithmetic, 32-bit states at region boundaries | The [state count](OVERLAPPING_INPUTS.md#3-extension-to-arbitrary-scalar-computation-graphs) bounds binary combinations with a deduction for additional inputs. |
+| Fixed weights, overlapping inputs, neutral updates when side inputs stay at baseline | The [distance bound](METRIC_BOUNDS.md) counts binary combinations with an explicit deduction for side inputs and exceptions. |
 | Fixed weights, overlapping inputs, arbitrary scalar functions, any sharing and fan-in | [Proposition 4](TRANSCRIPT_BOUNDS.md#6-a-bound-using-every-checkpoint) and the per-path extension below count distinct scalar producers. |
 
 The rows have different units and hypotheses. They cannot be added.
@@ -97,6 +104,8 @@ table assumes no control-marked coordinates.
 | Binary combinations under the magnitude condition | 14,534,651 | 21,072,519 |
 | Binary combinations under the ratio condition | 11,421,845 | 15,264,898 |
 | Binary combinations under the disjoint monotone condition | 10,280,373 | 13,670,155 |
+| Binary combinations under the 32-bit state condition with zero deduction | 15,007,392 | 22,051,784 |
+| Binary combinations under the neutral region condition with zero deduction | 15,990,784 | 23,986,176 |
 | Scalar producers under Proposition 4 or 6 | 262,144 | 393,216 |
 
 The [parameter study](TRANSCRIPT_BOUNDS.md#8-numbers-for-the-study),
@@ -151,7 +160,7 @@ execution.
 
 ## Evidence and remaining questions
 
-* The seven Lean files check specific lemmas using the standard library.
+* The nine Lean files check specific lemmas using the standard library.
   The numerical hardware premises, evaluator mapping, classical literature
   results and full compositions remain written arguments. Reproduction
   starts [here](TRANSCRIPT_BOUNDS.md#reproduce).
