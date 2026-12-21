@@ -125,16 +125,22 @@ def select(root, submissions):
     return selected
 
 
-def verdict(issued, arrived, work, metadata, checks):
+def verdict(issued, arrived, work, metadata, checks, *, record_late=False):
     require(len(checks) == len(metadata), "missing worker verdicts")
     outcomes = Counter()
     draws = defaultdict(Counter)
+    late_outcomes = Counter()
+    late_draws = defaultdict(Counter)
     examples = []
     latest = 0.0
     for (j, key, tags), (state, reason, received, size) in zip(metadata, checks, strict=True):
         age = received - issued
         require(state in ("match", "zero", "policy", "roots", "mismatch", "invalid"), "unknown opening verdict")
         if not 0 <= age <= 60:
+            if record_late:
+                late_outcomes[state] += 1
+                for tag, n in tags.items():
+                    late_draws[tag][state] += n
             state = "late"
         if state not in ("match", "zero") and len(examples) < 6:
             examples.append(dict(batch=j, coord=key, outcome=state, reason=str(reason)[:160]))
@@ -163,6 +169,7 @@ def verdict(issued, arrived, work, metadata, checks):
         work=work,
         credited=credit,
         proof_bytes=sum(r[3] for r in checks),
+        **({"late_outcomes": late_outcomes, "late_draws": late_draws} if record_late else {}),
     )
 
 
@@ -366,7 +373,7 @@ class Ledger:
         if self.split:
             reports = {}
             for key, indices in ranges.items():
-                v = verdict(self.issued, arrived, groups[key].work, metadata[indices], checks[indices])
+                v = verdict(self.issued, arrived, groups[key].work, metadata[indices], checks[indices], record_late=True)
                 reports[key] = dict(root=roots[key], **v)
             report = aggregate(reports)
         else:
