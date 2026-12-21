@@ -306,6 +306,7 @@ class Audit:
         self.rejected = Counter()
         self.by_mix = defaultdict(Counter)
         self.decisions = defaultdict(Counter)
+        self.credits = defaultdict(list)
         self.outcomes = defaultdict(Counter)
 
     def add_root(self, root):
@@ -381,9 +382,8 @@ class Audit:
             require(type(row["proof_bytes"]) is int and row["proof_bytes"] >= 0, "invalid proof size")
             phase, product = scope.split("/")
             for k in (scope, phase, product, "total"):
-                self.decisions[k].update(
-                    commitments=1, completed=int(complete), refused_commits=int(not accepted), credited_macs=credit
-                )
+                self.decisions[k].update(commitments=1, completed=int(complete), refused_commits=int(not accepted))
+                self.credits[k].append(credit)
                 self.outcomes[k].update(statuses)
         for key, macs in groups(work, self.split).items():
             # All of a commitment's deduction could be concentrated in this subset.
@@ -567,6 +567,8 @@ class Audit:
 
     def result(self, partial):
         require(self.complete or (partial and self.ready), "incomplete run (use --partial for a ledger prefix)")
+        if self.split:
+            self.credited = math.fsum(self.credits["total"])
         audited = groups(self.audited, self.split)
         selected = groups(self.plan.selected, self.split)
         expected = groups(self.plan.expected, self.split)
@@ -620,6 +622,7 @@ class Audit:
             result["commitment_groups"] = {}
             for key in ("total", *PHASES, "dense", "qk", "pv", *partition(self.plan.expected)):
                 stats = self.decisions[key]
+                credited = math.fsum(self.credits[key])
                 result["commitment_groups"][key] = dict(
                     commitments=stats["commitments"],
                     completed=stats["completed"],
@@ -627,9 +630,9 @@ class Audit:
                     expected_macs=expected[key],
                     selected_macs=selected[key],
                     audited_macs=audited[key],
-                    credited_macs=stats["credited_macs"],
-                    credited_fraction=stats["credited_macs"] / expected[key],
-                    credited_workload_fraction=stats["credited_macs"] / expected["total"],
+                    credited_macs=credited,
+                    credited_fraction=credited / expected[key],
+                    credited_workload_fraction=credited / expected["total"],
                     estimated_eligible_fraction=self.eligibility(key, audited[key]),
                     distinct_statuses=self.outcomes[key],
                     draws=self.draws[key],

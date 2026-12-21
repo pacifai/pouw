@@ -6,6 +6,7 @@ times, commitment decisions and numerical results. They are never payable.
 
 import argparse
 import json
+import math
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -46,6 +47,7 @@ def summarize(checked, parts):
     groups = checked["commitment_groups"]
     results = {}
     stats = defaultdict(Counter)
+    credits = defaultdict(list)
     for scope, part in parts:
         phase, family = scope.split("/")
         states, draws = outcomes(part)
@@ -59,13 +61,13 @@ def summarize(checked, parts):
             s["ineligible"] += work * (draws["policy"] + draws["zero"]) / PICKS
             for limit in LIMITS:
                 if valid and part["max_open_age_s"] <= limit:
-                    s[limit] += possible
-                    s[("pass", limit)] += 1
+                    credits[key, limit].append(possible)
     for key, group in groups.items():
         s = stats[key]
         require(s["work"] == group["audited_macs"], "work differs from audited verdicts")
-        require(close(s[60], group["credited_macs"]), "60-second credit differs from ledger")
-        require(s["pass", 60] == group["completed"], "60-second count differs from ledger")
+        totals = {t: math.fsum(credits[key, t]) for t in LIMITS}
+        require(close(totals[60], group["credited_macs"]), "60-second credit differs from ledger")
+        require(len(credits[key, 60]) == group["completed"], "60-second count differs from ledger")
         eligible = None if not s["work"] or s["unknown"] else 1 - s["ineligible"] / s["work"]
         results[key] = dict(
             expected_macs=group["expected_macs"],
@@ -73,9 +75,9 @@ def summarize(checked, parts):
             estimated_numerical_eligibility_ignoring_time=eligible,
             by_opening_limit_s={
                 str(limit): dict(
-                    passing=s["pass", limit],
-                    macs=s[limit],
-                    fraction=s[limit] / group["expected_macs"],
+                    passing=len(credits[key, limit]),
+                    macs=totals[limit],
+                    fraction=totals[limit] / group["expected_macs"],
                 )
                 for limit in LIMITS
             },
