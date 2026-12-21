@@ -39,7 +39,7 @@ def first_prefixes(w, binary):
     n, k = words.shape
     data = np.array([n, k], dtype=np.uint16).tobytes() + shifts(words).tobytes() + words.tobytes()
     output = subprocess.run([str(Path(binary).resolve())], input=data, stdout=subprocess.PIPE, check=True)
-    return np.frombuffer(output.stdout, dtype=np.uint16).reshape(n * (n - 1) // 2, 7)
+    return np.frombuffer(output.stdout, dtype=np.uint16).reshape(n * (n - 1) // 2, 8)
 
 
 def square(triangle, n):
@@ -64,12 +64,19 @@ def select(prefix, endpoint):
     return pick
 
 
+def unit_tail_plan(triangle, n, k, interval):
+    """Use h=1 at every endpoint, including the first complete block."""
+    latest = int(triangle.max())
+    prefix = square(triangle, n) if latest > interval else None
+    return [[e, n if e >= latest else len(select(prefix, e))] for e in range(interval, k + 1, interval)]
+
+
 def summary(bounds, n, k, interval):
     # Each set is chosen at a single checkpoint. The comparison proof
     # across different checkpoints does not need a common set of features.
     if interval not in INTERVALS or k % interval:
         raise ValueError("expected whole blocks at a supported interval")
-    if bounds.shape != (n * (n - 1) // 2, 7):
+    if bounds.shape != (n * (n - 1) // 2, 8):
         raise ValueError("bad pair-count table")
     # A single feature needs no pair test at its checkpoint.
     best = {e: (interval, interval, 1) for e in range(2 * interval, k + 1, interval)}
@@ -91,6 +98,9 @@ def summary(bounds, n, k, interval):
     first = int(bounds[:, 4 + INTERVALS.index(interval)].max())
     first = ((first + interval - 1) // interval) * interval
     count = max(0, k - first + interval) // interval
+    selected = sum(size for _, _, size in best.values())
+    demand = sum(score for score, _, _ in best.values())
+    unit_plan = unit_tail_plan(bounds[:, 7], n, k, interval)
     return dict(
         interval=interval,
         n=n,
@@ -98,7 +108,11 @@ def summary(bounds, n, k, interval):
         reference=n * (k - 1),
         first_metric_endpoint=first if count else None,
         metric_length=count * n * interval,
-        state_updates=sum(score for score, _, _ in best.values()),
+        state_updates=demand,
+        selected_checkpoints=selected,
+        clipped_deduction_cap=demand - selected,
+        weight_only_state_floor=max(selected, sum(size for _, size in unit_plan)),
+        unit_tail_plan=unit_plan,
         tail_plan=[[e, h, size] for e, (_, h, size) in best.items()],
     )
 

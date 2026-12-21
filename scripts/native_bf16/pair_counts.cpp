@@ -9,7 +9,7 @@
 #include <vector>
 
 using Word = std::uint16_t;
-using Record = std::array<Word, 7>;
+using Record = std::array<Word, 8>;
 
 int main() {
     Word dims[2];
@@ -39,6 +39,8 @@ int main() {
                         right += (y + sj >= x + si + 128);
                         different += (x != y);
                     }
+                    // The last column certifies h=1 independently of the original plan.
+                    if (row[7] > k && std::min(left, right) >= 2) row[7] = e;
                     while (h < 4 && std::min(left, right) >= (16 << h)) row[h++] = e;
                     while (d < 3 && different >= (48 << d)) row[4 + d++] = e;
                     if (h == 4 && d == 3) break;
@@ -49,6 +51,6 @@ int main() {
     std::vector<std::thread> pool;
     for (int i = 0; i < 4; ++i) pool.emplace_back(run);
     for (auto &worker : pool) worker.join();
-    static_assert(sizeof(Record) == 7 * sizeof(Word));
+    static_assert(sizeof(Record) == 8 * sizeof(Word));
     return std::fwrite(out.data(), sizeof(Record), out.size(), stdout) == out.size() ? 0 : 1;
 }

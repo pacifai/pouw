@@ -11,6 +11,9 @@ two sample weight matrices.
 The [overlapping-input study](OVERLAPPING_INPUTS.md) derives counts
 without requiring monotone arithmetic or disjoint inputs. The results
 depend on independently stated conditions on the evaluator.
+The [weight-only bounds](WEIGHT_ONLY.md) give the smaller guarantees
+available without inspecting the graph and explain the role of sampling
+seeds and commitment nonces.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

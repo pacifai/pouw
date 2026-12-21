@@ -11,6 +11,8 @@ The [overlapping-input results](OVERLAPPING_INPUTS.md) allow cancellation
 and arbitrary overlap of activation dependencies. The finite-state proof
 uses no monotonicity condition. It gives an explicit deduction for
 additional inputs to shared computations.
+The [weight-only check](WEIGHT_ONLY.md) bounds the deduction on selected
+segments and separates that arithmetic claim from request freshness.
 
 The target is the [complete native transcript](TRANSCRIPT_BOUNDS.md#1-definition-and-hardware-assumptions)
 of a specified BF16 kernel. It contains every required FP32 accumulator
@@ -105,6 +107,7 @@ table assumes no control-marked coordinates.
 | Binary combinations under the ratio condition | 11,421,845 | 15,264,898 |
 | Binary combinations under the disjoint monotone condition | 10,280,373 | 13,670,155 |
 | Binary combinations under the 32-bit state condition with zero deduction | 15,007,392 | 22,051,784 |
+| Binary combinations under the 32-bit state condition with unknown sharing | 262,054 | 393,174 |
 | Binary combinations under the neutral region condition with zero deduction | 15,990,784 | 23,986,176 |
 | Scalar producers under Proposition 4 or 6 | 262,144 | 393,216 |
 

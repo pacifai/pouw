@@ -46,7 +46,9 @@ def _reference(w):
             def first(counts, threshold):
                 return next((e for e in range(16, k + 1, 16) if counts[e - 1] >= threshold), k + 16)
 
-            out.append([first(good, 2 * h) for h in TAILS] + [first(unequal, 3 * b) for b in INTERVALS])
+            out.append(
+                [first(good, 2 * h) for h in TAILS] + [first(unequal, 3 * b) for b in INTERVALS] + [first(good, 2)]
+            )
     return np.asarray(out)
 
 
@@ -90,9 +92,28 @@ def test_each_selected_weight_pair(counter):
             assert all(pairs[i, j] <= e for i, j in combinations(subset, 2))
             total += len(subset) * h
         assert r["state_updates"] == total
+        selected = sum(size for _, _, size in r["tail_plan"])
+        assert r["selected_checkpoints"] == selected
+        assert r["clipped_deduction_cap"] == total - selected
+        pairs = square(expected[:, 7], n)
+        assert [e for e, _ in r["unit_tail_plan"]] == list(range(b, k + 1, b))
+        for e, size in r["unit_tail_plan"]:
+            subset = select(pairs, e)
+            assert len(subset) == size and all(pairs[i, j] <= e for i, j in combinations(subset, 2))
+        assert r["weight_only_state_floor"] == max(selected, sum(size for _, size in r["unit_tail_plan"]))
     r = summary(first_prefixes(w[2:4], counter), 2, k, 64)
     assert r["first_metric_endpoint"] == 192
     assert r["metric_length"] == 2 * (k - 192 + 64)
+    assert r["weight_only_state_floor"] == 2 * (k // 64)
+
+
+def test_unit_tail_charges_once_even_when_many_features_coincide(counter):
+    w = torch.ones((7, 64), dtype=torch.bfloat16)
+    counts = first_prefixes(w, counter)
+    for b in INTERVALS:
+        r = summary(counts, *w.shape, b)
+        assert r["weight_only_state_floor"] == 64 // b
+        assert r["clipped_deduction_cap"] == (64 // b - 1) * (b - 1)
 
 
 def test_prefix_domain():

@@ -19,6 +19,11 @@ function. They add no operations to the actual inference. They assume
 more than correctness on a single input or on the hidden states observed
 in one run.
 
+The [weight-only deduction cap](WEIGHT_ONLY.md) shows what remains of
+the state bound without inspecting the graph. At interval 64 the two
+samples retain about 1.56% of the reference addition count under the
+fixed 32-bit model.
+
 ## 1. Results on the two model projections
 
 Both Llama 3.1 8B matrices have $k=4096$ reduction terms. The layer 0
@@ -167,8 +172,10 @@ the region's numerical function is important here.
 More generally, if the union has size at most $c a_g$ for every region,
 with $c\ge1$, then $G\ge\lceil K/c\rceil$. A bound on $c$ can be proved
 from wiring alone by counting raw ancestors. For a program with
-unrestricted sharing the deduction can exhaust this result. For such
-programs the [distinct scalar bound](ARITHMETIC_RESULTS.md#an-individual-execution-without-monotone-arithmetic)
+unrestricted sharing the whole-graph deduction can exhaust this result.
+The [selected-segment cap](WEIGHT_ONLY.md#1-cap-on-the-deduction)
+still guarantees one binary combination per selected checkpoint.
+The [distinct scalar bound](ARITHMETIC_RESULTS.md#an-individual-execution-without-monotone-arithmetic)
 remains a separate conclusion under its own assumptions.
 
 ## 4. The alternative distance result

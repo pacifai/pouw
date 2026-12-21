@@ -128,4 +128,47 @@ theorem tail_count (xs : List C) (tail : C → List (Fin gates)) (h : C → Nat)
     simpa only [List.map_cons, List.sum_cons, List.flatMap_cons, List.length_append] using
       Nat.add_le_add here rest
 
+variable {R : Type}
+
+private theorem segment_account (rs : List R) (q a : R → Nat)
+    (paid : ∀ g ∈ rs, 0 < q g → 0 < a g) :
+    (rs.map (fun g => q g - a g)).sum + (rs.map (fun g => min (q g) (a g))).sum =
+      (rs.map q).sum ∧
+    (0 < (rs.map q).sum → 0 < (rs.map (fun g => min (q g) (a g))).sum) ∧
+    (rs.map (fun g => min (q g) (a g))).sum ≤ (rs.map a).sum := by
+  induction rs with
+  | nil => simp
+  | cons g rs ih =>
+    have head := paid g (by simp)
+    have rest := ih (fun r hr => paid r (List.mem_cons_of_mem _ hr))
+    simp only [List.map_cons, List.sum_cons]
+    omega
+
+/-- Each terminal receives its exact demand in clipped charges. A positive
+charge has at least one binary operation after free unary steps are skipped.
+The cap is for selected segments only. The sum of region costs is counted
+with multiplicity here, so using it as a graph cost needs disjoint tails. -/
+theorem clipped_cap (xs : List C) (tail : C → List R) (q : C → R → Nat)
+    (a : R → Nat) (h : C → Nat)
+    (positive : ∀ x ∈ xs, 0 < h x)
+    (filled : ∀ x ∈ xs, ((tail x).map (q x)).sum = h x)
+    (paid : ∀ x ∈ xs, ∀ g ∈ tail x, 0 < q x g → 0 < a g) :
+    let K := (xs.map h).sum
+    let D := (xs.map fun x => ((tail x).map fun g => q x g - a g).sum).sum
+    let kept := (xs.map fun x => ((tail x).map fun g => min (q x g) (a g)).sum).sum
+    D + kept = K ∧ xs.length ≤ kept ∧ kept ≤ ((xs.flatMap tail).map a).sum ∧
+      D ≤ K - xs.length := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih =>
+    have hp := positive x (by simp)
+    have eq := filled x (by simp)
+    have first := segment_account (tail x) (q x) a (paid x (by simp))
+    have rest := ih (fun y hy => positive y (List.mem_cons_of_mem _ hy))
+      (fun y hy => filled y (List.mem_cons_of_mem _ hy))
+      (fun y hy => paid y (List.mem_cons_of_mem _ hy))
+    simp only [List.map_cons, List.sum_cons, List.length_cons, List.flatMap_cons,
+      List.map_append, List.sum_append]
+    omega
+
 end BF16StateCapacity
