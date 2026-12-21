@@ -32,7 +32,7 @@ them.
 | `src/pouw/record/` | The recorder, the session file, the changed model, and the coverage report |
 | `tests/` | Tests |
 | `scripts/` | Shell scripts: upstream's checkout, and the GPU host's setup, one run, a session's three runs, and the coverage runs |
-| [`scripts/native_bf16/`](scripts/native_bf16/) | Standalone BF16 replay study and its optional PyTorch tests |
+| [`scripts/native_bf16/`](scripts/native_bf16/) | Standalone BF16 studies, PyTorch tests and [optional Lean checks](scripts/native_bf16/TRANSCRIPT_BOUNDS.md#reproduce) for the arithmetic bounds |
 | `runpod/record.py` | Rents an H100, records a session, and releases the pod |
 | `patches/` | Changes to upstream's code, including its vLLM plugin, the GPU prover |
 | `docker/` | The image that builds upstream's proof library and runs the tests |
