@@ -3,7 +3,9 @@
 import argparse
 import gc
 import json
+import os
 import statistics
+import sys
 from pathlib import Path
 
 import torch
@@ -127,6 +129,8 @@ def run_isolated(model, kernel, log):
 
 
 def main(model, out):
+    # Directly launching a virtualenv's Python leaves its Ninja executable off PATH.
+    os.environ["PATH"] = os.pathsep.join((os.path.dirname(sys.executable), "/usr/local/cuda/bin", os.environ["PATH"]))
     _snapshot(model)
     if INTERVALS != (None, 0, *PERIODS):
         raise ValueError("inconsistent interval sweep")
