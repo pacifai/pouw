@@ -133,19 +133,33 @@ def test_split_plans_and_budget(monkeypatch, capsys):
         "run_pod.py",
         "plan",
         "--benchmark-arg=--suite=full-long",
-        "--max-hours=2.5",
+        "--max-hours=3.5",
         "--max-gpu-price=4.40",
         "--split-commitments",
     ]
     monkeypatch.setattr(sys, "argv", args)
     run_pod.main()
     plan = json.loads(capsys.readouterr().out)
-    assert plan["commitment_mode"] == "phase_product" and plan["gpu_upper_bound_usd"] == 11
+    assert plan["commitment_mode"] == "phase_product" and plan["gpu_upper_bound_usd"] == pytest.approx(15.40)
     assert plan["commands"]["benchmark"].endswith("--split-commitments")
-    for bad in (args[:-1], args + ["--max-hours=2.51"], args + ["--max-gpu-price=4.41"]):
+    for bad in (args[:-1], args + ["--max-hours=3.51"], args + ["--max-gpu-price=4.41"]):
         monkeypatch.setattr(sys, "argv", bad)
         with pytest.raises(SystemExit):
             run_pod.main()
     monkeypatch.setattr(sys, "argv", ["full_run", "--plan", "--split-commitments"])
     full_run.main()
     assert json.loads(capsys.readouterr().out)["commitment_mode"] == "phase_product"
+
+
+@pytest.mark.parametrize(
+    "suite,hours,price",
+    [("full-long", 1.5, 4.40), ("pv-diagnostic", 0.75, 4.40), ("request-long", 2.5, 5), ("pearl-repro", 0.5, 5)],
+)
+def test_other_suite_time_limits(monkeypatch, capsys, suite, hours, price):
+    args = ["run_pod.py", "plan", f"--benchmark-arg=--suite={suite}", f"--max-gpu-price={price}"]
+    monkeypatch.setattr(sys, "argv", args + [f"--max-hours={hours}"])
+    run_pod.main()
+    assert json.loads(capsys.readouterr().out)["max_hours"] == hours
+    monkeypatch.setattr(sys, "argv", args + [f"--max-hours={hours + 0.01}"])
+    with pytest.raises(SystemExit):
+        run_pod.main()

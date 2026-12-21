@@ -24,6 +24,7 @@ import tarfile
 import threading
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 if __package__:
@@ -283,7 +284,7 @@ def run(args):
         "started_at": datetime.now(UTC).isoformat(),
         "max_hours": args.max_hours,
         "max_gpu_price": args.max_gpu_price,
-        "gpu_upper_bound_usd": args.max_hours * args.max_gpu_price,
+        "gpu_upper_bound_usd": args.gpu_upper_bound_usd,
         "retrieval_reserve_s": reserve,
         "storage_tax_extra": True,
         "upstream_commit": (REPO / "patches/UPSTREAM").read_text().strip(),
@@ -417,10 +418,12 @@ def main():
         parser.error("hours, hourly price ceiling, and retry minutes must be finite positive values")
     if args.benchmark_arg == ["--suite=pv-diagnostic"] and (args.max_hours > 0.75 or args.max_gpu_price > 4.40):
         parser.error("PV diagnostic cap exceeded")
-    full_limit = 2.5 if args.split_commitments else 1.5
-    if full_long and (args.max_hours > full_limit or args.max_gpu_price > 4.40):
-        parser.error("full-long cap exceeded")
-    if args.benchmark_arg == ["--suite=pearl-repro"]:
+    args.gpu_upper_bound_usd = float(Decimal(str(args.max_hours)) * Decimal(str(args.max_gpu_price)))
+    if full_long:
+        full_limit = 3.5 if args.split_commitments else 1.5
+        if args.max_hours > full_limit or args.max_gpu_price > 4.40:
+            parser.error("full-long cap exceeded")
+    elif args.benchmark_arg == ["--suite=pearl-repro"]:
         if args.max_gpu_price > 9.30 or args.max_hours * args.max_gpu_price > 2.94 or args.max_hours > 0.5:
             parser.error("Blackwell comparison capped at $2.94 total, $9.30/hour, 30 minutes")
     elif args.max_hours > 2.5 or args.max_gpu_price > 5:
@@ -437,7 +440,7 @@ def main():
                     "image": "nvidia/cuda:13.0.3-devel-ubuntu24.04",
                     "max_hours": args.max_hours,
                     "max_gpu_price": args.max_gpu_price,
-                    "gpu_upper_bound_usd": args.max_hours * args.max_gpu_price,
+                    "gpu_upper_bound_usd": args.gpu_upper_bound_usd,
                     "storage_tax_extra": True,
                     "commands": commands(args),
                     **({"long_plan": policy.plan(24, 8192, 1024)} if full_long else {}),
