@@ -38,11 +38,12 @@ uv sync --package vllm-miner --reinstall-package py-pearl-mining
 uv pip install -q --python "$UPSTREAM_DIR/.venv/bin/python" -r "$REPO/pyproject.toml"
 
 MODEL=/root/model
-if [ ! -f "$MODEL/config.json" ]; then
-  model=$(PYTHONPATH="$REPO/src" "$UPSTREAM_DIR/.venv/bin/python" -m pouw settings --settings "$CONFIG" \
-    --get model.repo model.revision)
-  read -r MODEL_REPO MODEL_REVISION <<< "$model"
+model=$(PYTHONPATH="$REPO/src" "$UPSTREAM_DIR/.venv/bin/python" -m pouw settings --settings "$CONFIG" \
+  --get model.repo model.revision)
+read -r MODEL_REPO MODEL_REVISION <<< "$model"
+if [ "$(cat "$MODEL/.revision" 2>/dev/null)" != "$MODEL_REVISION" ]; then
   uvx --from huggingface_hub hf download "$MODEL_REPO" --revision "$MODEL_REVISION" --local-dir "$MODEL"
+  echo "$MODEL_REVISION" > "$MODEL/.revision"
 fi
 
 uv run python -c "import torch, vllm, pearl_gemm, pearl_mining; print('torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.get_device_name(0)); print('vllm', vllm.__version__)"

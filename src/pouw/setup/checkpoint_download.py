@@ -28,6 +28,8 @@ class Checkpoint:
     @classmethod
     def load(cls, path: Path | None) -> Checkpoint:
         table = {} if path is None else tomllib.loads(path.read_text()).get(MODEL_TABLE, {})
+        if not isinstance(table, dict):
+            raise ValueError(f"{path}: [{MODEL_TABLE}] must be a table")
         known = [f.name for f in fields(cls)]
         unknown = sorted(set(table) - set(known))
         if unknown:

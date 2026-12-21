@@ -103,6 +103,9 @@ def print_settings(args: argparse.Namespace) -> None:
     model = asdict(Checkpoint.load(args.settings))
     if args.get:
         values |= {f"{MODEL_TABLE}.{key}": value for key, value in model.items()}
+        unknown = [key for key in args.get if key not in values]
+        if unknown:
+            raise SystemExit(f"unknown keys {', '.join(unknown)}; known: {', '.join(values)}")
         print(*(_toml(values[key]) if isinstance(values[key], bool) else values[key] for key in args.get))
         return
     lines = [f"{key} = {_toml(value)}" for key, value in values.items()]
@@ -222,8 +225,16 @@ def parser() -> argparse.ArgumentParser:
     c = commands.add_parser("settings", help="print the config file's values, for the scripts")
     c.set_defaults(run=print_settings)
     _add_settings(c)
-    c.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="replace a protocol setting")
-    c.add_argument("--get", nargs="+", metavar="KEY", help="print only these values; the model's are model.repo, ...")
+    c.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="replace a protocol setting; not the [model] table",
+    )
+    c.add_argument(
+        "--get", nargs="+", metavar="KEY", help="print only these values; the model's are model.repo and model.revision"
+    )
 
     c = commands.add_parser("changed-model", help="copy a checkpoint with one weight changed in every declared matrix")
     c.set_defaults(run=changed_model)

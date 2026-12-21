@@ -59,9 +59,10 @@ class ProtocolSettings:
     def load(cls, path: Path | None, overrides: dict | None = None) -> ProtocolSettings:
         """The settings in the file at path, with each override replacing the file's value."""
         values = {} if path is None else tomllib.loads(path.read_text())
-        values.pop(MODEL_TABLE, None)
+        if not isinstance(values.pop(MODEL_TABLE, {}), dict):
+            raise ValueError(f"{path}: [{MODEL_TABLE}] must be a table")
         values |= overrides or {}
-        source = path or "settings"
+        source = f"{path or 'defaults'} with {', '.join(overrides)} replaced" if overrides else path or "settings"
         known = [f.name for f in fields(cls)]
         unknown = sorted(set(values) - set(known))
         if unknown:

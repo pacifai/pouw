@@ -73,3 +73,22 @@ def test_replaced_value_out_of_range_and_unknown_model_key_are_errors(tmp_path):
     path.write_text('[model]\nname = "x"\n')
     with pytest.raises(ValueError, match="unknown .model. keys name"):
         Checkpoint.load(path)
+
+
+def test_model_key_that_is_not_a_table_is_an_error(tmp_path):
+    path = tmp_path / "settings.toml"
+    path.write_text('model = "x"\n')
+    with pytest.raises(ValueError, match="must be a table"):
+        ProtocolSettings.load(path)
+    with pytest.raises(ValueError, match="must be a table"):
+        Checkpoint.load(path)
+
+
+def test_replaced_value_out_of_range_names_the_replaced_key():
+    with pytest.raises(ValueError, match="with win_probability replaced: win_probability"):
+        ProtocolSettings.load(CONFIG, {"win_probability": 2})
+
+
+def test_settings_command_refuses_an_unknown_key():
+    with pytest.raises(SystemExit, match="unknown keys win_prob"):
+        main(["settings", "--settings", str(CONFIG), "--get", "win_prob"])
