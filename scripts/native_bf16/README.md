@@ -17,6 +17,11 @@ seeds and commitment nonces.
 The [verifier randomness study](VERIFIER_RANDOMNESS.md) defines a
 worst-case work claim across adaptive sessions. It includes an
 [exactness theorem](EXACT_INPUTS.md) for separate BF16 operand encodings.
+The [reversible accumulator study](REVERSIBLE_ACCUMULATORS.md)
+changes live FP32 states in a single reference pass by rescaling the
+states and BF16 activations together. It proves exact recovery on a
+bounded domain and explains why the resulting evidence earns zero
+fresh-work credit.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

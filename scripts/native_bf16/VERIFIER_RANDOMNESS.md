@@ -163,6 +163,13 @@ For any of these, two independent obligations remain.
 In particular, proving a cost for computing auxiliary evidence alone
 does not meet the second obligation.
 
+The [reversible accumulator study](REVERSIBLE_ACCUMULATORS.md) takes
+up the case of a challenge entering the live state. Changing the scale
+of that state and the next activation block together satisfies the
+first obligation for a bounded sequential reference. The entire coded
+trace remains a function of the native trace and coins, so the
+equal-view argument still applies in the prior-state model.
+
 ### Literature scope
 
 [Komargodski and Weinstein, ESA 2026, §6 and Appendix A](https://drops.dagstuhl.de/storage/00lipics/lipics-vol388-esa2026/html/LIPIcs.ESA.2026.2/LIPIcs.ESA.2026.2.html)

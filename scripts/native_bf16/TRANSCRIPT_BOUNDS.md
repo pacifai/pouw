@@ -528,6 +528,8 @@ The [overlapping-input study](OVERLAPPING_INPUTS.md#6-reproduce-the-counts)
 adds two Lean files and an optional C++17 pair counter.
 The [verifier randomness study](VERIFIER_RANDOMNESS.md#reproduce)
 has two further Lean checks and independent numerical reference tests.
+The [reversible accumulator study](REVERSIBLE_ACCUMULATORS.md#6-cpu-measurements-and-reproduction)
+adds two Lean checks and a CPU experiment with the same BF16 sample.
 
 ```sh
 lean +leanprover/lean4:v4.35.0 -DwarningAsError=true scripts/native_bf16/Support.lean
