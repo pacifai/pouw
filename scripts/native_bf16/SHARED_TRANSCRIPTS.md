@@ -18,7 +18,9 @@ For the two sample Llama 3.1 8B matrices at interval 64, the bound is
 **86.65% and 83.76%** of the usual count of binary combinations in the
 magnitude model. In the ratio model the figures are **68.10% and 60.67%**.
 These fractions have no interpretation as fractions of elapsed GPU time,
-tensor-core work, power, or verified capacity.
+tensor-core work, power, or verified capacity. The [comparison proof](ORDER_BOUNDS.md)
+replaces the local magnitude and ratio laws with weak monotonicity and
+disjoint raw activation dependencies at each combination.
 
 ## 1. Model and observable labels
 

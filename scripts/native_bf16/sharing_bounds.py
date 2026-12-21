@@ -1,9 +1,10 @@
-"""Lower bounds for binary merges from exact BF16 unit-probe pair labels."""
+"""Lower bounds on binary combinations from BF16 probe comparisons."""
 
 import argparse
 import hashlib
 import json
 from fractions import Fraction
+from functools import cache
 from math import ceil
 from pathlib import Path
 
@@ -23,6 +24,17 @@ def _ratio_table():
 
 
 _FRACTION, _ADJUST = _ratio_table()
+RULES = ("magnitude", "ratio", "order")
+
+
+@cache
+def _rank_table():
+    """Index all distinct normalized significand ratios with no gaps."""
+    numbers = [int(v) for v in np.unique(_FRACTION)]
+    numbers.sort(key=lambda v: Fraction(v >> 8, v & 255))
+    lookup = np.zeros(1 << 17, dtype=np.uint32)
+    lookup[numbers] = np.arange(len(numbers), dtype=np.uint32)
+    return lookup[_FRACTION], len(numbers)
 
 
 def labels(x, y, rule):
@@ -31,23 +43,29 @@ def labels(x, y, rule):
     a, b = x & 0x7FFF, y & 0x7FFF
     if rule == "magnitude":
         key = (a << 15) | b
-    elif rule == "ratio":
+    elif rule in ("ratio", "order"):
         pos = a & 127, b & 127
         exponent = 254 + (a >> 7) - (b >> 7) - _ADJUST[pos]
-        key = (((x ^ y) >> 15) << 26) | (exponent << 17) | _FRACTION[pos]
+        sign = (x ^ y) >> 15
+        if rule == "ratio":
+            key = (sign << 26) | (exponent << 17) | _FRACTION[pos]
+        else:
+            ranks, length = _rank_table()
+            # Separate the signs and keep zero outside the rank intervals.
+            key = (sign << 26) + exponent * length + ranks[pos] + 2
     else:
         raise ValueError("unsupported label rule")
     return np.where((a != 0) & (b != 0), key, 0)
 
 
-def _conflicts(keys, earlier, levels):
+def _conflicts(keys, earlier, levels, adjacent=False):
     """Return a bit mask of disallowed levels per feature for this coordinate."""
     n = keys.shape[1]
     # Each row is one pair of input coordinates. Sort across features only.
     packed = (keys.astype(np.uint64) << 32) | np.arange(n, dtype=np.uint64)
     packed.sort(axis=1)
     sorted_keys = (packed >> 32).astype(np.uint32)
-    equal = (sorted_keys[:, 1:] == sorted_keys[:, :-1]) & (sorted_keys[:, 1:] != 0)
+    equal = (np.diff(sorted_keys, axis=1) <= int(adjacent)) & (sorted_keys[:, :-1] != 0)
     blocked = np.zeros(n, dtype=np.uint32)
     if not equal.any():
         return blocked
@@ -59,8 +77,19 @@ def _conflicts(keys, earlier, levels):
     sig = keys[left, ids]
     start = (left[1:] != left[:-1]) | (sig[1:] != sig[:-1])
     sizes = np.diff(np.r_[0, np.flatnonzero(start) + 1, len(left)])
+    if adjacent:
+        # A shared gate's users can occupy two adjacent buckets at most.
+        # No three-bucket cluster can contribute its whole size at once.
+        first = np.r_[0, np.flatnonzero(start) + 1]
+        neighbors = (np.diff(sig[first]) == 1) & (np.diff(left[first]) == 0)
+        extra = np.zeros_like(sizes)
+        extra[1:] = neighbors * sizes[:-1]
+        extra[:-1] = np.maximum(extra[:-1], neighbors * sizes[1:])
+        multiplicity = sizes + extra
+    else:
+        multiplicity = sizes
     # A class of size c forbids the pair at thresholds 1 through c - 1.
-    masks = (1 << np.minimum(sizes - 1, levels)) - 1
+    masks = (1 << np.minimum(multiplicity - 1, levels)) - 1
     np.bitwise_or.at(blocked, ids, earlier[left, ids] & np.repeat(masks.astype(np.uint32), sizes))
     return blocked
 
@@ -76,7 +105,7 @@ def independent_counts(words, rule, levels):
         allowed = np.where((words[i] & 0x7FFF) != 0, mask, np.uint32(0))
         if i:
             keys = labels(words[:i], words[i], rule)
-            allowed &= ~_conflicts(keys, selected[:i], levels)
+            allowed &= ~_conflicts(keys, selected[:i], levels, adjacent=rule == "order")
         selected[i] = allowed
         counts += (allowed & bit) != 0
     # A set feasible at a smaller threshold remains feasible at every larger one.
@@ -103,16 +132,28 @@ def ordered_bound(words, rule):
         stop = min(start + 64, len(words) - 1)
         keys = labels(words[start:stop], words[start + 1 : stop + 1], rule)
         keys.sort(axis=1)
+        if rule == "order":
+            for row in keys:
+                distinct = np.unique(row[row != 0])
+                # A run of d consecutive ranks requires ceil(d/2) gates.
+                cuts = np.flatnonzero(np.diff(distinct) != 1) + 1
+                lengths = np.diff(np.r_[0, cuts, len(distinct)])
+                count += ((lengths + 1) // 2).sum()
+            continue
         count += np.count_nonzero(keys[:, 0])
         count += np.count_nonzero(keys[:, 1:] != keys[:, :-1])
     return int(count)
 
 
 def count_bounds(w, period=64, rule="magnitude", levels=12):
-    if period not in PERIODS or rule not in ("magnitude", "ratio") or not 1 <= levels <= 32:
+    if period not in PERIODS or rule not in RULES or not 1 <= levels <= 32:
         raise ValueError("invalid period, rule or number of thresholds")
-    # The same row sign is applied to all coordinates. Both labels are invariant.
+    # All three rules are invariant under applying a common sign to a row.
     words = _ordered_rows(w).T.astype(np.uint32, order="C")
+    if rule == "order":
+        mag = words & 0x7FFF
+        if np.any((mag != 0) & (mag < ((127 - 33) << 7))) or mag.max() > (127 << 7):
+            raise ValueError("order probes require nonzero magnitudes in [2^-33, 1]")
     k, n = words.shape
     levels = min(levels, n)
     required = 0
@@ -142,7 +183,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weights", type=Path)
     parser.add_argument("--periods", type=int, nargs="+", choices=PERIODS, default=[16, 32, 64])
-    parser.add_argument("--rules", nargs="+", choices=("ratio", "magnitude"), default=["magnitude", "ratio"])
+    parser.add_argument("--rules", nargs="+", choices=RULES, default=["magnitude", "ratio"])
     parser.add_argument("--levels", type=int, default=12)
     args = parser.parse_args()
     with args.weights.open("rb") as handle:

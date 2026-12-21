@@ -4,12 +4,10 @@ The [H100 A/B/C benchmark](HOPPER.md) separately measures the cost and
 bitwise effects of recording intermediate accumulators on the GPU.
 The [rank-32 benchmark](RANK32.md) changes both operands and measures
 the accuracy and time cost of adding and correcting noise with hashing off.
-The [arithmetic bounds](TRANSCRIPT_BOUNDS.md) show which circuit
-restrictions give an operation count for full accumulator transcripts.
-They include Lean proofs and checks on the two sample weight matrices.
-The [shared computation bounds](SHARED_TRANSCRIPTS.md) allow unlimited
-reuse across outputs under two alternative local conditions. They count
-binary combinations separately from multiplications.
+The [arithmetic results](ARITHMETIC_RESULTS.md) explain which assumptions
+give lower bounds on products, binary combinations and scalar producers
+for complete transcripts. They include Lean proofs and checks on the
+two sample weight matrices.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

@@ -1,6 +1,6 @@
 import pytest
 import torch
-from weight_profiles import count_profiles, summarize
+from weight_profiles import count_profiles, path_profiles, summarize
 
 
 def _brute(w, period):
@@ -98,3 +98,27 @@ def test_adaptive_weight_range():
     assert not summarize("small", w / 2)["adaptive_weight_range"]
     assert not summarize("large", 2 * w)["adaptive_weight_range"]
     assert summarize("zero", w.zero_())["min_nonzero_magnitude"] is None
+
+
+def test_path_profiles_keep_raw_boundaries_and_project_before_normalizing():
+    w = torch.tensor([[1, 1, -1, 1, 0], [1, -1, 1, -1, 0], [-1, 1, -1, 1, 1]], dtype=torch.bfloat16)
+    before = w.clone()
+    for bits in range(1 << w.shape[1]):
+        marked = torch.tensor([bool(bits & (1 << r)) for r in range(w.shape[1])])
+        reduced = w.clone()
+        reduced[:, marked] = 0
+        periods = (1, 2, 3, 4, 8)
+        assert path_profiles(w, marked, periods) == {p: _brute(reduced, p) for p in periods}
+    assert torch.equal(before, w)
+
+
+def test_path_profiles_reject_out_of_range_weights_even_if_marked():
+    w = torch.tensor([[1, 0, 1]], dtype=torch.bfloat16)
+    mask = torch.tensor([True, False, False])
+    for bad in (mask.int(), mask.expand(2, 3), mask[:2]):
+        with pytest.raises(ValueError, match="mask"):
+            path_profiles(w, bad)
+    for x in (float("nan"), float("inf"), 2**-34, 2.0):
+        w[0, 0] = x
+        with pytest.raises(ValueError, match="path probes"):
+            path_profiles(w, mask)

@@ -52,6 +52,19 @@ def count_profiles(w: torch.Tensor, periods=PERIODS) -> dict[int, int]:
     return {period: _count(rows, period) for period in periods}
 
 
+def path_profiles(w: torch.Tensor, marked: torch.Tensor, periods=PERIODS) -> dict[int, int]:
+    """Count distinguishable checkpoint scalars for one row after control marking."""
+    if w.ndim != 2 or marked.device.type != "cpu" or marked.dtype != torch.bool or marked.shape != (w.shape[1],):
+        raise ValueError("expected a CPU Boolean control mask for the reduction coordinates")
+    if w.device.type != "cpu" or w.dtype != torch.bfloat16 or not w.numel():
+        raise ValueError("expected a nonempty BF16 weight matrix on CPU")
+    mag = w.abs()
+    if not bool(((mag == 0) | ((mag >= 2**-33) & (mag <= 1))).all()):
+        raise ValueError("path probes require nonzero magnitudes in [2^-33, 1]")
+    # Keep checkpoint boundaries fixed when projecting onto unmarked inputs.
+    return count_profiles(w.masked_fill(marked, 0), periods)
+
+
 def summarize(name: str, w: torch.Tensor) -> dict:
     counts = count_profiles(w)
     n, k = w.shape
