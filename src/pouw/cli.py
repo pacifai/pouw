@@ -7,6 +7,8 @@ import ipaddress
 import json
 import signal
 import threading
+import tomllib
+from dataclasses import asdict
 from pathlib import Path
 
 from .cheats import all_cheats, load_matrix
@@ -18,10 +20,12 @@ from .record import session as session_file
 from .record.coverage import RunCoverage
 from .record.recorder import Recorder
 from .setup import checkpoint_download
+from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
-from .setup.protocol_settings import ProtocolSettings
+from .setup.protocol_settings import MODEL_TABLE, ProtocolSettings
 from .verifier import summary
 from .verifier.checks import Verifier
+from .verifier.commitments import CommittedTilesVerifier, picks_for
 from .verifier.jobs import JobIssuer
 from .verifier.service import VerifierService
 
@@ -40,7 +44,12 @@ def verify(args: argparse.Namespace) -> None:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
-    service = VerifierService(Verifier(issuer, weights, settings.attribute_gpus), _ready(args.log))
+    if settings.committed_tiles:
+        picks = picks_for(settings.max_hidden_share)
+        verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, picks)
+    else:
+        verifier = Verifier(issuer, weights, settings.attribute_gpus)
+    service = VerifierService(verifier, _ready(args.log))
     if args.record:
         Recorder(_ready(args.record)).attach(service, settings.win_probability, settings.tensor_parallel)
     attribution = "on" if settings.attribute_gpus else "off"
@@ -52,7 +61,9 @@ def verify(args: argparse.Namespace) -> None:
 
 
 def prove(args: argparse.Namespace) -> None:
-    cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp)
+    settings = ProtocolSettings.load(args.settings)
+    picks = picks_for(settings.max_hidden_share) if args.commit_tiles else None
+    cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks)
 
 
 def relay(args: argparse.Namespace) -> None:
@@ -80,7 +91,29 @@ def coverage(args: argparse.Namespace) -> None:
 
 
 def fetch_tensors(args: argparse.Namespace) -> None:
-    checkpoint_download.save(args.out, args.names, args.repo)
+    checkpoint_download.save(args.out, args.names, Checkpoint.load(args.settings))
+
+
+def print_settings(args: argparse.Namespace) -> None:
+    """Prints the config file with --set applied, or the values of the --get keys on one line."""
+    overrides = {}
+    for assignment in args.set:
+        overrides |= tomllib.loads(assignment)
+    values = asdict(ProtocolSettings.load(args.settings, overrides))
+    model = asdict(Checkpoint.load(args.settings))
+    if args.get:
+        values |= {f"{MODEL_TABLE}.{key}": value for key, value in model.items()}
+        print(*(_toml(values[key]) if isinstance(values[key], bool) else values[key] for key in args.get))
+        return
+    lines = [f"{key} = {_toml(value)}" for key, value in values.items()]
+    lines += ["", f"[{MODEL_TABLE}]", *(f"{key} = {_toml(value)}" for key, value in model.items())]
+    print("\n".join(lines))
+
+
+def _toml(value: bool | int | float | str) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return json.dumps(value) if isinstance(value, str) else repr(value)
 
 
 def changed_model(args: argparse.Namespace) -> None:
@@ -125,7 +158,7 @@ def _add_address(p: argparse.ArgumentParser) -> None:
 
 
 def _add_settings(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--settings", type=Path, help="TOML file of protocol settings, keys listed in CONTRIBUTING.md")
+    p.add_argument("--settings", type=Path, help="config file, as pouw.toml; keys listed in CONTRIBUTING.md")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -149,6 +182,8 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--m", type=int, default=128, help="rows of activations")
     c.add_argument("--proofs", type=int, default=3, help="winning tiles to send")
     c.add_argument("--gpu-id", help="GPU ID to send with each job request")
+    c.add_argument("--commit-tiles", action="store_true", help="commit to every tile and open the picked ones")
+    _add_settings(c)
 
     c = commands.add_parser("relay", help="pass calls to the verifier, and send cheated copies of real proofs")
     c.set_defaults(run=relay)
@@ -182,7 +217,13 @@ def parser() -> argparse.ArgumentParser:
     c.set_defaults(run=fetch_tensors)
     c.add_argument("out", type=Path)
     c.add_argument("names", nargs="+")
-    c.add_argument("--repo", default=checkpoint_download.MODEL_REPO)
+    _add_settings(c)
+
+    c = commands.add_parser("settings", help="print the config file's values, for the scripts")
+    c.set_defaults(run=print_settings)
+    _add_settings(c)
+    c.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="replace a protocol setting")
+    c.add_argument("--get", nargs="+", metavar="KEY", help="print only these values; the model's are model.repo, ...")
 
     c = commands.add_parser("changed-model", help="copy a checkpoint with one weight changed in every declared matrix")
     c.set_defaults(run=changed_model)

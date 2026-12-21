@@ -62,9 +62,10 @@ record the result in the README or a decision record.
   the replacement and not an argument for it.
 
 - [ ] **Hide the activations an opening shows.** A proof opens four rows of
-  activations to the verifier in the clear. Upstream hides them behind a
-  zero-knowledge proof of the same check (`zk-pow/src/v4/api/zk.rs`), which
-  pouw doesn't use. What does that proof cost the prover and the verifier?
+  activations to the verifier in the clear, and committed tiles opens 4,414
+  tiles for each commitment. Upstream hides them behind a zero-knowledge
+  proof of the same check (`zk-pow/src/v4/api/zk.rs`), which pouw doesn't
+  use. What does that proof cost the prover and the verifier?
 
 - [ ] **Prove mixture-of-experts layers.** The fp8 plugin proves only the
   first grouped multiplication of such a layer, and its proofs carry a
@@ -72,15 +73,25 @@ record the result in the README or a decision record.
   the witness, declaring the stacked expert matrix, and crediting each
   expert.
 
-- [ ] **Commit to every tile, and let the verifier pick.** Today a tile gets a
-  proof when its own hash falls below the target, so inputs crafted to make
-  tiles win more often would earn more credit than their work. In the
-  protocol's other mode, the prover stores every tile's hash and the inputs
-  behind them, sends one Merkle root of the hashes per job, and proves the
-  tiles the verifier picks with its own random bits afterward. That needs a
-  Merkle tree over every tile's hash at serving speed, on the GPU, and storage
-  for each job's inputs until the verifier picks. How much storage, and for
-  how long, is unmeasured.
+- [ ] **Commit to every tile on the GPU.** The verifier takes commitments to
+  every tile's hash, a hash of each commitment picks the tiles to open, and
+  the CPU prover commits (`committed_tiles`, ADR 0009). Upstream's kernels
+  report only winning tiles. Can they write every tile's hash, or a Merkle
+  root per launch, at serving speed? How much storage do the hashes and the
+  activations behind them take until a commitment closes? Arithmetic says
+  about 1.3 MB per token for Llama 3.1 8B.
+
+- [ ] **How long should a job last for committed tiles?** A commitment
+  opens 4,414 tiles whatever its size, about 160 MB and 5.4 minutes of one
+  verifier core for Llama 3.1 8B, so a longer job costs the verifier less
+  for each tile: one core for each loaded H100 at five minutes, 33 at ten
+  seconds, by arithmetic (ADR 0009). The default job lasts 15 s. A longer
+  job dates the work less finely, since a prover can do a job's work at any
+  time within it. It also outgrows the caps on what a job may commit, about
+  25 s of multiplications at 3 prompts a second, and what a prover can
+  hold: 12 GB of activations for each second of a loaded H100. Can a GPU
+  repeat a multiplication bit for bit, so that a prover recomputes picked
+  tiles in place of holding them?
 
 - [ ] **Choose the plugin's settings for coverage.** Three settings raised
   the noisy share on an H100: 16 or 32 noisy calls waiting at once in place
@@ -147,6 +158,15 @@ record the result in the README or a decision record.
   Upstream's fp8 scheme adds noise of rank 32 before rounding to 8-bit
   floating point, with the noise bases fixed by the weights key.
 
+- [ ] **Can commitments chain one layer's output to the next layer's input?**
+  A proof binds a multiplication's inputs, and nothing ties them to the
+  output of the multiplication before. Committing each output as well would
+  let a verifier check that a picked tile's activations follow from the
+  layer below, and would cover the attention products through the
+  projection that feeds them. On an H100, a tile's output recomputed on the
+  CPU matched the GPU's in 73,727 of 73,728 cells, and the steps between
+  multiplications were bit-equal except the position rotation. Untested:
+  the cost of hashing and storing every output, and a verifier for it.
 - [ ] **Can a proof show that its inputs came from real requests?** A proof
   shows that a multiplication used the declared weights, not where its
   activations came from, and vLLM's warm-up on dummy inputs earns valid
