@@ -36,6 +36,7 @@ def test_settings_load_with_whole_numbers_for_floats(tmp_path):
         "tensor_parallel = 0",
         "max_hidden_share = 0",
         "max_hidden_share = 1",
+        "max_hidden_share = 1e-6",
         "win_probability = 0",
         "win_probability = 2",
     ],
@@ -92,3 +93,10 @@ def test_replaced_value_out_of_range_names_the_replaced_key():
 def test_settings_command_refuses_an_unknown_key():
     with pytest.raises(SystemExit, match="unknown keys win_prob"):
         main(["settings", "--settings", str(CONFIG), "--get", "win_prob"])
+
+
+def test_old_picks_setting_names_the_setting_that_replaced_it(tmp_path):
+    path = tmp_path / "settings.toml"
+    path.write_text("picks_per_commitment = 4414\n")
+    with pytest.raises(ValueError, match="picks_per_commitment is now max_hidden_share"):
+        ProtocolSettings.load(path)

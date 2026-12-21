@@ -20,6 +20,10 @@ MAX_JOB_AGE_S = 15.0
 WEIGHTS_KEY_INTERVAL_S = 300.0
 TOML_TYPES = {"float": (float, int), "int": (int,), "bool": (bool,)}
 MODEL_TABLE = "model"
+# The smallest max_hidden_share, so a typo can't ask for millions of picks: 0.0001 takes 443,593.
+MIN_HIDDEN_SHARE = 0.0001
+# Settings that were renamed, so an old settings file says what replaced them.
+RENAMED = {"picks_per_commitment": "max_hidden_share"}
 
 
 @dataclass(frozen=True)
@@ -49,8 +53,10 @@ class ProtocolSettings:
         if not 0 < self.win_probability <= 1:
             raise ValueError(f"win_probability is {self.win_probability}; it takes a chance above 0, up to 1")
         positive = ("target_k", "job_interval_s", "max_job_age_s", "weights_key_interval_s", "tensor_parallel")
-        if not 0 < self.max_hidden_share < 1:
-            raise ValueError(f"max_hidden_share is {self.max_hidden_share}; it takes a share between 0 and 1")
+        if not MIN_HIDDEN_SHARE <= self.max_hidden_share < 1:
+            raise ValueError(
+                f"max_hidden_share is {self.max_hidden_share}; it takes a share from {MIN_HIDDEN_SHARE}, below 1"
+            )
         for name in positive:
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name} is {getattr(self, name)}; it takes a positive, finite number")
@@ -63,6 +69,9 @@ class ProtocolSettings:
             raise ValueError(f"{path}: [{MODEL_TABLE}] must be a table")
         values |= overrides or {}
         source = f"{path or 'defaults'} with {', '.join(overrides)} replaced" if overrides else path or "settings"
+        renamed = [f"{old} is now {RENAMED[old]}" for old in sorted(RENAMED.keys() & values.keys())]
+        if renamed:
+            raise ValueError(f"{source}: {'; '.join(renamed)}; see docs/decisions/0010-hidden-share-setting.md")
         known = [f.name for f in fields(cls)]
         unknown = sorted(set(values) - set(known))
         if unknown:
