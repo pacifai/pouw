@@ -2,6 +2,8 @@
 
 The [H100 A/B/C benchmark](HOPPER.md) separately measures the cost and
 bitwise effects of recording intermediate accumulators on the GPU.
+The [rank-32 benchmark](RANK32.md) changes both operands and measures
+the accuracy and time cost of adding and correcting noise with hashing off.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

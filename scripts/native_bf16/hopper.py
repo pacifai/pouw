@@ -49,14 +49,33 @@ class Hopper:
                 ],
                 check=True,
             )
-            self.launch = ct.CDLL(str(lib)).launch
+            module = ct.CDLL(str(lib))
+            self.launch = module.launch
+            self.launch_fp32 = module.launch_fp32
         self.launch.argtypes = [ct.c_void_p] * 6 + [ct.c_int] * 4 + [ct.c_void_p]
         self.launch.restype = ct.c_int
+        self.launch_fp32.argtypes = [ct.c_void_p] * 3 + [ct.c_int] * 3 + [ct.c_void_p]
+        self.launch_fp32.restype = ct.c_int
 
-    def __call__(self, x, w, period):
+    def _shape(self, x, w, period):
         m, n, k = layout(x, w, period)
         if x.device != self.key.device or x.device.index != torch.cuda.current_device():
             raise ValueError("unexpected CUDA device")
+        return m, n, k
+
+    def fp32(self, x, w):
+        """Store the plain BF16 product's FP32 accumulators before output rounding."""
+        m, n, k = self._shape(x, w, 0)
+        y = x.new_empty((m, n), dtype=torch.float32)
+        err = self.launch_fp32(
+            x.data_ptr(), w.data_ptr(), y.data_ptr(), m, n, k, torch.cuda.current_stream().cuda_stream
+        )
+        if err:
+            raise RuntimeError(f"Hopper FP32 launch failed with CUDA error {err}")
+        return y
+
+    def __call__(self, x, w, period):
+        m, n, k = self._shape(x, w, period)
         y = x.new_empty((m, n))
         buf = digest = None
         if period:
@@ -132,4 +151,30 @@ def self_test(kernel):
                 if not torch.equal(expected.view(torch.int16), output.cpu().view(torch.int16)):
                     raise RuntimeError(f"wrong BF16 result at {m=} {period=}")
             checked += len(words)
+    return checked
+
+
+def fp32_self_test(kernel) -> int:
+    """Check exact integer sums and agreement with the plain kernel after BF16 rounding."""
+    rng = torch.Generator().manual_seed(383)
+    checked = 0
+    for m in (1, 2, 4, 8, 16, 24, 65):
+        for k in (576, 4096, 14336):
+            if k == 576:
+                x = torch.randint(1, 4, (m, k), generator=rng).bfloat16()
+                w = torch.randint(1, 4, (128, k), generator=rng).bfloat16()
+                exact = (x.int() @ w.int().T).float()
+            else:
+                x = torch.randn(m, k, generator=rng).bfloat16()
+                w = torch.randn(128, k, generator=rng).bfloat16()
+            x, w = x.cuda(), w.cuda()
+            result = kernel.fp32(x, w)
+            if result.dtype != torch.float32 or not torch.isfinite(result).all():
+                raise RuntimeError(f"invalid FP32 product at {m=} {k=}")
+            if k == 576 and not torch.equal(result.cpu(), exact):
+                raise RuntimeError(f"wrong FP32 integer product at {m=}")
+            plain, digest = kernel(x, w, 0)
+            if digest is not None or not torch.equal(result.bfloat16().view(torch.int16), plain.view(torch.int16)):
+                raise RuntimeError(f"plain and FP32 output paths differ at {m=} {k=}")
+            checked += result.numel()
     return checked

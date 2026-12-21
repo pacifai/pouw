@@ -2,6 +2,7 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cstdint>
+#include <type_traits>
 
 // Same single-block primitive as packed_attention/wgmma.py in the full-coverage study.
 // Single-block BLAKE3, counter=0, length=64, keyed root flags=1|2|8|16.
@@ -124,8 +125,8 @@ __device__ __forceinline__ uint32_t fold(uint32_t state, uint32_t bits) {
     return rotl32(state*0x9E3779B1u + bits, 13);
 }
 
-template<int Rows, int Period>
-__global__ void product(const bf16* x, const bf16* w, bf16* y, uint32_t* messages, int m, int n, int k) {
+template<int Rows, int Period, typename Output>
+__global__ void product(const bf16* x, const bf16* w, Output* y, uint32_t* messages, int m, int n, int k) {
     __shared__ __align__(128) bf16 left[64*64], right[Rows*64];
     __shared__ uint32_t words[Rows*64];
     const int tid=threadIdx.x, lane=tid%32, warp=tid/32;
@@ -168,7 +169,11 @@ __global__ void product(const bf16* x, const bf16* w, bf16* y, uint32_t* message
     for (int i=0; i<count; ++i) {
         const int row=(i/4)*8+(lane%4)*2+i%2;
         const int col=warp*16+lane/4+8*((i/2)%2);
-        if (row<live) y[int64_t(base+row)*n+feature+col]=__float2bfloat16_rn(acc[i]);
+        if (row<live) {
+            const int64_t index=int64_t(base+row)*n+feature+col;
+            if constexpr (std::is_same_v<Output,float>) y[index]=acc[i];
+            else y[index]=__float2bfloat16_rn(acc[i]);
+        }
         if constexpr (Period!=0) words[row*64+col]=row<live?history[i]:0;
     }
     if constexpr (Period!=0) {
@@ -192,7 +197,7 @@ template<int Rows>
 static int dispatch(const bf16* x, const bf16* w, bf16* y, uint32_t* messages,
                     int m, int n, int k, int period, cudaStream_t stream) {
     dim3 grid(n/64,(m+Rows-1)/Rows);
-    #define PERIOD(P) case P: product<Rows,P><<<grid,128,0,stream>>>(x,w,y,messages,m,n,k); break
+    #define PERIOD(P) case P: product<Rows,P,bf16><<<grid,128,0,stream>>>(x,w,y,messages,m,n,k); break
     switch (period) {
         PERIOD(0); PERIOD(16); PERIOD(32); PERIOD(64); PERIOD(128); PERIOD(256); PERIOD(512);
         default: return cudaErrorInvalidValue;
@@ -210,4 +215,17 @@ extern "C" int launch(const bf16* x, const bf16* w, bf16* y, uint32_t* messages,
     int tiles=((m+3)/4)*(n/64);
     finish<<<(tiles+127)/128,128,0,stream>>>(messages,key,digest,tiles);
     return cudaGetLastError();
+}
+
+template<int Rows>
+static int dispatch_fp32(const bf16* x, const bf16* w, float* y, int m, int n, int k, cudaStream_t stream) {
+    dim3 grid(n/64,(m+Rows-1)/Rows);
+    product<Rows,0,float><<<grid,128,0,stream>>>(x,w,y,nullptr,m,n,k);
+    return cudaGetLastError();
+}
+
+extern "C" int launch_fp32(const bf16* x, const bf16* w, float* y, int m, int n, int k, cudaStream_t stream) {
+    if (m<=0 || n<=0 || k<=0 || n%64 || k%64) return cudaErrorInvalidValue;
+    const auto run = m<=8 ? dispatch_fp32<8> : (m<=16 ? dispatch_fp32<16> : dispatch_fp32<64>);
+    return run(x,w,y,m,n,k,stream);
 }
