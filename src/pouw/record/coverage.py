@@ -180,7 +180,7 @@ class RunCoverage:
 
     def _count_proven(self) -> None:
         for v in self.verdicts:
-            if v["accepted"]:
+            if v["accepted"] and "weight" in v and "work" in v:
                 t = self.tallies[v["weight"].split(".")[-2]]
                 t.proven += v["work"]
                 t.proofs += 1
