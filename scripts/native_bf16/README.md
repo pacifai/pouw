@@ -7,6 +7,9 @@ the accuracy and time cost of adding and correcting noise with hashing off.
 The [arithmetic bounds](TRANSCRIPT_BOUNDS.md) show which circuit
 restrictions give an operation count for full accumulator transcripts.
 They include Lean proofs and checks on the two sample weight matrices.
+The [shared computation bounds](SHARED_TRANSCRIPTS.md) allow unlimited
+reuse across outputs under two alternative local conditions. They count
+binary combinations separately from multiplications.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

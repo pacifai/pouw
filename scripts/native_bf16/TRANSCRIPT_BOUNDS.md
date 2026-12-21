@@ -22,7 +22,10 @@ The values of a transcript alone do not supply that evidence.
 
 The units differ. Do not add the rows, equate a gate with a GPU cycle, or
 apply the table to a verifier that only checks a compact representation.
-Only the last bound makes essential use of the intermediate checkpoints.
+Proposition 4 uses every intermediate checkpoint. The [extension to shared
+computations](SHARED_TRANSCRIPTS.md) also uses them to count binary
+combinations without a cap on downstream uses. It gives bounds for the
+two sample projections under separate magnitude and ratio conditions.
 
 ## 1. Definition and hardware assumptions
 
@@ -501,8 +504,9 @@ or formalize Paterson's theorem here. Matching a program to each formal
 premise is a separate obligation.
 
 **Open.** Can one prove a substantial bound for all admissible executions
-when evaluation can specialize jointly to both operands? Can one justify
-a limit on sharing from a weaker, independently checkable condition? Can
+when evaluation can specialize jointly to both operands? Can one retain
+the [shared computation bounds](SHARED_TRANSCRIPTS.md) under hypotheses
+weaker than local preservation of magnitudes or ratios? Can
 one transfer a scalar count to occupied GPU capacity with a sound cost
 model? These results do not grant fresh-work credit. A bound on how many
 gates a program contains gives no timestamp for when they ran.
@@ -511,7 +515,8 @@ gates a program contains gives no timestamp for when they ran.
 
 From the repository root, install the [study dependencies](README.md#run-locally)
 and use its BF16 sample as `data/native.safetensors`. The Lean checks use
-only the standard library.
+only the standard library. The [extension](SHARED_TRANSCRIPTS.md#6-relation-to-classical-results-and-verification)
+has two further Lean checks and a separate weight checker.
 
 ```sh
 lean +leanprover/lean4:v4.35.0 -DwarningAsError=true scripts/native_bf16/Support.lean
