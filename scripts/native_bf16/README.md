@@ -25,6 +25,9 @@ fresh-work credit.
 The [history experiment](HISTORY_STATE.md) adds a 32-bit word per
 output entry and uses earlier checkpoints to change later arithmetic.
 It gives a conditional lower bound on reads of an existing trace.
+The [individual product study](INDIVIDUAL_PRODUCTS.md) changes BF16
+fraction bits, compares correction before and after accumulation, and
+proves restrictions on decoding grouped products.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

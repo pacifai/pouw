@@ -533,6 +533,8 @@ adds two Lean checks and a CPU experiment with the same BF16 sample.
 The [history experiment](HISTORY_STATE.md#5-cpu-measurements-and-reproduction)
 adds three Lean checks for representation, history comparisons and
 checkpoint reads.
+The [individual product study](INDIVIDUAL_PRODUCTS.md#reproduce)
+adds two Lean checks and an exhaustive significand classification.
 
 ```sh
 lean +leanprover/lean4:v4.35.0 -DwarningAsError=true scripts/native_bf16/Support.lean

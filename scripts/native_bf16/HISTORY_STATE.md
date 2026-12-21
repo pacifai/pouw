@@ -227,6 +227,10 @@ request. For an arbitrary $F$, the functional identity by itself makes
 no efficiency claim. The inference-work conclusion needs the prior-state
 and cost premises above. This leaves other one-pass designs open.
 
+The [individual product study](INDIVIDUAL_PRODUCTS.md) places the
+challenge inside the BF16 significand multiplication and compares
+correction before and after accumulation.
+
 ## 5. CPU measurements and reproduction
 
 The comparison harness runs two separate passes, one plain and one with

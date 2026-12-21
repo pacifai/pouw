@@ -12,16 +12,21 @@ GROUP = 16
 MAX_SHIFT = 32
 
 
-def _validate(x, w, shifts, *, per_row=False):
+def _check_matrices(x, w):
     for v in (x, w):
         if v.ndim != 2 or v.device.type != "cpu" or v.dtype != torch.bfloat16 or v.numel() == 0:
             raise ValueError("expected nonempty CPU BF16 matrices")
         a = v.abs()
         if not bool(((a == 0) | ((a >= 2.0**-33) & (a <= 2.0**10))).all()):
             raise ValueError("nonzero operand magnitude outside [2^-33, 2^10]")
-    m, k = x.shape
+    k = x.size(1)
     if k > 16384 or k % GROUP or w.size(1) != k:
         raise ValueError("expected a common reduction width in whole groups of 16 up to 16384")
+
+
+def _validate(x, w, shifts, *, per_row=False):
+    _check_matrices(x, w)
+    m, k = x.shape
     expected = (m, 1 if per_row else k // GROUP)
     if shifts.device.type != "cpu" or shifts.dtype not in (torch.int32, torch.int64) or shifts.shape != expected:
         raise ValueError(f"expected CPU integer shifts of shape {expected}")
