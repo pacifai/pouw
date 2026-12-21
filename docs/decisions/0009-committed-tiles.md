@@ -70,7 +70,9 @@ job's maximum age, because the job is part of the hash.
 
 A tile that upstream's acceptance rule rejects has no hash. It is committed
 as zeros and earns nothing, and a prover could also retry for picks that show
-few of them. `summarize` therefore credits each commitment its work less the
+few of them. A GPU prover hashes every tile before it can apply the rule, so
+`openTile` also takes the leaf the prover committed for such a tile, in a
+`leaf` field, and checks the path from it. The tile earns nothing either way. `summarize` therefore credits each commitment its work less the
 largest share of work, false or without a hash, that 2^64 tries could hide
 behind the picks the log shows. With no pick lacking a hash that is 1% at
 the default. With 1% of the picks lacking one it is 3.1%. A commitment with a
