@@ -1,5 +1,8 @@
 # Can native BF16 replay count as fresh work?
 
+The [H100 A/B/C benchmark](HOPPER.md) separately measures the cost and
+bitwise effects of recording intermediate accumulators on the GPU.
+
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.
 A fresh challenge dates the response to the challenge. It says nothing about
