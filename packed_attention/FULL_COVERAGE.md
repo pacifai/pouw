@@ -236,6 +236,43 @@ The time limit stopped the run after all prefill and 73.01% of decode
 MACs were audited. Dense projections and the head earned 39.29% of the
 full schedule. Neither attention group earned credit.
 
+### Opening deadlines
+
+The rental limit controls how long the host can run. Changing it leaves
+both proof deadlines intact. The commitment cutoff limits when the prover
+can bind the work to a job. The opening cutoff limits how long the verifier
+waits for the selected evidence. Both run from issuance. With a commitment
+received at 10 seconds and a 60-second cutoff, 50 seconds remain for proof
+delivery. The local bench records delivery after the proof is written.
+CPU verification can finish later.
+
+Split ledgers from the instrumented runner preserve the worker outcomes
+and draw counts hidden by the `late` status. For a complete run, compare
+opening limits offline with the same roots, draws and receipt times.
+
+```sh
+python3 -B scripts/long_verification/deadlines.py "$LEDGER"
+```
+
+Only the 60-second row reports live credit. The other rows estimate how
+many MACs the same trace would have earned with more time for delivery.
+The reader checks the original ledger first and rejects missing diagnostics.
+A commitment needs every opening on time, so its last receipt determines
+timeliness. Extending the cutoff cannot resolve numerical rejections or
+mismatches. The local benchmark already waits for all checks and measures
+no network transit. This comparison cannot predict speed or scheduling
+changes under a different policy.
+
+For capacity accounting, keep the original job interval and leave pending
+claims uncredited. A longer delivery window increases the possible delay
+before a decision and the amount of pending state. The separate network
+verifier checks [commitments and openings](../src/pouw/verifier/commitments.py)
+against [related limits](../src/pouw/verifier/jobs.py). Its retention
+period is four times the maximum job age. Raising the job age also widens
+the commitment interval. A change limited to opening delivery would need
+its own cutoff, verifier-side receipt timestamps and retention through the
+last on-time check.
+
 ## H100 measurements before long graph replay
 
 | Workload | Executed live MACs | Distinct numerical rejections | Root mismatches | Windows earning credit |

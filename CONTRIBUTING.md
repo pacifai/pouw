@@ -26,7 +26,7 @@ them.
 
 | Path | Contents |
 |---|---|
-| [`scripts/long_verification/`](scripts/long_verification/) | Reconstruct the long workload from a local ledger, check its accounting and summarize numerical rejections |
+| [`scripts/long_verification/`](scripts/long_verification/) | Reconstruct the long workload, check its accounting, summarize numerical rejections and compare proof delivery limits on instrumented split ledgers |
 | [`packed_attention/`](packed_attention/README.md) | Local attention experiments, CPU regressions, [batch-16 prefill](packed_attention/INTEGRATED.md), [per-request vLLM](packed_attention/VLLM_REQUESTS.md), [five-way Hopper comparison](packed_attention/REQUEST_FIVE.md), [Hadamard rotations](packed_attention/ROTATION_AB.md), [Hopper kernel comparison](packed_attention/REQUEST_KERNEL_AB.md), [long Hopper serving](packed_attention/REQUEST_LONG.md) and [Blackwell serving comparison](packed_attention/PEARL_REPRO.md) |
 | `src/pouw/cli.py` | The single entry point, `python -m pouw <command>` |
 | `src/pouw/json_rpc.py` | The JSON-RPC client and server shared by the verifier and the relay |

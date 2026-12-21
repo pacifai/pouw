@@ -147,7 +147,8 @@ def commands(args):
                     "OMP_NUM_THREADS=2",
                     "RAYON_NUM_THREADS=2",
                 ]
-                if args.benchmark_arg in (
+                if args.benchmark_arg
+                in (
                     ["--suite=request-vllm"],
                     ["--suite=request-profile"],
                     ["--suite=request-five"],

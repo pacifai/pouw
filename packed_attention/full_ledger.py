@@ -373,7 +373,9 @@ class Ledger:
         if self.split:
             reports = {}
             for key, indices in ranges.items():
-                v = verdict(self.issued, arrived, groups[key].work, metadata[indices], checks[indices], record_late=True)
+                v = verdict(
+                    self.issued, arrived, groups[key].work, metadata[indices], checks[indices], record_late=True
+                )
                 reports[key] = dict(root=roots[key], **v)
             report = aggregate(reports)
         else:
