@@ -29,20 +29,26 @@ def _validate(x, w, shifts, *, per_row=False):
         raise ValueError("shift outside [-32,32]")
 
 
+def _group(state, x, wt, t, prior, q):
+    """Accumulate one group, optionally changing the scale of both inputs to the addition."""
+    block = x[:, t * GROUP : (t + 1) * GROUP].float()
+    if q is not None:
+        state = torch.ldexp(state, q - prior)
+        block = torch.ldexp(block, q).bfloat16().float()
+    for j in range(GROUP):
+        state.addcmul_(block[:, j : j + 1], wt[t * GROUP + j])
+    return state
+
+
 def _states(x, wt, shifts):
     """Yield the live state at each boundary. Only the clean reference uses None."""
     m, k = x.shape
     state = torch.zeros((m, wt.size(1)), dtype=torch.float32)
     prior = 0
     for t in range(k // GROUP):
-        block = x[:, t * GROUP : (t + 1) * GROUP].float()
-        if shifts is not None:
-            q = shifts[:, t : t + 1]
-            state = torch.ldexp(state, q - prior)
-            block = torch.ldexp(block, q).bfloat16().float()
-            prior = q
-        for j in range(GROUP):
-            state.addcmul_(block[:, j : j + 1], wt[t * GROUP + j])
+        q = None if shifts is None else shifts[:, t : t + 1]
+        state = _group(state, x, wt, t, prior, q)
+        prior = q
         yield state
 
 

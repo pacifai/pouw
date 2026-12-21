@@ -198,6 +198,10 @@ request and prior history. Merely using another register, or requiring
 expensive processing of a code, would leave this obligation open. The
 results here do not decide all protocols that preserve only final bits.
 
+The [history experiment](HISTORY_STATE.md) tests a wider state and
+shows how the equal-view condition applies when prior checkpoints feed
+back into the live multiplication.
+
 ## 5. Can one FP32 word also encode independent history?
 
 This is a separate storage bound for a wider input domain. Consider

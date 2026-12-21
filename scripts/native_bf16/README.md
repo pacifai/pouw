@@ -22,6 +22,9 @@ changes live FP32 states in a single reference pass by rescaling the
 states and BF16 activations together. It proves exact recovery on a
 bounded domain and explains why the resulting evidence earns zero
 fresh-work credit.
+The [history experiment](HISTORY_STATE.md) adds a 32-bit word per
+output entry and uses earlier checkpoints to change later arithmetic.
+It gives a conditional lower bound on reads of an existing trace.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.

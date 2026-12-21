@@ -18,6 +18,8 @@ claims about fresh arithmetic follow for provider-chosen requests.
 The [reversible accumulator study](REVERSIBLE_ACCUMULATORS.md)
 characterizes one code per native state, tests exact changes of scale
 and bounds the extra information available in a single 32-bit word.
+The [history experiment](HISTORY_STATE.md) proves a conditional bound
+on checkpoint queries for a wider accumulator with feedback.
 
 The target is the [complete native transcript](TRANSCRIPT_BOUNDS.md#1-definition-and-hardware-assumptions)
 of a specified BF16 kernel. It contains every required FP32 accumulator
@@ -168,7 +170,7 @@ execution.
 
 ## Evidence and remaining questions
 
-* The thirteen Lean files check specific lemmas using the standard library.
+* The sixteen Lean files check specific lemmas using the standard library.
   The numerical hardware premises, evaluator mapping, classical literature
   results and full compositions remain written arguments. Reproduction
   starts [here](TRANSCRIPT_BOUNDS.md#reproduce).
