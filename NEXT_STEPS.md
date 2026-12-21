@@ -158,6 +158,15 @@ record the result in the README or a decision record.
   Upstream's fp8 scheme adds noise of rank 32 before rounding to 8-bit
   floating point, with the noise bases fixed by the weights key.
 
+- [ ] **Can commitments chain one layer's output to the next layer's input?**
+  A proof binds a multiplication's inputs, and nothing ties them to the
+  output of the multiplication before. Committing each output as well would
+  let a verifier check that a picked tile's activations follow from the
+  layer below, and would cover the attention products through the
+  projection that feeds them. On an H100, a tile's output recomputed on the
+  CPU matched the GPU's in 73,727 of 73,728 cells, and the steps between
+  multiplications were bit-equal except the position rotation. Untested:
+  the cost of hashing and storing every output, and a verifier for it.
 - [ ] **Can a proof show that its inputs came from real requests?** A proof
   shows that a multiplication used the declared weights, not where its
   activations came from, and vLLM's warm-up on dummy inputs earns valid
