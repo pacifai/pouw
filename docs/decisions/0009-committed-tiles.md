@@ -62,10 +62,10 @@ Both sides compute them the same way.
 A prover that knows its picks before sending anything can retry. It changes
 one false leaf, which changes the root and the picks, at the cost of the
 hashes on one path of the tree, and sends only a commitment whose picks miss
-its false tiles. The number of draws answers that: the
-`picks_per_commitment` setting, 4,414 by default, at which a commitment can
-hold 1% of false work only if the prover makes 2^64 tries
-([ADR 0010](0010-picks-per-commitment.md)). The tries have to fit in the
+its false tiles. The number of draws answers that: 4,414 at the default
+`max_hidden_share` of 1%, at which a commitment can hold 1% of false work
+only if the prover makes 2^64 tries
+([ADR 0010](0010-hidden-share-setting.md)). The tries have to fit in the
 job's maximum age, because the job is part of the hash.
 
 A tile that upstream's acceptance rule rejects has no hash. It is committed

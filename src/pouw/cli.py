@@ -25,7 +25,7 @@ from .setup.declared_weights import DeclaredWeights
 from .setup.protocol_settings import MODEL_TABLE, ProtocolSettings
 from .verifier import summary
 from .verifier.checks import Verifier
-from .verifier.commitments import CommittedTilesVerifier
+from .verifier.commitments import CommittedTilesVerifier, picks_for
 from .verifier.jobs import JobIssuer
 from .verifier.service import VerifierService
 
@@ -45,7 +45,8 @@ def verify(args: argparse.Namespace) -> None:
     target = settings.target()
     issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
     if settings.committed_tiles:
-        verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, settings.picks_per_commitment)
+        picks = picks_for(settings.max_hidden_share)
+        verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, picks)
     else:
         verifier = Verifier(issuer, weights, settings.attribute_gpus)
     service = VerifierService(verifier, _ready(args.log))
@@ -61,7 +62,7 @@ def verify(args: argparse.Namespace) -> None:
 
 def prove(args: argparse.Namespace) -> None:
     settings = ProtocolSettings.load(args.settings)
-    picks = settings.picks_per_commitment if args.commit_tiles else None
+    picks = picks_for(settings.max_hidden_share) if args.commit_tiles else None
     cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks)
 
 

@@ -18,6 +18,7 @@ from pouw.json_rpc import stop_server
 from pouw.prover.cpu_prover import TileCommitter, prove, random_activations
 from pouw.setup import declared_weights
 from pouw.setup.declared_weights import DeclaredWeights
+from pouw.setup.protocol_settings import ProtocolSettings
 from pouw.upstream import (
     GPU_TILE,
     WEIGHTS_KEYS_PER_JOB,
@@ -38,6 +39,7 @@ from pouw.verifier.commitments import (
     CommitmentCall,
     CommittedTilesVerifier,
     ProductClaim,
+    picks_for,
 )
 from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.service import VerifierService
@@ -157,6 +159,10 @@ def test_a_tile_is_picked_as_often_as_its_share_of_the_work():
     assert all(0 <= tile < narrow.tiles + wide.tiles for tile in picks)
     assert sum(tile >= narrow.tiles for tile in picks) / len(picks) == pytest.approx(0.8, abs=0.03)
     assert commitment.tile(narrow.tiles) == (wide, 0, 0)
+
+
+def test_default_hidden_share_takes_the_picks_the_decision_record_lists():
+    assert [picks_for(share) for share in (0.05, ProtocolSettings().max_hidden_share, 0.001)] == [865, 4414, 44340]
 
 
 def test_more_picks_leave_less_false_work_hidden_from_a_prover_with_two_to_the_grinding_bits_tries():
@@ -389,7 +395,8 @@ def test_winning_proof_is_refused_when_tiles_are_committed(verifier):
 def test_cpu_prover_commits_over_the_socket(verifier, weights, tmp_path, capsys):
     file, settings = tmp_path / "w.safetensors", tmp_path / "settings.toml"
     save_file({NAME: torch.from_numpy(weights).to(torch.bfloat16)}, str(file))
-    settings.write_text(f"picks_per_commitment = {PICKS}\n")
+    settings.write_text("max_hidden_share = 0.9\n")
+    assert picks_for(0.9) == PICKS
     sock, log = str(tmp_path / "gw.sock"), tmp_path / "log.jsonl"
     prove_once = ["prove", "--weights", str(file), "--matrix", NAME, "--socket", sock, "--proofs", "1", "--m", str(M)]
     server = VerifierService(verifier, log).start(sock)

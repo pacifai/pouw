@@ -17,6 +17,7 @@ a prover can make: the summary takes that to be 2^GRINDING_BITS.
 from __future__ import annotations
 
 import base64
+import math
 import time
 from bisect import bisect_right
 from collections import Counter
@@ -51,6 +52,14 @@ PICK_BYTES = 16
 COMMITMENT, PICK = b"pouw tile commitment", b"pouw tile pick"
 # The openTile field for a proof encoded with the weight matrix's rows left out.
 WITHOUT_WEIGHT_ROWS = "proof_without_weight_rows"
+
+
+def picks_for(hidden_share: float) -> int:
+    """Draws after which a commitment with hidden_share of its work false passes one try in 2^GRINDING_BITS.
+
+    Such a commitment passes (1 - hidden_share)^picks of its tries.
+    """
+    return math.ceil(GRINDING_BITS * math.log(2) / -math.log1p(-hidden_share))
 
 
 class CommitmentCall(StrEnum):
@@ -197,7 +206,7 @@ class CommittedTilesVerifier(Verifier):
     def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, attribute_gpus: bool = False, picks: int = 1):
         super().__init__(issuer, weights, attribute_gpus)
         if picks < 1:
-            raise ValueError("picks_per_commitment must be at least 1")
+            raise ValueError("a commitment takes at least 1 pick")
         self.picks = picks
         self._open: dict[str, OpenCommitment] = {}
         # The multiplications already committed under each job, so none is counted twice.
