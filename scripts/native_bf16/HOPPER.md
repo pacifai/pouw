@@ -1,5 +1,8 @@
 # BF16 accumulator checkpoints on H100
 
+[H100 measurements](HOPPER_RESULTS.md) include all five batch sizes
+and six checkpoint intervals, with the first bitwise differences by phase.
+
 This benchmark asks two separate questions. Does a custom BF16 kernel
 match vLLM, and does reading its accumulators change its result or cost?
 The measurements require an H100. Compilation and CPU tests alone do
