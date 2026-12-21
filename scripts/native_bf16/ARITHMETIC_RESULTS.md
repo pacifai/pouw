@@ -13,6 +13,8 @@ uses no monotonicity condition. It gives an explicit deduction for
 additional inputs to shared computations.
 The [weight-only check](WEIGHT_ONLY.md) bounds the deduction on selected
 segments and separates that arithmetic claim from request freshness.
+The [verifier randomness study](VERIFIER_RANDOMNESS.md) asks which
+claims about fresh arithmetic follow for provider-chosen requests.
 
 The target is the [complete native transcript](TRANSCRIPT_BOUNDS.md#1-definition-and-hardware-assumptions)
 of a specified BF16 kernel. It contains every required FP32 accumulator
@@ -163,7 +165,7 @@ execution.
 
 ## Evidence and remaining questions
 
-* The nine Lean files check specific lemmas using the standard library.
+* The eleven Lean files check specific lemmas using the standard library.
   The numerical hardware premises, evaluator mapping, classical literature
   results and full compositions remain written arguments. Reproduction
   starts [here](TRANSCRIPT_BOUNDS.md#reproduce).

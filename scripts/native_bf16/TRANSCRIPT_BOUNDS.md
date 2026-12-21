@@ -526,6 +526,8 @@ and [comparison proof](ORDER_BOUNDS.md#6-verification) each have
 two further Lean checks and use a separate weight checker.
 The [overlapping-input study](OVERLAPPING_INPUTS.md#6-reproduce-the-counts)
 adds two Lean files and an optional C++17 pair counter.
+The [verifier randomness study](VERIFIER_RANDOMNESS.md#reproduce)
+has two further Lean checks and independent numerical reference tests.
 
 ```sh
 lean +leanprover/lean4:v4.35.0 -DwarningAsError=true scripts/native_bf16/Support.lean

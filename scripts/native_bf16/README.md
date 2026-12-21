@@ -14,6 +14,9 @@ depend on independently stated conditions on the evaluator.
 The [weight-only bounds](WEIGHT_ONLY.md) give the smaller guarantees
 available without inspecting the graph and explain the role of sampling
 seeds and commitment nonces.
+The [verifier randomness study](VERIFIER_RANDOMNESS.md) defines a
+worst-case work claim across adaptive sessions. It includes an
+[exactness theorem](EXACT_INPUTS.md) for separate BF16 operand encodings.
 
 **Keep native BF16 for exact outputs. Give this replay zero fresh-work credit.**
 The same input, weight and output bytes can describe two identical requests.
