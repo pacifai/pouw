@@ -1,0 +1,234 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/memory.py b/miner/vllm-miner/src/vllm_miner/memory.py
+index c8e1c65c..029bc5fb 100644
+--- a/miner/vllm-miner/src/vllm_miner/memory.py
++++ b/miner/vllm-miner/src/vllm_miner/memory.py
+@@ -1,6 +1,7 @@
+ """Conservative post-profile GPU memory reservation for bounded mining work."""
+ 
+ import math
++import os
+ 
+ from .mining_config import expert_n, max_mineable_k
+ from .settings import miner_settings, runtime_settings
+@@ -105,9 +106,12 @@ def _raw_peak_mining_bytes() -> int:
+         ),
+         default=0,
+     )
+-    return (
+-        signal_bytes + owned_hit_bytes + settings.completion_inflight_limit * max_launch + moe_tail
+-    )
++    launches = settings.completion_inflight_limit
++    if os.environ.get("MINER_GRAPH_REPLAY") == "1":
++        # Replayed calls share one set of buffers per weight shape and batch size.
++        shapes = {(state.n, state.k) for state in states}
++        launches = min(launches, len(shapes) * len(settings.m_buckets))
++    return signal_bytes + owned_hit_bytes + launches * max_launch + moe_tail
+ 
+ 
+ def estimate_peak_mining_bytes() -> int:
+diff --git a/miner/vllm-miner/src/vllm_miner/pipeline.py b/miner/vllm-miner/src/vllm_miner/pipeline.py
+index 81563257..bbc3dfd9 100644
+--- a/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ b/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -1,8 +1,11 @@
+ """Per-forward A-side pipeline: pre_quant -> tensor_hash_plus_stats -> noisy_quant -> (grouped_)mixed_gemm."""
+ 
++import json
+ import math
++import os
+ import queue
+ import threading
++import time
+ from collections.abc import Callable, Sequence
+ from dataclasses import dataclass, replace
+ from functools import lru_cache
+@@ -710,7 +713,13 @@ def _mine_admitted_launch(
+     published: tuple[HitSignal, torch.Tensor, torch.Tensor | None] | None = None
+     try:
+         pow_key_host = torch.empty(32, dtype=torch.uint8, pin_memory=True) if leased else None
+-        a_launch = torch.empty(m_bucket, state.k, dtype=torch.bfloat16, device=device)
++        graph = _graphs.get((id(buffers), m_bucket, leased)) if _GRAPH_REPLAY else None
++        replayed = _shared_stage_buffers(buffers, ctx.config, m_bucket) if graph else None
++        a_launch = (
++            replayed.a_launch
++            if replayed
++            else torch.empty(m_bucket, state.k, dtype=torch.bfloat16, device=device)
++        )
+         work_may_be_enqueued = True
+ 
+         routing, moe_credit = _prepare_routing_and_moe_credit(state, buffers, topk_ids)
+@@ -718,15 +727,21 @@ def _mine_admitted_launch(
+         if m_tokens < m_bucket:
+             a_launch[m_tokens:].zero_()
+         hit_signal = _hit_signal_for(device)
+-        codes, scales, a_keys, c = _launch_stages(
+-            buffers,
+-            ctx.config,
+-            a_launch,
+-            hit_signal,
+-            layer_id=state.layer_id,
+-            record_hits=leased,
+-            routing=routing,
+-        )
++        if graph:
++            graph[0].replay()
++            _count("replayed")
++            codes, scales, a_keys, c = replayed.codes, replayed.scales, replayed.a_keys, replayed.c
++        else:
++            _count("launched")
++            codes, scales, a_keys, c = _launch_stages(
++                buffers,
++                ctx.config,
++                a_launch,
++                hit_signal,
++                layer_id=state.layer_id,
++                record_hits=leased,
++                routing=routing,
++            )
+         if pow_key_host is not None:
+             published = (hit_signal, a_keys, None)
+             pow_key_host.copy_(a_keys[64:96], non_blocking=True)
+@@ -892,8 +907,12 @@ def warmup_layer_variants(state: LayerState) -> bool:
+             return False
+         variant = _variant_key(m_bucket, state)
+         with _variant_lock:
+-            if variant in _ready_variants or variant in _failed_variants:
+-                continue
++            compiled = variant in _ready_variants
++            known = compiled or variant in _failed_variants
++        if known:
++            if compiled:
++                _record_graphs(state, config, m_bucket)
++            continue
+         try:
+             dummy = torch.zeros(m_bucket, state.k, dtype=torch.bfloat16, device=device)
+             routing = (
+@@ -933,7 +952,128 @@ def warmup_layer_variants(state: LayerState) -> bool:
+             continue
+         with _variant_lock:
+             _ready_variants.add(variant)
++        _record_graphs(state, config, m_bucket)
+         _LOGGER.info(
+             f"pipeline variant ready: m={m_bucket}, n={state.n}, k={state.k} ({state.layer_name})"
+         )
+     return all(variant_ready(m_bucket, state) for m_bucket in runtime_settings().m_buckets)
++
++
++_GRAPH_REPLAY = os.environ.get("MINER_GRAPH_REPLAY") == "1"
++_GRAPH_STATS = os.environ.get("MINER_GRAPH_STATS")
++_stage_buffers: dict = {}
++_graphs: dict = {}
++_graph_counts = {"recorded": 0, "record_failed": 0, "replayed": 0, "launched": 0}
++_graph_counts_written = 0.0
++
++
++def _count(kind: str, force: bool = False) -> None:
++    """Count one event, and rewrite MINER_GRAPH_STATS at most every two seconds.
++
++    vLLM's engine process exits without running atexit handlers, so the file is kept current.
++    """
++    global _graph_counts_written
++    _graph_counts[kind] += 1
++    if _GRAPH_STATS and (force or time.monotonic() - _graph_counts_written > 2.0):
++        _graph_counts_written = time.monotonic()
++        with open(_GRAPH_STATS + ".tmp", "w") as f:
++            json.dump(_graph_counts, f)
++        os.replace(_GRAPH_STATS + ".tmp", _GRAPH_STATS)
++
++
++class _StageBuffers:
++    """The inputs and outputs of the four stages for one batch size and weight shape."""
++
++    def __init__(self, buffers: LayerBuffers, config: "MiningConfiguration", m: int) -> None:
++        from pearl_gemm import R, pre_quant_output_shapes, tensor_hash_workspace_bytes
++
++        device = buffers.b_prime.device
++        n, k = buffers.b_prime.shape
++        commit_cfg = _configs(device_config_name(device), m, n, k, device=config.device)[1]
++        codes_shape, scales_shape = pre_quant_output_shapes(m, k)
++
++        def zeros(shape: object, dtype: torch.dtype) -> torch.Tensor:
++            return torch.zeros(shape, dtype=dtype, device=device)
++
++        self.a_launch = zeros((m, k), torch.bfloat16)
++        self.codes, self.scales = zeros(codes_shape, torch.int8), zeros(scales_shape, torch.bfloat16)
++        self.root_codes, self.root_scales = zeros(32, torch.uint8), zeros(32, torch.uint8)
++        self.roots = zeros(tensor_hash_workspace_bytes(m, k, commit_cfg), torch.uint8)
++        self.a_keys = zeros(96, torch.uint8)
++        self.stats = zeros(2 * (m * k // 512), torch.float32)
++        self.alpha_a, self.beta_a = zeros(m, torch.bfloat16), zeros(m, torch.bfloat16)
++        self.e1 = zeros((m, R), torch.float8_e4m3fn)
++        self.a_prime = zeros((m, k), torch.float8_e4m3fn)
++        self.a_peel = zeros((m, 2 * R), torch.bfloat16)
++        self.c = zeros((m, n), torch.bfloat16)
++
++
++def _shared_stage_buffers(buffers: LayerBuffers, config: "MiningConfiguration", m: int) -> _StageBuffers:
++    """One set of buffers for every layer with this weight shape: replays only read them."""
++    key = (buffers.b_prime.device, m, *buffers.b_prime.shape)
++    found = _stage_buffers.get(key)
++    if found is None:
++        found = _stage_buffers[key] = _StageBuffers(buffers, config, m)
++    return found
++
++
++def _run_stages(
++    buffers: LayerBuffers,
++    config: "MiningConfiguration",
++    s: _StageBuffers,
++    hit_signal: "HitSignal",
++    layer_id: int,
++    record_hits: bool,
++) -> None:
++    """Launch the four stages over fixed buffers, so a CUDA graph can record them."""
++    from pearl_gemm import mixed_gemm, noisy_quant, pre_quant, tensor_hash_plus_stats
++
++    m, k = s.a_launch.shape
++    n = buffers.b_prime.shape[0]
++    prequant_cfg, commit_cfg, prepare_cfg, gemm_cfg = _configs(
++        device_config_name(s.a_launch.device), m, n, k, device=config.device
++    )
++    pre_quant(s.a_launch, s.codes, s.scales, config=prequant_cfg)
++    for stale in (s.root_codes, s.root_scales, s.roots, s.a_keys, s.stats):
++        stale.zero_()
++    tensor_hash_plus_stats(
++        s.codes, s.scales, buffers.key_a_dev, buffers.seed_b_dev, s.root_codes, s.root_scales,
++        s.roots, s.a_keys, s.stats, p_a=config.p_a(m), config=commit_cfg, routing_commitments=None,
++    )
++    noisy_quant(
++        s.codes, s.scales, s.a_keys[32:64], s.stats, buffers.f1_hl, buffers.f2,
++        s.alpha_a, s.beta_a, s.e1, s.a_prime, s.a_peel, config=prepare_cfg,
++    )
++    mixed_gemm(
++        s.a_prime, buffers.b_prime, s.a_peel, buffers.b_peel, s.alpha_a, buffers.inv_alpha_b,
++        s.a_keys[64:96], buffers.threshold_dev, s.c, hit_signal, s.codes, s.scales,
++        buffers.seed_b_dev, config=gemm_cfg, layer_id=layer_id, record_hits=record_hits,
++    )
++
++
++def _record_graphs(state: LayerState, config: "MiningConfiguration", m_bucket: int) -> None:
++    """Record one (layer, batch size) with and without hit recording, after its kernels compiled.
++
++    The capture is confined to the warm-up thread, so a winner check on another thread
++    stays out of the graph. A layer whose recording fails launches its stages as before.
++    """
++    if not _GRAPH_REPLAY or state.experts:
++        return
++    buffers = state.buffers
++    s = _shared_stage_buffers(buffers, config, m_bucket)
++    hit_signal = _hit_signal_for(state.weight.device)
++    for record_hits in (False, True):
++        key = (id(buffers), m_bucket, record_hits)
++        if key in _graphs:
++            continue
++        try:
++            graph = torch.cuda.CUDAGraph()
++            with torch.cuda.graph(graph, capture_error_mode="thread_local"):
++                _run_stages(buffers, config, s, hit_signal, state.layer_id, record_hits)
++            _graphs[key] = (graph, buffers)
++            _count("recorded", force=True)
++        except Exception:
++            _count("record_failed", force=True)
++            _LOGGER.opt(exception=True).warning(
++                f"graph recording failed for {state.layer_name} m={m_bucket}; it launches eagerly"
++            )

@@ -122,6 +122,29 @@ On a ten-core laptop, 32 checks of a 4,096-wide tile took 1.4 s on one thread
 and on eight without the patch. With it they took 0.71 s on two threads,
 0.36 s on four, and 0.25 s on eight.
 
+## 0008-replay-noisy-stages.patch
+
+Lets the vLLM plugin replay a noisy multiplication from a CUDA graph. It is
+off by default; set `MINER_GRAPH_REPLAY=1` to enable it. A noisy
+multiplication is four GPU kernels: encode the activations, hash them, add
+the noise, and multiply. Upstream launches the four from Python on every
+call. With the setting, the plugin's warm-up records them once per layer and
+batch size, over buffers that every layer with the same weight shape shares,
+and a serving call replays its recording with one call. A layer whose
+recording fails launches its kernels as upstream does.
+
+Upstream reserves GPU memory for one set of buffers per noisy call that can
+be in flight. Replayed calls share their buffers, so with the setting the
+plugin reserves one set per weight shape and batch size, when that is fewer.
+
+When `MINER_GRAPH_STATS` names a file, the plugin keeps a JSON count of the
+recorded graphs and of the replayed and launched calls in it.
+
+On one H100 on 2026-12-21, outside vLLM, the four weight multiplications of
+one Llama 3.1 8B layer took 5.35 ms launched from Python at 8,192 rows and
+4.17 ms replayed, and 3.01 ms against 1.29 ms at 2,048 rows. A replay gave
+the same output, bit for bit, as the launch.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at
