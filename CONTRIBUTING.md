@@ -78,7 +78,7 @@ out keeps its default:
 | `weights_key_interval_s` | `300.0` | Seconds between new weights keys, which seed the weight side's noise |
 | `attribute_gpus` | `false` | Give each self-reported GPU ID its own jobs |
 | `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |
-| `committed_tiles` | `false` | Have the prover commit to every tile's hash, and the commitment's hash pick the tiles to open |
+| `committed_tiles` | `true` | Have the prover commit to every tile's hash, and the commitment's hash pick the tiles to open |
 | `max_hidden_share` | `0.01` | With committed tiles: the largest share of a commitment's work that could be false and go uncaught. It sets the tiles a commitment opens, 4,414 at the default ([ADR 0010](docs/decisions/0010-hidden-share-setting.md)) |
 
 The file's `[model]` table names the checkpoint that `setup_pod.sh` downloads

@@ -27,7 +27,7 @@ tensor_parallel = 1
 
 # Have the prover commit to every tile's hash, and the commitment's hash pick
 # the tiles to open.
-committed_tiles = false
+committed_tiles = true
 # Largest share of a commitment's work that could be false and go uncaught.
 # A smaller share makes the prover open, and the verifier check, more tiles:
 # 4,414 for each commitment at 0.01, and 44,340 at 0.001.
