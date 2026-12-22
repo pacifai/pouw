@@ -36,7 +36,7 @@ class ProtocolSettings:
     # GPUs that vLLM splits each weight matrix across.
     tensor_parallel: int = 1
     # What picks the tiles to prove: each tile's own hash, or a hash of the prover's commitment to every tile.
-    committed_tiles: bool = False
+    committed_tiles: bool = True
     # With committed tiles: the largest share of a commitment's work that could be false and go
     # uncaught. A smaller share takes more picks, each a tile the prover opens and the verifier checks.
     max_hidden_share: float = 0.01
