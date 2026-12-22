@@ -164,6 +164,25 @@ On one H100 on 2026-12-21, the four multiplications of one layer took
 rows. Under four loads, the verifier recomputed 30,864 tiles picked from
 commitments over the written hashes, and every hash matched.
 
+## 0010-run-noise-in-vllm-graphs.patch
+
+Lets the noisy multiplications run inside vLLM's own CUDA graphs. It is off
+by default; set `MINER_NOISE_IN_VLLM_GRAPHS=1` to enable it, and start vLLM
+without `--enforce-eager`. Upstream serves every multiplication plain while
+vLLM records a graph, so a step that vLLM replays is never noisy, and the
+plugin asks for eager mode. With the setting, vLLM's recording waits for the
+first job, and a multiplication it meets records its four kernels into
+vLLM's graph, over buffers of its own layer and batch size. A replay runs
+them with the job's keys as the GPU buffers hold them. The patch builds on
+0008.
+
+The counts file of 0008 gains the multiplications recorded noisy and plain.
+The log of 0003 doesn't see replayed calls.
+
+On one H100 on 2026-12-22, with 0009's hashes written, the verifier
+recomputed 3,709 picked tiles from multiplications that vLLM's graphs
+replayed, and every hash matched.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at

@@ -1,0 +1,96 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/linear_op.py b/miner/vllm-miner/src/vllm_miner/linear_op.py
+index f1321798..7109ef0d 100644
+--- a/miner/vllm-miner/src/vllm_miner/linear_op.py
++++ b/miner/vllm-miner/src/vllm_miner/linear_op.py
+@@ -110,10 +110,13 @@ def _eager_bucket(state: LayerState, m_tokens: int) -> int | None:
+ def _try_mine(
+     state: LayerState, x2d: torch.Tensor, bias: torch.Tensor | None
+ ) -> torch.Tensor | None:
++    from .pipeline import mine_in_capture, run_mining_forward
++
+     if torch.cuda.is_current_stream_capturing():
+-        _skip("graph_capture")
+-        return None
+-    from .pipeline import run_mining_forward
++        captured = mine_in_capture(state, x2d, bias)
++        if captured is None:
++            _skip("graph_capture")
++        return captured
+ 
+     return _mine_eager(
+         state,
+diff --git a/miner/vllm-miner/src/vllm_miner/pipeline.py b/miner/vllm-miner/src/vllm_miner/pipeline.py
+index fb02c31e..62c34736 100644
+--- a/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ b/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -1081,3 +1081,36 @@ def _record_graphs(state: LayerState, config: "MiningConfiguration", m_bucket: i
+             _LOGGER.opt(exception=True).warning(
+                 f"graph recording failed for {state.layer_name} m={m_bucket}; it launches eagerly"
+             )
++
++
++_NOISE_IN_VLLM_GRAPHS = os.environ.get("MINER_NOISE_IN_VLLM_GRAPHS") == "1"
++_capture_buffers: dict = {}
++_graph_counts.update(capture_noisy=0, capture_plain=0)
++
++
++def mine_in_capture(state: LayerState, x2d: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor | None:
++    """Record the four stages into the CUDA graph vLLM is capturing; None serves the call plain.
++
++    Each (layer, batch size) gets buffers of its own, since one vLLM graph holds every
++    layer's launches. vLLM's replays then run the stages with the job's keys as the
++    layer's GPU buffers hold them at that moment.
++    """
++    if not _NOISE_IN_VLLM_GRAPHS or not state.mineable or state.experts or state.buffers is None:
++        return None
++    ctx = state.job_ctx
++    rows = x2d.shape[0]
++    bucket = pick_bucket(rows) if rows >= runtime_settings().min_mining_tokens else None
++    if ctx is None or bucket is None or not variant_ready(bucket, state):
++        _count("capture_plain", force=True)
++        return None
++    key = (id(state.buffers), bucket)
++    s = _capture_buffers.get(key)
++    if s is None:
++        s = _capture_buffers[key] = _StageBuffers(state.buffers, ctx.config, bucket)
++    s.a_launch[:rows].copy_(x2d)
++    if rows < bucket:
++        s.a_launch[rows:].zero_()
++    _run_stages(state.buffers, ctx.config, s, _hit_signal_for(x2d.device), state.layer_id, False)
++    _count("capture_noisy", force=True)
++    out = s.c[:rows]
++    return out if bias is None else out + bias
+diff --git a/miner/vllm-miner/src/vllm_miner/runtime.py b/miner/vllm-miner/src/vllm_miner/runtime.py
+index 0bd1207f..c175d4fc 100644
+--- a/miner/vllm-miner/src/vllm_miner/runtime.py
++++ b/miner/vllm-miner/src/vllm_miner/runtime.py
+@@ -4,6 +4,7 @@ Kept separate from ``plugin.py`` so importing the plugin stays CUDA-free until
+ vLLM binds each worker's CUDA device.
+ """
+ 
++import os
+ import threading
+ import time
+ from collections.abc import Callable, Iterator
+@@ -213,8 +214,21 @@ def _install_on_gpu_model_runners(install: Callable[[type[object]], None]) -> bo
+     return installed
+ 
+ 
++def _prepare_before_capture() -> None:
++    """Wait up to two minutes for the first job and prepare the kernels, so vLLM's capture meets layers ready to run noisy."""
++    from .job_prep import current_job
++
++    for _ in range(240):
++        if current_job() is not None:
++            break
++        time.sleep(0.5)
++    _LOGGER.info(f"job before capture: {current_job() is not None}; prepared: {_prepare_mining()}")
++
++
+ def _make_capture_model_wrapper(original: object) -> object:
+     def capture_model_no_mining(self: object, *args: object, **kwargs: object) -> object:
++        if os.environ.get("MINER_NOISE_IN_VLLM_GRAPHS") == "1":
++            _prepare_before_capture()
+         captured = False
+         try:
+             with mining_suspended_for_capture("capture_model"):
