@@ -89,32 +89,49 @@ three steps:
    running sums.
 3. Remove the noise. Inference continues with the exact product.
 
-A tile is 4 rows of `A` times 64 rows of `B`. A tile whose hash falls below
-a bound set by the job's target is a **win**. For each win, the GPU sends a
-proof with the tile's rows of `A` and of `B`, and Merkle proofs that bind them
-to the full matrices. A Merkle root is a single hash that commits to every
-byte of a matrix. Wins are random, so their count estimates the total work:
-each accepted proof stands for the same number of multiply-adds, the size of
-the hash space divided by the target.
+A tile is 4 rows of `A` times 64 rows of `B`. The prover keeps every tile's
+hash. When a job closes, it sends the verifier a **commitment**: one Merkle
+root over all the tile hashes made under the job, with a claim for each
+multiplication that gives its shape and the Merkle roots of its `A` and `B`.
+A Merkle root is a single hash that commits to every item in a list.
+
+A hash of the commitment picks the tiles the prover has to open, each as
+likely as its share of the work, so the prover learns the picks only after
+it has committed. For each pick, the prover sends the tile's rows of `A`
+and Merkle proofs that bind them to the commitment. The verifier takes the
+tile's rows of `B` from the declared weights, recomputes the tile with
+upstream's verify function, and compares its hash with the committed one.
 
 The verifier replaces upstream's gateway, the process the plugin asks for
-jobs and sends proofs to. A proof is accepted only if it passes five checks:
+jobs and sends its work to. It credits a commitment only if all of these
+hold:
 
 | Check | Rejects |
 |---|---|
-| Issued job: this verifier issued the job, unchanged | Made-up jobs and edited job fields |
-| On time: the job is at most 15 seconds old | Work done in advance, and old proofs |
-| Valid proof: the proof has the format the plugin produces on an H100 and uses a weights key its job lists, and upstream's verify function recomputes the tile and finds it wins | Forged and losing tiles, tiles computed as another GPU type computes them, expired weights keys, and proofs moved to another job |
-| Declared weights: `B`'s shape and its two Merkle roots match a declared matrix | Other weights, including an edited copy |
-| New tile: the tile wasn't submitted before | The same tile counted twice |
+| Issued job: this verifier issued the job, and the commitment arrives at most 15 seconds after it | Work done in advance, and old work |
+| Declared weights: each claim's shape and Merkle roots of `B` match a declared matrix | Other weights, including an edited copy |
+| New work: no multiplication is committed twice under one job | The same work counted twice |
+| Every pick opened: each picked tile is opened, and its recomputed hash and Merkle proof lead to the committed root | Hashes of tiles the prover didn't compute |
 
-The [decision records](docs/decisions/) give the reasoning behind each check.
+A commitment that passes earns the work it claims, less the share a prover
+could hide by committing again and again until the picks miss its false
+tiles. `max_hidden_share` in the settings file sets that share, 1% by
+default, which takes 4,414 picks for each commitment
+([ADR 0009](docs/decisions/0009-committed-tiles.md),
+[ADR 0010](docs/decisions/0010-hidden-share-setting.md)).
 
-By default a tile is proven when its own hash wins. With `committed_tiles =
-true` in the settings file, the prover commits to every tile's hash, and a
-hash of the commitment picks the tiles it has to open
-([ADR 0009](docs/decisions/0009-committed-tiles.md)). Only the CPU prover
-commits tiles so far: `python -m pouw prove --commit-tiles`.
+To run this way, set `committed_tiles = true` in the settings file. The CPU
+prover commits with `python -m pouw prove --commit-tiles`. On a GPU,
+[`patches/0008` to `0010`](patches/README.md) make the plugin write every
+tile's hash at small batch sizes and in vLLM's default mode. The script that
+builds the commitments from those hashes and opens the picks ran with the
+sessions under "Results" and is not in this repository yet.
+
+Without the setting, the verifier runs upstream's lottery: a tile is proven
+only when its own hash falls below a target, and the number of such tiles
+estimates the work. The lottery is to be removed. "Cheats" and the results
+after "Committed tiles on an H100" were measured with it, and the
+[decision records](docs/decisions/) give the reasoning behind its checks.
 
 ## Supported models
 
@@ -195,6 +212,55 @@ whole matrix ([ADR 0008](docs/decisions/0008-tensor-parallel-shards.md)).
 With Llama 3.1 8B split across two H100s, all 110 proofs passed.
 
 ## Results
+
+### Committed tiles on an H100
+
+Measured on rented NVIDIA H100s on 2026-12-21 and 2026-12-22, serving
+`unsloth/Meta-Llama-3.1-8B-Instruct` with the plugin patched by `0008` to
+`0010`. The commitments used the default `max_hidden_share`, and a longer
+`max_job_age_s` than the default, because the session's script committed
+minutes after each job. Most loads ran once or twice, and numbers are
+comparable only within one figure.
+
+The verifier recomputed 30,864 picked tiles from commitments under four
+loads, and every hash matched the one the GPU committed.
+
+![Throughput by load](docs/figures/throughput.png)
+
+Serving with noisy multiplications was 1.2 times slower than the bf16
+checkpoint with full batches, and 2.7 times slower when the GPU mostly
+generated tokens for a few requests. The plugin's fp8 weights alone are
+faster than bf16, the gray part of each bar, so against them the slowdown
+was 1.6 to 3.1 times. Hashing and adding noise cost a fixed time for each
+multiplication, which a small batch spreads over less work. All three ran
+in vLLM's default mode on one machine.
+
+![Coverage by load](docs/figures/coverage.png)
+
+Coverage is the share of a model's multiply-adds that ran the noisy
+multiplication. It was 92% to 96% under every load. The rest is the
+lm_head, the output layer that scores every token of the vocabulary, and
+attention, which multiplies activations by each other and uses no weights.
+Attention's share grows with the length of the context. Coverage was
+measured in eager mode on 2026-12-21; no default-mode run logged it.
+
+![Noise overhead per layer](docs/figures/noise-overhead.png)
+
+The time of one layer's four noisy multiplications against plain ones on the
+same fp8 weights, run outside vLLM. Upstream's plugin, "Original plugin" in
+the figure, starts each of a multiplication's four kernels from Python, a
+fixed delay that made a layer 14 times as slow as plain at 64 rows. `0008`
+records the kernels in a CUDA graph and replays them, which took 3.5 times
+as long as plain. At 8,192 rows the two took 1.4 and 1.3 times as long.
+
+![Verifier cost by proven share](docs/figures/verifier-cost.png)
+
+The proven share is one minus `max_hidden_share`. The number of picks
+follows from it, and recomputing a tile took the verifier 74 ms on one CPU
+core. At the default of 99%, a commitment's 4,414 picks take about 5.4
+minutes of one core, and the checks run in parallel across cores.
+
+### Lottery proofs
 
 Measured on rented NVIDIA H100s on 2026-12-03, in two sessions, serving
 `unsloth/Meta-Llama-3.1-8B-Instruct` with upstream's fp8 plugin unless a row
