@@ -6,6 +6,10 @@ of useful work (PoUW)** scheme: while the GPU serves the model, it emits
 small proofs, and each accepted proof stands for a known amount of
 multiplication.
 
+> This branch previews v0.2.0, which is still in review and pinned to
+> upstream's open fp8 pull request. The last release is
+> [v0.1.0](https://github.com/pacifai/pouw/tree/v0.1.0).
+
 The proof scheme is from
 [Proofs of Useful Work from Arbitrary Matrix Multiplication](https://arxiv.org/abs/2504.09971).
 The GPU side, a [vLLM](https://github.com/vllm-project/vllm) plugin with its
