@@ -111,8 +111,8 @@ class TileCommitter:
         self.message = JobMessage.from_dict(job)
         self.picks = picks
 
-    def prove(self, A: EncodedMatrix, B: EncodedMatrix) -> dict:
-        """Commits to every tile of A·Bᵀ and opens each pick. Returns the counts and the bytes held until then."""
+    def commitment(self, A: EncodedMatrix, B: EncodedMatrix) -> tuple[Commitment, dict, list[dict]]:
+        """Every tile of A·Bᵀ committed: the commitment, its commitTiles params, and each pick's openTile params."""
         header = self.message.header
         product = CommittedProduct(header, self.message.listed_weights_keys(), A, B)
         proofs = [product.proof(row, col) for row, col in product.tile_corners()]
@@ -122,7 +122,6 @@ class TileCommitter:
         assert [claim.corner(i) for i in range(claim.tiles)] == product.tile_corners()
         commitment = Commitment(header, tree.root, (claim,))
         commit = {"mining_job": self.job, "root": tree.root.hex(), "products": [claim.to_dict()]}
-        answer = self.client.call(CommitmentCall.COMMIT, commit)
         openings = [
             {
                 "commitment": commitment.digest().hex(),
@@ -132,15 +131,26 @@ class TileCommitter:
             }
             for index in sorted(set(commitment.picks(self.picks)))
         ]
+        return commitment, commit, openings
+
+    def prove(self, A: EncodedMatrix, B: EncodedMatrix) -> dict:
+        """Commits to every tile of A·Bᵀ and opens each pick. Returns the counts and the bytes held until then."""
+        commitment, commit, openings = self.commitment(A, B)
+        answer = self.client.call(CommitmentCall.COMMIT, commit)
         results = self.client.call_each(CommitmentCall.OPEN, openings)
         return {
             "committed": answer["accepted"],
             "reason": answer["reason"],
-            "tiles": len(proofs),
+            "tiles": commitment.tiles,
             "picked": len(results),
             "opened": sum(r["accepted"] for r in results),
-            "held_bytes": len(proofs) * HASH_BYTES + A.codes.nbytes + A.scales.nbytes,
+            "held_bytes": _held_bytes(commitment, A),
         }
+
+
+def _held_bytes(commitment: Commitment, A: EncodedMatrix) -> int:
+    """What the prover holds until it opens the picks: every tile's hash, and the activations."""
+    return commitment.tiles * HASH_BYTES + A.codes.nbytes + A.scales.nbytes
 
 
 def run(
