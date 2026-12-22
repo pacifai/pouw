@@ -14,6 +14,7 @@ it, and the old one says so at the top.
 | [0003](0003-check-every-weight.md) | Merkle root check on every declared weight matrix | It shows the GPU used the declared weights, every byte of them |
 | [0004](0004-estimate-work-from-wins.md) | Work estimate from accepted proofs (superseded) | It turns proofs into an amount of work that can be compared with a GPU's capacity |
 | [0005](0005-gpu-id-in-the-job.md) | Self-reported GPU ID in each job | It credits work to one GPU, with a known gap until the ID is signed |
+| [0011](0011-transcripts-with-signed-jobs-and-timestamps.md) | Transcripts checked from a file, with signed jobs and timestamps | It lets a verifier check committed tiles long after, with nothing but a file and the beacon's public key |
 | [0010](0010-hidden-share-setting.md) | Settings name a trade-off between overhead and security | The config file is read for the trade-offs, so committed tiles take the share of false work to bound, and the picks follow |
 | [0009](0009-committed-tiles.md) | Committed tiles, picked by the commitment's hash | It bounds the false work a prover can claim with no round trip, at the cost of more opened tiles |
 | [0008](0008-tensor-parallel-shards.md) | A declared shard for each tensor-parallel GPU | It lets a model larger than one GPU earn proofs |
