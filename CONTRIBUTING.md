@@ -29,6 +29,7 @@ them.
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
 | `src/pouw/verifier/commitments.py` | Committed tiles: commitments, the picks their hashes make, and openings of picked tiles |
 | `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
+| `src/pouw/transcript.py` | The transcript: a prover's commitments and openings as lines of a file, written and read |
 | `src/pouw/beacon/signatures.py` | The beacon's key, what its signatures on a job and on a timestamp cover, and the public key that checks them |
 | `src/pouw/beacon/service.py` | Answers job requests with signed jobs, and timestamps the digests of commitments |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
