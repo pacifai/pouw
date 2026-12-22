@@ -124,14 +124,15 @@ default, which takes 4,414 picks for each commitment
 ([ADR 0009](docs/decisions/0009-committed-tiles.md),
 [ADR 0010](docs/decisions/0010-hidden-share-setting.md)).
 
-To run this way, set `committed_tiles = true` in the settings file. The CPU
-prover commits with `python -m pouw prove --commit-tiles`. On a GPU,
+The verifier runs this way by default (`committed_tiles` in the settings
+file). The CPU prover commits with `python -m pouw prove --commit-tiles`. On a GPU,
 [`patches/0008` to `0010`](patches/README.md) make the plugin write every
 tile's hash at small batch sizes and in vLLM's default mode. The script that
 builds the commitments from those hashes and opens the picks ran with the
 sessions under "Results" and is not in this repository yet.
 
-Without the setting, the verifier runs upstream's lottery: a tile is proven
+With `committed_tiles = false`, the verifier runs upstream's lottery, as
+`scripts/run_e2e.sh` does: a tile is proven
 only when its own hash falls below a target, and the number of such tiles
 estimates the work. The lottery is to be removed. "Cheats" and the results
 after "Committed tiles on an H100" were measured with it, and the
