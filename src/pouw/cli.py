@@ -71,8 +71,13 @@ def beacon(args: argparse.Namespace) -> None:
 
 def prove(args: argparse.Namespace) -> None:
     settings = ProtocolSettings.load(args.settings)
+    if args.transcript and not args.commit_tiles:
+        raise SystemExit("--transcript takes committed tiles; pass --commit-tiles")
     picks = picks_for(settings.max_hidden_share) if args.commit_tiles else None
-    cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks)
+    transcript = _ready(args.transcript)
+    cpu_prover.run(
+        args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks, transcript
+    )
 
 
 def relay(args: argparse.Namespace) -> None:
@@ -214,6 +219,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--proofs", type=int, default=3, help="winning tiles to send")
     c.add_argument("--gpu-id", help="GPU ID to send with each job request")
     c.add_argument("--commit-tiles", action="store_true", help="commit to every tile and open the picked ones")
+    c.add_argument(
+        "--transcript",
+        type=Path,
+        help="with --commit-tiles: append the commitments and openings to this file, and ask the socket's beacon "
+        "for jobs and timestamps",
+    )
     _add_settings(c)
 
     c = commands.add_parser("relay", help="pass calls to the verifier, and send cheated copies of real proofs")
