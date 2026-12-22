@@ -12,7 +12,7 @@ Work that wasn't noisy gets one reason:
 
 | Reason | Work |
 |---|---|
-| format | The lm_head, which the plugin doesn't prove |
+| skipped_layer | The lm_head, a weight multiplication the plugin runs without noise |
 | attention | Products of activations with activations: query-key scores and the value sum |
 | cuda_graph | Linear layers in a forward pass replayed from a CUDA graph |
 | a plugin reason | Linear calls the plugin logged as plain, such as small_batch or admission_closed |
@@ -151,7 +151,7 @@ class RunCoverage:
                     self.tallies[op].reasons["cuda_graph"] += macs
             lm_head = s["reqs"] * math.prod(self.model.nk("lm_head"))
             self.tallies["lm_head"].total += lm_head
-            self.tallies["lm_head"].reasons["format"] += lm_head
+            self.tallies["lm_head"].reasons["skipped_layer"] += lm_head
             attention = s["pairs"] * self.model.attention_per_pair()
             self.tallies["attention"].total += attention
             self.tallies["attention"].reasons["attention"] += attention
