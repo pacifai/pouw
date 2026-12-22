@@ -2,6 +2,8 @@
 
 The [H100 A/B/C benchmark](HOPPER.md) separately measures the cost and
 bitwise effects of recording intermediate accumulators on the GPU.
+The [attested inference plan](ATTESTED_PLAN.md) includes offline schedule
+checks and the historical BF16 throughput reference for a proposed H100 test.
 The [rank-32 benchmark](RANK32.md) changes both operands and measures
 the accuracy and time cost of adding and correcting noise with hashing off.
 The [arithmetic results](ARITHMETIC_RESULTS.md) explain which assumptions
