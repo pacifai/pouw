@@ -29,6 +29,8 @@ them.
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
 | `src/pouw/verifier/commitments.py` | Committed tiles: commitments, the picks their hashes make, and openings of picked tiles |
 | `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
+| `src/pouw/beacon/signatures.py` | The beacon's key, what its signatures on a job and on a timestamp cover, and the public key that checks them |
+| `src/pouw/beacon/service.py` | Answers job requests with signed jobs, and timestamps the digests of commitments |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
 | `src/pouw/prover/cpu_prover.py` | The CPU prover, for the tests and local runs. The GPU prover is upstream's vLLM plugin |
 | `src/pouw/cheats/` | One class per cheat, and the relay that sends them |
@@ -46,6 +48,7 @@ them.
 | Command | Action |
 |---|---|
 | `verify` | Issue jobs and check every proof |
+| `beacon` | Issue signed jobs and timestamp commitments, with no verifier |
 | `prove` | Send proofs from the CPU prover |
 | `relay` | Pass calls to the verifier, and send cheated copies of real proofs |
 | `session` | Check recorded runs again and write the session file |
