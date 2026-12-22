@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .beacon.service import BeaconService
-from .beacon.signatures import BeaconKey
+from .beacon.signatures import BeaconKey, BeaconPublicKey
 from .cheats import all_cheats, load_matrix
 from .cheats.relay import Relay
 from .json_rpc import DEFAULT_SOCKET, stop_server
@@ -26,10 +26,12 @@ from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
 from .setup.protocol_settings import MODEL_TABLE, ProtocolSettings
 from .verifier import summary
+from .verifier import transcript as transcript_check
 from .verifier.checks import Verifier
 from .verifier.commitments import CommittedTilesVerifier, picks_for
 from .verifier.jobs import JobIssuer
 from .verifier.service import VerifierService
+from .verifier.transcript import TranscriptVerifier
 
 VERIFIER_SOCKET = "/tmp/verifier.sock"
 # The smallest matrix in a Llama 3.1 8B layer, so the relay hashes little per cheat.
@@ -78,6 +80,14 @@ def prove(args: argparse.Namespace) -> None:
     cpu_prover.run(
         args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks, transcript
     )
+
+
+def check_transcript(args: argparse.Namespace) -> None:
+    settings = ProtocolSettings.load(args.settings)
+    weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
+    beacon_key = BeaconPublicKey(bytes.fromhex(args.beacon_key))
+    verifier = TranscriptVerifier(_issuer(settings), weights, beacon_key, picks_for(settings.max_hidden_share))
+    transcript_check.check(args.transcript, VerifierService(verifier, _ready(args.log)))
 
 
 def relay(args: argparse.Namespace) -> None:
@@ -226,6 +236,14 @@ def parser() -> argparse.ArgumentParser:
         "for jobs and timestamps",
     )
     _add_settings(c)
+
+    c = commands.add_parser("check-transcript", help="check a transcript's commitments and openings, long after")
+    c.set_defaults(run=check_transcript)
+    c.add_argument("transcript", type=Path, help="file that prove --transcript wrote")
+    c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
+    c.add_argument("--beacon-key", required=True, help="the beacon's public key, in hex, as the beacon prints it")
+    _add_settings(c)
+    c.add_argument("--log", type=Path, help="append one JSON line per verdict, for summarize")
 
     c = commands.add_parser("relay", help="pass calls to the verifier, and send cheated copies of real proofs")
     c.set_defaults(run=relay)

@@ -165,9 +165,9 @@ Unchanged:
   Nothing on the socket says who sent it, so a flood of them, or of
   commitments up to the cap, can keep an honest prover's openings out.
 - The verifier has to be reachable while the job is kept, as in the dynamic
-  mode. Checking a commitment from a file long after, with no verifier
-  online when it was made, needs jobs from a public source of randomness
-  and is not built.
+  mode. [ADR 0011](0011-transcripts-with-signed-jobs-and-timestamps.md)
+  checks a commitment from a file long after, with no verifier online when
+  it was made.
 - The default job times, 15 s of maximum age and 60 s kept, are far too
   short for a commitment of 4,414 openings. The mode needs longer jobs, and
   no setting for them has been tried. By arithmetic from an H100's measured
