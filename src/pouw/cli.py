@@ -11,6 +11,8 @@ import tomllib
 from dataclasses import asdict
 from pathlib import Path
 
+from .beacon.service import BeaconService
+from .beacon.signatures import BeaconKey
 from .cheats import all_cheats, load_matrix
 from .cheats.relay import Relay
 from .json_rpc import DEFAULT_SOCKET, stop_server
@@ -36,14 +38,13 @@ LOCALHOST = "127.0.0.1"
 
 
 def verify(args: argparse.Namespace) -> None:
-    if args.tcp and not args.allow_remote and not _is_loopback(args.tcp[0]):
-        raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
+    _refuse_remote(args)
     settings = ProtocolSettings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
-    issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
+    issuer = _issuer(settings)
     if settings.committed_tiles:
         picks = picks_for(settings.max_hidden_share)
         verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, picks)
@@ -57,6 +58,14 @@ def verify(args: argparse.Namespace) -> None:
         f"declared matrices: {len(weights.matrices)}; target bits {target.bits:#010x}; GPU attribution {attribution}",
         flush=True,
     )
+    _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
+
+
+def beacon(args: argparse.Namespace) -> None:
+    _refuse_remote(args)
+    key = BeaconKey.load(_ready(args.key))
+    print(f"public key: {key.public.raw.hex()}", flush=True)
+    service = BeaconService(_issuer(ProtocolSettings.load(args.settings)), key)
     _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
 
 
@@ -120,6 +129,17 @@ def changed_model(args: argparse.Namespace) -> None:
     print(f"changed one weight in each of {changed_copy.write(args.src, args.dst)} declared matrices")
 
 
+def _issuer(settings: ProtocolSettings) -> JobIssuer:
+    return JobIssuer(
+        settings.target(), settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s
+    )
+
+
+def _refuse_remote(args: argparse.Namespace) -> None:
+    if args.tcp and not args.allow_remote and not _is_loopback(args.tcp[0]):
+        raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
+
+
 def _ready(path: Path | None) -> Path | None:
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +177,10 @@ def _add_address(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_allow_remote(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--allow-remote", action="store_true", help="let --tcp listen on an address other hosts can reach")
+
+
 def _add_settings(p: argparse.ArgumentParser) -> None:
     p.add_argument("--settings", type=Path, help="config file, as pouw.toml; keys listed in CONTRIBUTING.md")
 
@@ -169,10 +193,17 @@ def parser() -> argparse.ArgumentParser:
     c.set_defaults(run=verify)
     c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
     _add_address(c)
-    c.add_argument("--allow-remote", action="store_true", help="let --tcp listen on an address other hosts can reach")
+    _add_allow_remote(c)
     _add_settings(c)
     c.add_argument("--log", type=Path, help="append one JSON line per verdict")
     c.add_argument("--record", type=Path, help="record every job and proof, for the session file")
+
+    c = commands.add_parser("beacon", help="issue signed jobs and timestamp commitments, with no verifier")
+    c.set_defaults(run=beacon)
+    c.add_argument("--key", type=Path, required=True, help="file of the beacon's private key, made if missing")
+    _add_address(c)
+    _add_allow_remote(c)
+    _add_settings(c)
 
     c = commands.add_parser("prove", help="send proofs from the CPU prover")
     c.set_defaults(run=prove)
