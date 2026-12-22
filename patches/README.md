@@ -145,6 +145,25 @@ one Llama 3.1 8B layer took 5.35 ms launched from Python at 8,192 rows and
 4.17 ms replayed, and 3.01 ms against 1.29 ms at 2,048 rows. A replay gave
 the same output, bit for bit, as the launch.
 
+## 0009-write-tile-hashes.patch
+
+Lets the multiply kernel write the hash of every tile of its output. It is
+off by default; set `MINER_WRITE_TILE_HASHES=1` to enable it. Upstream's
+kernel hashes each 4 x 64 tile, compares the hash with the lottery target,
+and publishes one winner. With the setting, the kernel stores each tile's
+32-byte hash, row by row, in a buffer the caller passes as `digests`, and
+publishes no winner, so the plugin sends no lottery proofs. A prover that
+commits to its tiles needs every hash. The multiplication's result is
+unchanged. The patch builds on 0008, whose buffers hold the hashes.
+
+The patch changes the kernel for Hopper GPUs only, and nothing in this
+repository reads the buffer yet.
+
+On one H100 on 2026-12-21, the four multiplications of one layer took
+4.16 ms with the hashes written and 4.17 ms with upstream's kernel at 8,192
+rows. Under four loads, the verifier recomputed 30,864 tiles picked from
+commitments over the written hashes, and every hash matched.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at
