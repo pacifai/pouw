@@ -85,7 +85,7 @@ def test_work_is_split_by_the_plugins_reasons(tmp_path):
     assert r["ops"]["gate_up_proj"]["proven_share"] * total == 1000
     assert r["ops"]["gate_up_proj"]["proofs"] == 1
     assert r["ops"]["lm_head"]["macs"] == (2 + 1 + 1) * 100 * 64
-    assert r["ops"]["lm_head"]["uncovered_share"] == {"format": r["ops"]["lm_head"]["share"]}
+    assert r["ops"]["lm_head"]["uncovered_share"] == {"skipped_layer": r["ops"]["lm_head"]["share"]}
     assert r["ops"]["attention"]["macs"] == 10 * 2 * 4 * 16 * 2
     assert r["rejected_by_check"] == {"on_time": 1}
     assert r["winners"] == {"sent": 3, "dropped_by_acceptance_rule": 1, "stale": 0}
