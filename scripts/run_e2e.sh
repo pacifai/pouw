@@ -104,7 +104,7 @@ pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; }
 trap cleanup EXIT
 
-replaced=()
+replaced=(--set "committed_tiles=false")
 [ -n "$WIN" ] && replaced+=(--set "win_probability=$WIN")
 [ -n "$MAX_AGE" ] && replaced+=(--set "max_job_age_s=$MAX_AGE")
 [ -n "$KEY_INTERVAL" ] && replaced+=(--set "weights_key_interval_s=$KEY_INTERVAL")
