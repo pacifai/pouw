@@ -23,7 +23,7 @@ from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import accumulate
 
 from blake3 import blake3
@@ -91,7 +91,7 @@ class ProductClaim:
         if not all(type(size) is int and 0 < size <= MAX_ROWS for size in (m, n, k)):
             raise ValueError("sizes out of range")
         a_roots, b_roots = (tuple(bytes.fromhex(root) for root in claim[name]) for name in ("a_roots", "b_roots"))
-        if [len(root) for root in (*a_roots, *b_roots)] != [HASH_BYTES] * 4:
+        if [[len(root) for root in roots] for roots in (a_roots, b_roots)] != [[HASH_BYTES] * 2] * 2:
             raise ValueError("each matrix has two 32-byte roots")
         return cls(m, n, k, a_roots, b_roots, WeightsKey(base64.b64decode(claim["weights_key"], validate=True)))
 
@@ -322,7 +322,7 @@ class CommittedTilesVerifier(Verifier):
         if encoded is None:
             return params.get("plain_proof")
         product, _, col = opened.commitment.tile(index)
-        tree = self.weights.tree(product.weights_key, opened.weights[product])
+        tree = partial(self.weights.tree, product.weights_key, opened.weights[product])
         try:
             return Proof.decode_with_weight_rows(encoded, tree, range(col, col + GPU_TILE.cols)).encode()
         except (ValueError, TypeError) as e:
