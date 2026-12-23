@@ -402,6 +402,18 @@ def test_malformed_commitment_is_refused(verifier, params):
     assert not verdict.accepted and verdict.check in ("issued_job", "committed_tiles")
 
 
+def test_claim_whose_roots_are_not_two_for_each_matrix_is_refused(verifier):
+    job, _, hashes, claim = _tiles(verifier, verifier.weights.matrices[NAME])
+    uneven = {
+        **claim.to_dict(),
+        "a_roots": [claim.a_roots[0].hex()],
+        "b_roots": [r.hex() for r in claim.a_roots[1:] + claim.b_roots],
+    }
+    params = {"mining_job": job.message().to_dict(), "root": HashTree(hashes).root.hex(), "products": [uneven]}
+    verdict = verifier.commit(params)
+    assert not verdict.accepted and verdict.check == "committed_tiles"
+
+
 def test_winning_proof_is_refused_when_tiles_are_committed(verifier):
     job = verifier.issuer.current()
     proof, _ = prove(job.header, job.weights_keys, random_activations(M, K, seed=7), verifier.weights.matrices[NAME])

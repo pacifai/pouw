@@ -91,7 +91,7 @@ class ProductClaim:
         if not all(type(size) is int and 0 < size <= MAX_ROWS for size in (m, n, k)):
             raise ValueError("sizes out of range")
         a_roots, b_roots = (tuple(bytes.fromhex(root) for root in claim[name]) for name in ("a_roots", "b_roots"))
-        if [len(root) for root in (*a_roots, *b_roots)] != [HASH_BYTES] * 4:
+        if [[len(root) for root in roots] for roots in (a_roots, b_roots)] != [[HASH_BYTES] * 2] * 2:
             raise ValueError("each matrix has two 32-byte roots")
         return cls(m, n, k, a_roots, b_roots, WeightsKey(base64.b64decode(claim["weights_key"], validate=True)))
 
