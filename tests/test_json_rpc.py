@@ -222,3 +222,19 @@ def test_client_that_stops_reading_holds_no_worker_thread(tmp_path, monkeypatch)
             client.close()
     finally:
         stop_server(server)
+
+
+def test_error_answer_repeats_little_of_a_long_request(tmp_path):
+    def dispatch(method, params, received):
+        raise ValueError(f"Method {method} not found")
+
+    sock = str(tmp_path / "rpc.sock")
+    server = start_server(lambda r, w: answer(r, w, dispatch), sock)
+    try:
+        client = RpcClient(sock)
+        with pytest.raises(RuntimeError) as error:
+            client.call("m" * (1 << 20))
+        assert len(str(error.value)) == json_rpc.MAX_ERROR_CHARS
+        client.close()
+    finally:
+        stop_server(server)

@@ -24,6 +24,8 @@ MAX_PARALLEL_CALLS = 8
 SEND_TIMEOUT_S = 30
 # The longest request id an answer repeats.
 MAX_ID_CHARS = 64
+# The longest error message an answer carries, since a message can repeat what the client sent.
+MAX_ERROR_CHARS = 256
 
 # Takes the method, its params, and the time the request arrived.
 Dispatch = Callable[[str, dict, float], object]
@@ -98,7 +100,7 @@ def answer(rfile: BinaryIO, wfile: BinaryIO, dispatch: Dispatch, parallel: froze
                 method = request.get("method")
             except Exception as e:
                 calls.finish()
-                calls.respond({"error": {"code": -32000, "message": str(e)}}, None)
+                calls.respond({"error": {"code": -32000, "message": str(e)[:MAX_ERROR_CHARS]}}, None)
                 continue
             if isinstance(method, str) and method in parallel:
                 calls.start(request, received)
@@ -157,7 +159,7 @@ class _ParallelCalls:
         try:
             return {"result": self._dispatch(request["method"], request.get("params") or {}, received)}
         except BaseException as e:  # a worker thread has nowhere to raise to, and the client waits for an answer
-            return {"error": {"code": -32000, "message": str(e)}}
+            return {"error": {"code": -32000, "message": str(e)[:MAX_ERROR_CHARS]}}
 
     def _write_answers(self) -> None:
         """Writes the worker threads' answers on the connection's own thread, so that a client that
