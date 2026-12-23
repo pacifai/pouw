@@ -28,7 +28,11 @@ them.
 | `src/pouw/verifier/checks.py` | The five checks, and the work an accepted proof stands for |
 | `src/pouw/verifier/service.py` | Answers the plugin's calls, and logs each verdict |
 | `src/pouw/verifier/commitments.py` | Committed tiles: commitments, the picks their hashes make, and openings of picked tiles |
+| `src/pouw/verifier/transcript.py` | Checks a transcript's commitments and openings, with the beacon's signatures in place of a clock |
 | `src/pouw/hash_tree.py` | The Merkle tree over a job's tile hashes |
+| `src/pouw/transcript.py` | The transcript: a prover's commitments and openings as lines of a file, written and read |
+| `src/pouw/beacon/signatures.py` | The beacon's key, what its signatures on a job and on a timestamp cover, and the public key that checks them |
+| `src/pouw/beacon/service.py` | Answers job requests with signed jobs, and timestamps the digests of commitments |
 | `src/pouw/verifier/summary.py` | Verdict counts and estimated work from a verifier log |
 | `src/pouw/prover/cpu_prover.py` | The CPU prover, for the tests and local runs. The GPU prover is upstream's vLLM plugin |
 | `src/pouw/cheats/` | One class per cheat, and the relay that sends them |
@@ -46,7 +50,9 @@ them.
 | Command | Action |
 |---|---|
 | `verify` | Issue jobs and check every proof |
+| `beacon` | Issue signed jobs and timestamp commitments, with no verifier |
 | `prove` | Send proofs from the CPU prover |
+| `check-transcript` | Check a transcript's commitments and openings, long after the prover wrote it |
 | `relay` | Pass calls to the verifier, and send cheated copies of real proofs |
 | `session` | Check recorded runs again and write the session file |
 | `summarize` | Count a verifier log's verdicts and the work they imply |
@@ -58,7 +64,8 @@ them.
 `python -m pouw <command> --help` lists each command's options. `verify` and
 `relay` read the protocol settings from one TOML file, passed with
 `--settings`, so the relay's late cheat waits for the maximum age the verifier
-enforces. `pouw.toml` at the repository's root is that file with every
+enforces. `beacon` and `check-transcript` read it too, and a transcript
+checks only against the target its beacon used. `pouw.toml` at the repository's root is that file with every
 default, and the scripts read it unless `CONFIG` names another. A key left
 out keeps its default:
 
@@ -71,7 +78,7 @@ out keeps its default:
 | `weights_key_interval_s` | `300.0` | Seconds between new weights keys, which seed the weight side's noise |
 | `attribute_gpus` | `false` | Give each self-reported GPU ID its own jobs |
 | `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |
-| `committed_tiles` | `false` | Have the prover commit to every tile's hash, and the commitment's hash pick the tiles to open |
+| `committed_tiles` | `true` | Have the prover commit to every tile's hash, and the commitment's hash pick the tiles to open |
 | `max_hidden_share` | `0.01` | With committed tiles: the largest share of a commitment's work that could be false and go uncaught. It sets the tiles a commitment opens, 4,414 at the default ([ADR 0010](docs/decisions/0010-hidden-share-setting.md)) |
 
 The file's `[model]` table names the checkpoint that `setup_pod.sh` downloads
@@ -98,6 +105,17 @@ mkdir -p runs && echo "win_probability = 0.02" > runs/local.toml
 python -m pouw verify --weights data/llama-sample.safetensors --settings runs/local.toml --log runs/local.jsonl &
 python -m pouw prove --weights data/llama-sample.safetensors \
   --matrix model.layers.0.self_attn.o_proj.weight --proofs 3
+```
+
+To write a transcript with only the beacon running, and check it afterward:
+
+```bash
+python -m pouw beacon --key runs/beacon.key --settings runs/local.toml &   # prints its public key
+python -m pouw prove --weights data/llama-sample.safetensors --settings runs/local.toml \
+  --matrix model.layers.0.self_attn.o_proj.weight --proofs 1 --commit-tiles --transcript runs/transcript.jsonl
+python -m pouw check-transcript runs/transcript.jsonl --weights data/llama-sample.safetensors \
+  --settings runs/local.toml --beacon-key <public key> --log runs/transcript-log.jsonl
+python -m pouw summarize runs/transcript-log.jsonl
 ```
 
 ### GPU

@@ -52,6 +52,9 @@ PICK_BYTES = 16
 COMMITMENT, PICK = b"pouw tile commitment", b"pouw tile pick"
 # The openTile field for a proof encoded with the weight matrix's rows left out.
 WITHOUT_WEIGHT_ROWS = "proof_without_weight_rows"
+# The openTile field for the leaf a prover committed for a tile that has no hash. A GPU prover hashes
+# every tile before it can know which ones upstream's acceptance rule rejects.
+COMMITTED_LEAF = "leaf"
 
 
 def picks_for(hidden_share: float) -> int:
@@ -244,7 +247,7 @@ class CommittedTilesVerifier(Verifier):
             opened, index = self._picked_tile(s, params)
             self._check_proof_decodes(s, self._whole_proof(opened, index, params))
             self._check_gpu_format(s)
-            self._check_committed_tile(s, opened, index, params.get("path"))
+            self._check_committed_tile(s, opened, index, params.get("path"), params.get(COMMITTED_LEAF))
             self._claim_pick(s, opened, index)
         except Rejection as r:
             return s.verdict.reject(r.check, r.reason)
@@ -325,7 +328,9 @@ class CommittedTilesVerifier(Verifier):
         except (ValueError, TypeError) as e:
             raise Rejection("valid_proof", f"malformed proof: {e}") from e
 
-    def _check_committed_tile(self, s: Submission, opened: OpenCommitment, index: int, path: object) -> None:
+    def _check_committed_tile(
+        self, s: Submission, opened: OpenCommitment, index: int, path: object, committed_leaf: object = None
+    ) -> None:
         commitment = opened.commitment
         product, row, col = commitment.tile(index)
         proof, v = s.proof, s.verdict
@@ -343,9 +348,11 @@ class CommittedTilesVerifier(Verifier):
             raise Rejection("valid_proof", f"proof verification failed: {problem}")
         try:
             siblings = [bytes.fromhex(sibling) for sibling in path]
+            # A tile without a hash earns nothing whatever its leaf holds, so the prover may name the leaf.
+            no_hash = NO_HASH if committed_leaf is None else bytes.fromhex(committed_leaf)
         except (ValueError, TypeError) as e:
             raise Rejection("committed_tiles", "malformed path") from e
-        if HashTree.root_of(tile_hash or NO_HASH, index, commitment.tiles, siblings) != commitment.root:
+        if HashTree.root_of(tile_hash or no_hash, index, commitment.tiles, siblings) != commitment.root:
             raise Rejection("committed_tiles", "the tile's hash is not the committed one")
         v.weight = opened.weights[product]
         v.hashed = tile_hash is not None

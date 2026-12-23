@@ -122,6 +122,67 @@ On a ten-core laptop, 32 checks of a 4,096-wide tile took 1.4 s on one thread
 and on eight without the patch. With it they took 0.71 s on two threads,
 0.36 s on four, and 0.25 s on eight.
 
+## 0008-replay-noisy-stages.patch
+
+Lets the vLLM plugin replay a noisy multiplication from a CUDA graph. It is
+off by default; set `MINER_GRAPH_REPLAY=1` to enable it. A noisy
+multiplication is four GPU kernels: encode the activations, hash them, add
+the noise, and multiply. Upstream launches the four from Python on every
+call. With the setting, the plugin's warm-up records them once per layer and
+batch size, over buffers that every layer with the same weight shape shares,
+and a serving call replays its recording with one call. A layer whose
+recording fails launches its kernels as upstream does.
+
+Upstream reserves GPU memory for one set of buffers per noisy call that can
+be in flight. Replayed calls share their buffers, so with the setting the
+plugin reserves one set per weight shape and batch size, when that is fewer.
+
+When `MINER_GRAPH_STATS` names a file, the plugin keeps a JSON count of the
+recorded graphs and of the replayed and launched calls in it.
+
+On one H100 on 2026-12-21, outside vLLM, the four weight multiplications of
+one Llama 3.1 8B layer took 5.35 ms launched from Python at 8,192 rows and
+4.17 ms replayed, and 3.01 ms against 1.29 ms at 2,048 rows. A replay gave
+the same output, bit for bit, as the launch.
+
+## 0009-write-tile-hashes.patch
+
+Lets the multiply kernel write the hash of every tile of its output. It is
+off by default; set `MINER_WRITE_TILE_HASHES=1` to enable it. Upstream's
+kernel hashes each 4 x 64 tile, compares the hash with the lottery target,
+and publishes one winner. With the setting, the kernel stores each tile's
+32-byte hash, row by row, in a buffer the caller passes as `digests`, and
+publishes no winner, so the plugin sends no lottery proofs. A prover that
+commits to its tiles needs every hash. The multiplication's result is
+unchanged. The patch builds on 0008, whose buffers hold the hashes.
+
+The patch changes the kernel for Hopper GPUs only, and nothing in this
+repository reads the buffer yet.
+
+On one H100 on 2026-12-21, the four multiplications of one layer took
+4.16 ms with the hashes written and 4.17 ms with upstream's kernel at 8,192
+rows. Under four loads, the verifier recomputed 30,864 tiles picked from
+commitments over the written hashes, and every hash matched.
+
+## 0010-run-noise-in-vllm-graphs.patch
+
+Lets the noisy multiplications run inside vLLM's own CUDA graphs. It is off
+by default; set `MINER_NOISE_IN_VLLM_GRAPHS=1` to enable it, and start vLLM
+without `--enforce-eager`. Upstream serves every multiplication plain while
+vLLM records a graph, so a step that vLLM replays is never noisy, and the
+plugin asks for eager mode. With the setting, vLLM's recording waits for the
+first job, and a multiplication it meets records its four kernels into
+vLLM's graph, over buffers of its own layer and batch size. A replay runs
+them with the job's keys as the GPU buffers hold them. The patch builds on
+0008.
+
+The counts file of 0008 gains the multiplications recorded noisy and plain.
+The log of 0003 doesn't see replayed calls.
+
+On one H100 on 2026-12-22, with 0009's hashes written, the verifier
+recomputed 3,709 picked tiles from multiplications that vLLM's graphs
+replayed, and every hash matched.
+
 ## Archived patches
 
 `patches/archive/` keeps a patch written for upstream's 7-bit plugin, at

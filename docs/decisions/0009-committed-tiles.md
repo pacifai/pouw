@@ -70,7 +70,9 @@ job's maximum age, because the job is part of the hash.
 
 A tile that upstream's acceptance rule rejects has no hash. It is committed
 as zeros and earns nothing, and a prover could also retry for picks that show
-few of them. `summarize` therefore credits each commitment its work less the
+few of them. A GPU prover hashes every tile before it can apply the rule, so
+`openTile` also takes the leaf the prover committed for such a tile, in a
+`leaf` field, and checks the path from it. The tile earns nothing either way. `summarize` therefore credits each commitment its work less the
 largest share of work, false or without a hash, that 2^64 tries could hide
 behind the picks the log shows. With no pick lacking a hash that is 1% at
 the default. With 1% of the picks lacking one it is 3.1%. A commitment with a
@@ -163,9 +165,9 @@ Unchanged:
   Nothing on the socket says who sent it, so a flood of them, or of
   commitments up to the cap, can keep an honest prover's openings out.
 - The verifier has to be reachable while the job is kept, as in the dynamic
-  mode. Checking a commitment from a file long after, with no verifier
-  online when it was made, needs jobs from a public source of randomness
-  and is not built.
+  mode. [ADR 0011](0011-transcripts-with-signed-jobs-and-timestamps.md)
+  checks a commitment from a file long after, with no verifier online when
+  it was made.
 - The default job times, 15 s of maximum age and 60 s kept, are far too
   short for a commitment of 4,414 openings. The mode needs longer jobs, and
   no setting for them has been tried. By arithmetic from an H100's measured

@@ -101,13 +101,15 @@ def _committed(verifier, B, leaves=None, seed=7, client=None, now=None):
     return client, {**verdict, "picked": picked}, proofs, tree
 
 
-def _open(client, verdict, proofs, tree, index, proof=None):
+def _open(client, verdict, proofs, tree, index, proof=None, leaf=None):
     params = {
         "commitment": verdict["commitment"],
         "index": index,
         "plain_proof": (proof or proofs[index]).encode(),
         "path": [sibling.hex() for sibling in tree.path(index)],
     }
+    if leaf is not None:
+        params["leaf"] = leaf.hex()
     return client.call(CommitmentCall.OPEN, params)
 
 
@@ -194,6 +196,21 @@ def test_commitment_retried_until_its_picks_miss_the_false_tiles_passes_and_earn
     client, verdict, proofs, tree = _committed(verifier, B, leaves)
     assert all(opening["accepted"] for opening in _open_all(client, verdict, proofs, tree))
     assert 0 < CommittedWork(client.log).credited() < verdict["work"] * (1 - len(false) / TILES)
+
+
+def test_tile_without_a_hash_opens_against_any_committed_leaf_and_earns_nothing(verifier, monkeypatch):
+    B = verifier.weights.matrices[NAME]
+    job, proofs, hashes, claim = _tiles(verifier, B)
+    made_up = [os.urandom(32) for _ in hashes]
+    monkeypatch.setattr(Proof, "tile_hash", lambda self, header: (None, ""))
+    client, verdict, proofs, tree = _committed(verifier, B, leaves=made_up)
+    first, second = verdict["picked"][:2]
+    assert _open(client, verdict, proofs, tree, first)["reason"] == "the tile's hash is not the committed one"
+    opened = _open(client, verdict, proofs, tree, first, leaf=made_up[first])
+    assert opened["accepted"] and opened["hashed"] is False
+    monkeypatch.undo()
+    refused = _open(client, verdict, proofs, tree, second, leaf=made_up[second])
+    assert refused["reason"] == "the tile's hash is not the committed one"
 
 
 def test_unopened_pick_credits_nothing_for_its_commitment_alone(verifier):

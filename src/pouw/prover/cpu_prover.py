@@ -18,9 +18,11 @@ from typing import Callable
 
 import numpy as np
 
+from ..beacon.service import BeaconCall
 from ..hash_tree import HashTree
 from ..json_rpc import RpcClient
 from ..setup.declared_weights import DeclaredWeights
+from ..transcript import TIMESTAMP, append
 from ..upstream import (
     GPU_FORMAT,
     CommittedProduct,
@@ -111,8 +113,8 @@ class TileCommitter:
         self.message = JobMessage.from_dict(job)
         self.picks = picks
 
-    def prove(self, A: EncodedMatrix, B: EncodedMatrix) -> dict:
-        """Commits to every tile of A·Bᵀ and opens each pick. Returns the counts and the bytes held until then."""
+    def commitment(self, A: EncodedMatrix, B: EncodedMatrix) -> tuple[Commitment, dict, list[dict]]:
+        """Every tile of A·Bᵀ committed: the commitment, its commitTiles params, and each pick's openTile params."""
         header = self.message.header
         product = CommittedProduct(header, self.message.listed_weights_keys(), A, B)
         proofs = [product.proof(row, col) for row, col in product.tile_corners()]
@@ -122,7 +124,6 @@ class TileCommitter:
         assert [claim.corner(i) for i in range(claim.tiles)] == product.tile_corners()
         commitment = Commitment(header, tree.root, (claim,))
         commit = {"mining_job": self.job, "root": tree.root.hex(), "products": [claim.to_dict()]}
-        answer = self.client.call(CommitmentCall.COMMIT, commit)
         openings = [
             {
                 "commitment": commitment.digest().hex(),
@@ -132,15 +133,36 @@ class TileCommitter:
             }
             for index in sorted(set(commitment.picks(self.picks)))
         ]
+        return commitment, commit, openings
+
+    def prove(self, A: EncodedMatrix, B: EncodedMatrix) -> dict:
+        """Commits to every tile of A·Bᵀ and opens each pick. Returns the counts and the bytes held until then."""
+        commitment, commit, openings = self.commitment(A, B)
+        answer = self.client.call(CommitmentCall.COMMIT, commit)
         results = self.client.call_each(CommitmentCall.OPEN, openings)
         return {
             "committed": answer["accepted"],
             "reason": answer["reason"],
-            "tiles": len(proofs),
+            "tiles": commitment.tiles,
             "picked": len(results),
             "opened": sum(r["accepted"] for r in results),
-            "held_bytes": len(proofs) * HASH_BYTES + A.codes.nbytes + A.scales.nbytes,
+            "held_bytes": _held_bytes(commitment, A),
         }
+
+    def record(self, A: EncodedMatrix, B: EncodedMatrix, transcript: Path) -> dict:
+        """Commits to every tile of A·Bᵀ in the transcript, with the beacon's timestamp, and opens each pick there."""
+        commitment, commit, openings = self.commitment(A, B)
+        commit[TIMESTAMP] = self.client.call(BeaconCall.TIMESTAMP, {"commitment": commitment.digest().hex()})
+        with transcript.open("a") as file:
+            append(file, CommitmentCall.COMMIT, commit)
+            for opening in openings:
+                append(file, CommitmentCall.OPEN, opening)
+        return {"tiles": commitment.tiles, "picked": len(openings), "held_bytes": _held_bytes(commitment, A)}
+
+
+def _held_bytes(commitment: Commitment, A: EncodedMatrix) -> int:
+    """What the prover holds until it opens the picks: every tile's hash, and the activations."""
+    return commitment.tiles * HASH_BYTES + A.codes.nbytes + A.scales.nbytes
 
 
 def run(
@@ -152,11 +174,14 @@ def run(
     socket_path: str | None = None,
     tcp: tuple[str, int] | None = None,
     commit_picks: int | None = None,
+    transcript: Path | None = None,
 ) -> None:
     """Asks the verifier for jobs, and sends it one proof per job, with random activations.
 
     With commit_picks, it commits to every tile of one multiplication per job
-    and opens the tiles that many draws pick.
+    and opens the tiles that many draws pick. With a transcript too, it asks a
+    beacon for the jobs and a timestamp of each commitment, and writes the
+    commitments and openings to the transcript.
     """
     B = DeclaredWeights.from_safetensors(weights).matrices[matrix]
     client = RpcClient(socket_path, tcp)
@@ -167,7 +192,9 @@ def run(
             started = time.time()
             A = random_activations(m, B.shape[1])
             if commit_picks:
-                print(json.dumps({"multiplication": i, **TileCommitter(client, job, commit_picks).prove(A, B)}))
+                committer = TileCommitter(client, job, commit_picks)
+                result = committer.record(A, B, transcript) if transcript else committer.prove(A, B)
+                print(json.dumps({"multiplication": i, **result}))
                 continue
             proof, tried = prove(message.header, message.listed_weights_keys(), A, B)
             if proof is None:

@@ -11,6 +11,8 @@ import tomllib
 from dataclasses import asdict
 from pathlib import Path
 
+from .beacon.service import BeaconService
+from .beacon.signatures import BeaconKey, BeaconPublicKey
 from .cheats import all_cheats, load_matrix
 from .cheats.relay import Relay
 from .json_rpc import DEFAULT_SOCKET, stop_server
@@ -24,10 +26,12 @@ from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
 from .setup.protocol_settings import MODEL_TABLE, ProtocolSettings
 from .verifier import summary
+from .verifier import transcript as transcript_check
 from .verifier.checks import Verifier
 from .verifier.commitments import CommittedTilesVerifier, picks_for
 from .verifier.jobs import JobIssuer
 from .verifier.service import VerifierService
+from .verifier.transcript import TranscriptVerifier
 
 VERIFIER_SOCKET = "/tmp/verifier.sock"
 # The smallest matrix in a Llama 3.1 8B layer, so the relay hashes little per cheat.
@@ -36,14 +40,13 @@ LOCALHOST = "127.0.0.1"
 
 
 def verify(args: argparse.Namespace) -> None:
-    if args.tcp and not args.allow_remote and not _is_loopback(args.tcp[0]):
-        raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
+    _refuse_remote(args)
     settings = ProtocolSettings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     target = settings.target()
-    issuer = JobIssuer(target, settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
+    issuer = _issuer(settings)
     if settings.committed_tiles:
         picks = picks_for(settings.max_hidden_share)
         verifier = CommittedTilesVerifier(issuer, weights, settings.attribute_gpus, picks)
@@ -60,10 +63,31 @@ def verify(args: argparse.Namespace) -> None:
     _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
 
 
+def beacon(args: argparse.Namespace) -> None:
+    _refuse_remote(args)
+    key = BeaconKey.load(_ready(args.key))
+    print(f"public key: {key.public.raw.hex()}", flush=True)
+    service = BeaconService(_issuer(ProtocolSettings.load(args.settings)), key)
+    _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
+
+
 def prove(args: argparse.Namespace) -> None:
     settings = ProtocolSettings.load(args.settings)
+    if args.transcript and not args.commit_tiles:
+        raise SystemExit("--transcript takes committed tiles; pass --commit-tiles")
     picks = picks_for(settings.max_hidden_share) if args.commit_tiles else None
-    cpu_prover.run(args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks)
+    transcript = _ready(args.transcript)
+    cpu_prover.run(
+        args.weights, args.matrix, args.proofs, args.m, args.gpu_id, args.socket, args.tcp, picks, transcript
+    )
+
+
+def check_transcript(args: argparse.Namespace) -> None:
+    settings = ProtocolSettings.load(args.settings)
+    weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
+    beacon_key = BeaconPublicKey(bytes.fromhex(args.beacon_key))
+    verifier = TranscriptVerifier(_issuer(settings), weights, beacon_key, picks_for(settings.max_hidden_share))
+    transcript_check.check(args.transcript, VerifierService(verifier, _ready(args.log)))
 
 
 def relay(args: argparse.Namespace) -> None:
@@ -120,6 +144,17 @@ def changed_model(args: argparse.Namespace) -> None:
     print(f"changed one weight in each of {changed_copy.write(args.src, args.dst)} declared matrices")
 
 
+def _issuer(settings: ProtocolSettings) -> JobIssuer:
+    return JobIssuer(
+        settings.target(), settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s
+    )
+
+
+def _refuse_remote(args: argparse.Namespace) -> None:
+    if args.tcp and not args.allow_remote and not _is_loopback(args.tcp[0]):
+        raise SystemExit(f"--tcp {args.tcp[0]} accepts connections from other hosts; pass --allow-remote to allow it")
+
+
 def _ready(path: Path | None) -> Path | None:
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +192,10 @@ def _add_address(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_allow_remote(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--allow-remote", action="store_true", help="let --tcp listen on an address other hosts can reach")
+
+
 def _add_settings(p: argparse.ArgumentParser) -> None:
     p.add_argument("--settings", type=Path, help="config file, as pouw.toml; keys listed in CONTRIBUTING.md")
 
@@ -169,10 +208,17 @@ def parser() -> argparse.ArgumentParser:
     c.set_defaults(run=verify)
     c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
     _add_address(c)
-    c.add_argument("--allow-remote", action="store_true", help="let --tcp listen on an address other hosts can reach")
+    _add_allow_remote(c)
     _add_settings(c)
     c.add_argument("--log", type=Path, help="append one JSON line per verdict")
     c.add_argument("--record", type=Path, help="record every job and proof, for the session file")
+
+    c = commands.add_parser("beacon", help="issue signed jobs and timestamp commitments, with no verifier")
+    c.set_defaults(run=beacon)
+    c.add_argument("--key", type=Path, required=True, help="file of the beacon's private key, made if missing")
+    _add_address(c)
+    _add_allow_remote(c)
+    _add_settings(c)
 
     c = commands.add_parser("prove", help="send proofs from the CPU prover")
     c.set_defaults(run=prove)
@@ -183,7 +229,21 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--proofs", type=int, default=3, help="winning tiles to send")
     c.add_argument("--gpu-id", help="GPU ID to send with each job request")
     c.add_argument("--commit-tiles", action="store_true", help="commit to every tile and open the picked ones")
+    c.add_argument(
+        "--transcript",
+        type=Path,
+        help="with --commit-tiles: append the commitments and openings to this file, and ask the socket's beacon "
+        "for jobs and timestamps",
+    )
     _add_settings(c)
+
+    c = commands.add_parser("check-transcript", help="check a transcript's commitments and openings, long after")
+    c.set_defaults(run=check_transcript)
+    c.add_argument("transcript", type=Path, help="file that prove --transcript wrote")
+    c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
+    c.add_argument("--beacon-key", required=True, help="the beacon's public key, in hex, as the beacon prints it")
+    _add_settings(c)
+    c.add_argument("--log", type=Path, help="append one JSON line per verdict, for summarize")
 
     c = commands.add_parser("relay", help="pass calls to the verifier, and send cheated copies of real proofs")
     c.set_defaults(run=relay)

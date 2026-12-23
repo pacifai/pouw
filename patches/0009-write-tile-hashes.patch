@@ -1,0 +1,166 @@
+diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
+index 221deb61..3a0fcb95 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
++++ b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
+@@ -1,5 +1,6 @@
+ """Functional host launch for fused GEMM, lottery, peel, and unscale."""
+ 
++import os
+ from dataclasses import dataclass
+ 
+ import cutlass.cute as cute
+@@ -343,6 +344,11 @@ def _payload_views(
+     )
+ 
+ 
++_WRITE_TILE_HASHES = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
++# A launch without a buffer of its own still stores every tile's hash, so it gets one to write to.
++_scratch_digests: dict = {}
++
++
+ def mixed_gemm(
+     a_prime: torch.Tensor,
+     b_prime: torch.Tensor,
+@@ -361,6 +367,7 @@ def mixed_gemm(
+     config: MixedGemmConfig | None = None,
+     layer_id: int = 0,
+     record_hits: bool = True,
++    digests: torch.Tensor | None = None,
+ ) -> None:
+     """Launch fused GEMM into caller-owned outputs.
+ 
+@@ -476,6 +483,16 @@ def mixed_gemm(
+         device=device,
+         alignment=16,
+     )
++    if _WRITE_TILE_HASHES:
++        tile_hash_bytes = (m // config.ltile_rows) * (n // config.ltile_cols) * 32
++        if digests is None:
++            digests = _scratch_digests.get((device, m, n))
++            if digests is None:
++                digests = _scratch_digests[device, m, n] = torch.empty(tile_hash_bytes, dtype=torch.uint8, device=device)
++        if digests.dtype != torch.uint8 or digests.device != device or digests.numel() != tile_hash_bytes:
++            raise ValueError("digests holds 32 bytes per tile, on the launch's device")
++    elif digests is not None:
++        raise ValueError("digests needs MINER_WRITE_TILE_HASHES=1")
+     payload_views = _payload_views(hit_signal, a_codes, a_scales, m, k)
+     snapshot_payload = payload_views[0] is not None
+ 
+@@ -491,7 +508,7 @@ def mixed_gemm(
+         pow_key.view(torch.uint32),
+         threshold.view(torch.uint32),
+         out,
+-        hit_signal.record.view(torch.uint32),
++        (hit_signal.record if digests is None else digests).view(torch.uint32),
+         hit_signal.lock,
+         commitment_hash_b.view(torch.uint32),
+         *payload_views,
+@@ -506,6 +523,7 @@ def mixed_gemm(
+         k,
+         config,
+         snapshot_payload,
++        digests is not None,
+     )
+ 
+     def compile_variant():
+diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py
+index eb3f66f9..2b073c5a 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py
++++ b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py
+@@ -34,6 +34,7 @@ identity on a dense tile, so the dense trace is unchanged.
+ """
+ 
+ import enum
++import os
+ from functools import partial
+ from typing import NamedTuple
+ 
+@@ -62,6 +63,8 @@ from quack.tile_scheduler import (
+ from ..tensor_hash_plus_stats._blake3_ops import SINGLE_BLOCK_KEYED_FLAGS, compress
+ from ._lottery import _SEXT_PAD, LANES, R2, _fold_word, _HitPublishMixin, _quad_transpose
+ 
++_WRITE_TILE_HASHES = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
++
+ LTILE_ROWS = 4  # the only register-accumulator lottery tile row count
+ WG_THREADS = 128
+ # sExt capacity, in lottery messages per consumer warpgroup: each
+@@ -236,25 +239,31 @@ class _RegisterAccFusedGemm(_HitPublishMixin):
+                 64,
+                 SINGLE_BLOCK_KEYED_FLAGS,
+             )
+-            local_hit = self._digest_below_threshold(digest, threshold) & is_message
+-            self._publish_hit(
+-                tile_row,
+-                tile_column,
+-                in_bounds,
+-                chaining_value,
+-                threshold,
+-                mRecord,
+-                mLock,
+-                mHashB,
+-                mCodesSrc,
+-                mScalesSrc,
+-                mCodesDst,
+-                mScalesDst,
+-                layer_id,
+-                record_hits,
+-                local_hit,
+-                hit_group,
+-            )
++            if const_expr(_WRITE_TILE_HASHES):
++                if in_bounds & is_message:
++                    offset = (tile_row * (self.problem_n // self.ltile_cols) + tile_column) * 8
++                    for i in cutlass.range_constexpr(8):
++                        mRecord[offset + i] = digest[i]
++            else:
++                local_hit = self._digest_below_threshold(digest, threshold) & is_message
++                self._publish_hit(
++                    tile_row,
++                    tile_column,
++                    in_bounds,
++                    chaining_value,
++                    threshold,
++                    mRecord,
++                    mLock,
++                    mHashB,
++                    mCodesSrc,
++                    mScalesSrc,
++                    mCodesDst,
++                    mScalesDst,
++                    layer_id,
++                    record_hits,
++                    local_hit,
++                    hit_group,
++                )
+         cute.arch.barrier_arrive(
+             barrier_id=int(_NamedBarrier.LOTTERY_BUFFER_FREE_WG0) + warp_group_idx,
+             number_of_threads=WG_THREADS + cute.arch.WARP_SIZE,
+diff --git a/miner/vllm-miner/src/vllm_miner/pipeline.py b/miner/vllm-miner/src/vllm_miner/pipeline.py
+index bbc3dfd9..fb02c31e 100644
+--- a/miner/vllm-miner/src/vllm_miner/pipeline.py
++++ b/miner/vllm-miner/src/vllm_miner/pipeline.py
+@@ -961,6 +961,7 @@ def warmup_layer_variants(state: LayerState) -> bool:
+ 
+ _GRAPH_REPLAY = os.environ.get("MINER_GRAPH_REPLAY") == "1"
+ _GRAPH_STATS = os.environ.get("MINER_GRAPH_STATS")
++_WRITE_TILE_HASHES = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
+ _stage_buffers: dict = {}
+ _graphs: dict = {}
+ _graph_counts = {"recorded": 0, "record_failed": 0, "replayed": 0, "launched": 0}
+@@ -1006,6 +1007,8 @@ class _StageBuffers:
+         self.a_prime = zeros((m, k), torch.float8_e4m3fn)
+         self.a_peel = zeros((m, 2 * R), torch.bfloat16)
+         self.c = zeros((m, n), torch.bfloat16)
++        # One 32-byte hash per 4 x 64 tile of the output, row by row.
++        self.digests = zeros((m // 4) * (n // 64) * 32, torch.uint8) if _WRITE_TILE_HASHES else None
+ 
+ 
+ def _shared_stage_buffers(buffers: LayerBuffers, config: "MiningConfiguration", m: int) -> _StageBuffers:
+@@ -1048,6 +1051,7 @@ def _run_stages(
+         s.a_prime, buffers.b_prime, s.a_peel, buffers.b_peel, s.alpha_a, buffers.inv_alpha_b,
+         s.a_keys[64:96], buffers.threshold_dev, s.c, hit_signal, s.codes, s.scales,
+         buffers.seed_b_dev, config=gemm_cfg, layer_id=layer_id, record_hits=record_hits,
++        digests=s.digests,
+     )
+ 
+ 
