@@ -199,3 +199,26 @@ def test_client_that_stops_reading_loses_its_connection_and_no_one_else_s(tmp_pa
         silent.close()
     finally:
         stop_server(server)
+
+
+def test_client_that_stops_reading_holds_no_worker_thread(tmp_path, monkeypatch):
+    monkeypatch.setattr(json_rpc, "SEND_TIMEOUT_S", 5)
+    monkeypatch.setattr(json_rpc._ParallelCalls, "_workers", ThreadPoolExecutor(max_workers=2))
+    sock = str(tmp_path / "rpc.sock")
+    server = start_server(lambda r, w: answer(r, w, lambda *_: "x" * (1 << 20), frozenset({"big"})), sock)
+    try:
+        silent = [RpcClient(sock) for _ in range(2)]
+        for client in silent:
+            for i in range(MAX_PARALLEL_CALLS):
+                client._w.write(f'{{"method": "big", "id": {i}}}\n')
+            client._w.flush()
+        time.sleep(1)
+        other = RpcClient(sock)
+        started = time.monotonic()
+        assert len(other.call("big")) == 1 << 20
+        assert time.monotonic() - started < 2
+        other.close()
+        for client in silent:
+            client.close()
+    finally:
+        stop_server(server)

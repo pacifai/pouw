@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import socket
 import socketserver
 import struct
@@ -105,7 +106,7 @@ def answer(rfile: BinaryIO, wfile: BinaryIO, dispatch: Dispatch, parallel: froze
                 calls.finish()
                 calls.answer(request, received)
     finally:
-        calls.finish()
+        calls.close()
 
 
 class _ParallelCalls:
@@ -119,17 +120,19 @@ class _ParallelCalls:
         self._dispatch = dispatch
         self._writing = threading.Lock()
         self._slots = threading.BoundedSemaphore(MAX_PARALLEL_CALLS)
+        self._answers: queue.SimpleQueue[tuple[dict, object] | None] = queue.SimpleQueue()
+        self._writer: threading.Thread | None = None
         self.client_gone = False
 
     def start(self, request: dict, received: float) -> None:
         """Answers request on a worker thread, once fewer than MAX_PARALLEL_CALLS of this connection wait."""
         self._slots.acquire()
+        if self._writer is None:
+            self._writer = threading.Thread(target=self._write_answers, daemon=True)
+            self._writer.start()
 
         def run() -> None:
-            try:
-                self.answer(request, received)
-            finally:
-                self._slots.release()
+            self._answers.put((self._response(request, received), request.get("id")))
 
         try:
             self._workers.submit(run)
@@ -143,18 +146,34 @@ class _ParallelCalls:
         for _ in range(MAX_PARALLEL_CALLS):
             self._slots.release()
 
+    def close(self) -> None:
+        self.finish()
+        self._answers.put(None)
+
     def answer(self, request: dict, received: float) -> None:
-        request_id = request.get("id")
+        self.respond(self._response(request, received), request.get("id"))
+
+    def _response(self, request: dict, received: float) -> dict:
         try:
-            response = {"result": self._dispatch(request["method"], request.get("params") or {}, received)}
+            return {"result": self._dispatch(request["method"], request.get("params") or {}, received)}
         except BaseException as e:  # a worker thread has nowhere to raise to, and the client waits for an answer
-            response = {"error": {"code": -32000, "message": str(e)}}
-        self.respond(response, request_id)
+            return {"error": {"code": -32000, "message": str(e)}}
+
+    def _write_answers(self) -> None:
+        """Writes the worker threads' answers on the connection's own thread, so that a client that
+        stops reading keeps its own calls waiting and no worker."""
+        while (answered := self._answers.get()) is not None:
+            try:
+                self.respond(*answered)
+            finally:
+                self._slots.release()
 
     def respond(self, response: dict, request_id: object) -> None:
         if not (isinstance(request_id, int) or (isinstance(request_id, str) and len(request_id) <= MAX_ID_CHARS)):
             request_id = None
         with self._writing:
+            if self.client_gone:
+                return
             try:
                 self._wfile.write((json.dumps({"jsonrpc": "2.0", **response, "id": request_id}) + "\n").encode())
                 self._wfile.flush()
