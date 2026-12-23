@@ -99,7 +99,9 @@ def test_lines_that_are_no_calls_read_as_nothing(tmp_path):
         file.write('not json\n[1, 2]\n"text"\n' + "[" * 100_000 + "\n\n")
         append(file, CommitmentCall.OPEN, {"index": 3})
         file.write('{"params": {}}\n')
-    assert list(records(path)) == [(None, None)] * 5 + [(CommitmentCall.OPEN, {"index": 3}), (None, {})]
+    with path.open("ab") as file:
+        file.write(b'{"method": "\xff"}\n')
+    assert list(records(path)) == [(None, None)] * 5 + [(CommitmentCall.OPEN, {"index": 3}), (None, {}), (None, None)]
 
 
 def _checked(path, verifier, tmp_path):
@@ -164,6 +166,8 @@ def test_forged_or_missing_timestamp_is_refused(verifier, declared, key, tmp_pat
         lambda commit: {**commit, TIMESTAMP: by_another_key},
         lambda commit: {**commit, TIMESTAMP: on_time},
         lambda commit: {**commit, TIMESTAMP: {"time": "soon"}},
+        lambda commit: {**commit, TIMESTAMP: {**commit[TIMESTAMP], "time": 10**400}},
+        lambda commit: {**commit, TIMESTAMP: {**commit[TIMESTAMP], "time": float("nan")}},
         lambda commit: {name: value for name, value in commit.items() if name != TIMESTAMP},
     ]
     for forge in forgeries:
@@ -180,6 +184,7 @@ def test_job_the_beacon_did_not_sign_is_refused(verifier, declared, key, tmp_pat
     forgeries = [
         # Issued a second later, the job would be young enough at the commitment's timestamp.
         with_job(lambda job: {**job, BEACON: {**job[BEACON], "issued_at": ISSUED + 1}}),
+        with_job(lambda job: {**job, BEACON: {**job[BEACON], "issued_at": 10**400}}),
         with_job(lambda job: {name: value for name, value in job.items() if name != BEACON}),
         with_job(lambda job: {**job, BEACON: {**job[BEACON], "signature": "00" * 64}}),
         lambda commit: {**commit, "mining_job": None},

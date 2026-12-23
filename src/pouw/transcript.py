@@ -24,7 +24,7 @@ def append(file: TextIO, method: str, params: dict) -> None:
 
 def records(path: Path) -> Iterator[tuple[object, object]]:
     """Each line's method and params, whatever they hold, and (None, None) for a line that is no call."""
-    with path.open() as file:
+    with path.open("rb") as file:
         while line := file.readline(MAX_REQUEST_BYTES + 1):
             try:
                 record = json.loads(line)

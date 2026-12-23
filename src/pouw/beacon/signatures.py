@@ -7,6 +7,7 @@ field, which upstream's client ignores.
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 from pathlib import Path
@@ -27,10 +28,17 @@ BEACON = "beacon"
 UNSIGNED = (InvalidSignature, ValueError, KeyError, TypeError, OverflowError)
 
 
-def _time_bytes(time: object) -> bytes:
+def finite_time(time: object) -> float:
+    """Raises TypeError, ValueError, or OverflowError unless time is a number a float holds."""
     if type(time) not in (int, float):
         raise TypeError("a time is a number")
-    return struct.pack("<d", time)
+    if not math.isfinite(seconds := float(time)):
+        raise ValueError("a time is finite")
+    return seconds
+
+
+def _time_bytes(time: object) -> bytes:
+    return struct.pack("<d", finite_time(time))
 
 
 def _job_bytes(issued_at: object, job: JobMessage) -> bytes:

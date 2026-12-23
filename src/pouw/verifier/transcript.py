@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..beacon.signatures import BeaconPublicKey
+from ..beacon.signatures import UNSIGNED, BeaconPublicKey, finite_time
 from ..setup.declared_weights import DeclaredWeights
 from ..transcript import TIMESTAMP, records
 from .checks import Rejection, Submission, Verdict
@@ -31,8 +31,9 @@ class TranscriptVerifier(CommittedTilesVerifier):
 
     def commit(self, params: object, now: float | None = None) -> CommitVerdict:
         stamp = params.get(TIMESTAMP) if isinstance(params, dict) else None
-        claimed = stamp.get("time") if isinstance(stamp, dict) else None
-        if type(claimed) not in (int, float):
+        try:
+            claimed = finite_time(stamp["time"])
+        except UNSIGNED:
             return CommitVerdict(False, "no timestamp of the commitment", "on_time")
         verdict = super().commit(params, claimed)
         if verdict.accepted:
