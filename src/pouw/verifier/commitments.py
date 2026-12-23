@@ -23,7 +23,7 @@ from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import accumulate
 
 from blake3 import blake3
@@ -322,7 +322,7 @@ class CommittedTilesVerifier(Verifier):
         if encoded is None:
             return params.get("plain_proof")
         product, _, col = opened.commitment.tile(index)
-        tree = self.weights.tree(product.weights_key, opened.weights[product])
+        tree = partial(self.weights.tree, product.weights_key, opened.weights[product])
         try:
             return Proof.decode_with_weight_rows(encoded, tree, range(col, col + GPU_TILE.cols)).encode()
         except (ValueError, TypeError) as e:

@@ -9,6 +9,7 @@ proof's GPU type would, and checks its hash against the target.
 from __future__ import annotations
 
 import base64
+from collections.abc import Iterator
 from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Callable, TypeVar
@@ -230,10 +231,20 @@ class Proof:
         return self._with_weight_planes(self.encode(), OpenedPlane.without_leaves)
 
     @classmethod
-    def decode_with_weight_rows(cls, encoded: str, tree: WeightTree, rows: range) -> Proof:
-        """A proof whose weight rows are the given rows of tree, whatever the encoded proof says of them."""
-        planes = iter(tree.open(rows))
-        return cls.decode(cls._with_weight_planes(encoded, lambda _: next(planes)))
+    def decode_with_weight_rows(cls, encoded: str, tree: Callable[[], WeightTree], rows: range) -> Proof:
+        """A proof whose weight rows are the given rows of tree(), whatever the encoded proof says of them.
+
+        The tree is asked for once the proof's activation rows have been read, so that a line that
+        is no proof costs no tree.
+        """
+        planes: Iterator[OpenedPlane] | None = None
+
+        def weight_plane(_: OpenedPlane) -> OpenedPlane:
+            nonlocal planes
+            planes = planes or iter(tree().open(rows))
+            return next(planes)
+
+        return cls.decode(cls._with_weight_planes(encoded, weight_plane))
 
     @classmethod
     def _with_weight_planes(cls, encoded: str, replacement: Callable[[OpenedPlane], OpenedPlane]) -> str:

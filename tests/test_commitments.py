@@ -263,13 +263,21 @@ def test_opening_without_its_weight_rows_gets_them_from_the_declared_matrix(veri
     assert open_without_weight_rows(bare, proofs[bare].encode())["accepted"]
 
 
+def test_opening_that_is_no_proof_builds_no_weight_tree(verifier, monkeypatch):
+    client, verdict, proofs, tree = _committed(verifier, verifier.weights.matrices[NAME])
+    monkeypatch.setattr(verifier.weights, "tree", lambda key, name: pytest.fail("built a weight tree"))
+    for garbage in ("", "AAAA"):
+        params = {"commitment": verdict["commitment"], "index": verdict["picked"][0], WITHOUT_WEIGHT_ROWS: garbage}
+        assert client.call(CommitmentCall.OPEN, params)["check"] == "valid_proof"
+
+
 def test_weight_rows_left_out_of_a_proof_come_back_byte_for_byte(verifier):
     job, proofs, _, claim = _tiles(verifier, verifier.weights.matrices[NAME])
     tree = WeightTree(verifier.weights.matrices[NAME], claim.weights_key)
     for index in (0, TILES - 1):
         _, _, col = Commitment(job.header, bytes(32), (claim,)).tile(index)
         encoded = proofs[index].encode_without_weight_rows()
-        restored = Proof.decode_with_weight_rows(encoded, tree, range(col, col + GPU_TILE.cols))
+        restored = Proof.decode_with_weight_rows(encoded, lambda: tree, range(col, col + GPU_TILE.cols))
         assert restored.encode() == proofs[index].encode()
         with pytest.raises(ValueError):
             Proof.decode(encoded)
