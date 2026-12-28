@@ -3,7 +3,7 @@
 The verifier serves each connection on its own thread. If upstream's library
 held Python's global interpreter lock (GIL) while it recomputes a tile, one
 check would stop every other thread until it finished, and the verifier would
-use one core however many it has. patches/0007-release-gil-in-verify.patch
+use one core however many it has. patches/0006-return-tile-hash.patch
 releases the GIL around the recomputation.
 """
 

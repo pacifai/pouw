@@ -1,8 +1,8 @@
 diff --git a/py-pearl-mining/src/v4.rs b/py-pearl-mining/src/v4.rs
-index 4d604ff..2959278 100644
+index 4d604ff..f02f5e2 100644
 --- a/py-pearl-mining/src/v4.rs
 +++ b/py-pearl-mining/src/v4.rs
-@@ -30,6 +30,18 @@ pub fn verify_plain_proof_v4(
+@@ -30,6 +30,20 @@ pub fn verify_plain_proof_v4(
      }
  }
  
@@ -13,7 +13,9 @@ index 4d604ff..2959278 100644
 +    block_header: IncompleteBlockHeader,
 +    plain_proof: PlainProofV4,
 +) -> PyResult<Option<Py<pyo3::types::PyBytes>>> {
-+    let hash = fp8_verify::tile_hash(&block_header, &plain_proof)
++    // Both arguments are owned copies, so the tile is recomputed with the GIL released.
++    let hash = py
++        .allow_threads(|| fp8_verify::tile_hash(&block_header, &plain_proof))
 +        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
 +    Ok(hash.map(|h| pyo3::types::PyBytes::new(py, &h).unbind()))
 +}
@@ -21,7 +23,7 @@ index 4d604ff..2959278 100644
  /// Diagnostic report naming every jackpot policy check for a v4 plain proof.
  #[pyfunction]
  pub fn diagnose_jackpot_policy_v4(
-@@ -60,6 +72,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
+@@ -60,6 +74,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
  pub fn register_proofs(m: &Bound<'_, PyModule>) -> PyResult<()> {
      m.add_function(wrap_pyfunction!(verify_plain_proof_v4, m)?)?;
      m.add_function(wrap_pyfunction!(diagnose_jackpot_policy_v4, m)?)?;
