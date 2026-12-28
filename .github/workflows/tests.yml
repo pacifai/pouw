@@ -25,6 +25,13 @@ jobs:
         run: docker build -t pouw-local -f docker/Dockerfile .
       - name: Run the tests
         run: docker run --rm -v "$PWD":/work -w /work pouw-local python -m pytest -q
+      - name: Run the main cases on real Llama weights
+        run: |
+          docker run --rm -v "$PWD":/work -w /work pouw-local sh -c "
+            python -m pouw fetch-tensors data/llama-sample.safetensors \
+              model.layers.0.self_attn.o_proj.weight model.layers.20.self_attn.q_proj.weight \
+              model.layers.20.self_attn.k_proj.weight model.layers.20.self_attn.v_proj.weight &&
+            python -m pytest -q tests/test_real_weights.py"
 
   lint:
     name: Lint
@@ -36,5 +43,5 @@ jobs:
           persist-credentials: false
       - name: Check style and formatting
         run: |
-          pipx run ruff==0.17.6 check src tests runpod
-          pipx run ruff==0.17.6 format --check src tests runpod
+          pipx run ruff==0.17.6 check src tests
+          pipx run ruff==0.17.6 format --check src tests

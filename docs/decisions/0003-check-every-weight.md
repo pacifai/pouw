@@ -1,47 +1,31 @@
-# 0003: Merkle root check on every declared weight matrix
+# 0003: The Merkle roots of every declared weight matrix are checked
 
-**Status:** accepted, amended by [ADR 0007](0007-fp8-proofs.md)
+**Status:** accepted
 
 ## Context
 
-A proof opens one tile's columns of the weight matrix `B`, and carries the
-Merkle root of all of `B`. A Merkle root is a hash that commits to every byte
-of the matrix: change one byte, and the root changes. The proof format keys
-the tree with a hash of the job, so the same matrix has a different root under
-each job.
-
-Checking only the opened columns would let a prover use different weights
-everywhere else.
+An opened tile shows 64 rows of the weight matrix `B`. Checking those alone
+would let a prover change the others.
 
 ## Decision
 
-The verifier holds the declared model's 7-bit weight matrices, fused the way
-vLLM holds them. For each job and matrix shape, it computes every declared
-matrix's root under that job's key, once, and caches it. A proof passes only if
-its root equals one of them.
+Each claim carries the Merkle roots of the whole of `B`, for its 8-bit codes
+and for its scales. The verifier computes the same roots for every declared
+matrix of that shape, once for each weights key, and accepts a claim only if
+its roots equal one matrix's.
 
 ## Evidence
 
-- On an H100, vLLM served a copy of the model with one weight changed in every
-  7-bit matrix, against a verifier that declared the original. All 72 proofs
-  failed the declared-weights check.
-- On a laptop, changing one weight out of 16.7 million in a real matrix got the
-  proof rejected.
-- Every proof from honest runs matched a checkpoint matrix, so vLLM holds the
-  weights byte for byte as stored.
+- `tests/test_check.py`, under line 2: one changed code or one changed scale
+  is refused.
+- `tests/test_real_weights.py`: one changed code of 16.8 million in a real
+  Llama matrix is refused. CI runs it.
+- On an H100 on 2026-12-03, vLLM served a model with one weight changed in
+  each of 224 matrices. All 47 of its tiles were refused, and all 172 of the
+  unchanged model's matched a declared matrix.
 
 ## Consequences
 
-- The check covers every byte of every proven matrix.
-- It costs the verifier one pass of hashing over the declared weights for each
-  new job: about 2 seconds for the 4.4 GiB of 7-bit weights in Docker on a
-  laptop. With GPU attribution, every GPU's jobs add their own pass. On a pod,
-  this made the verifier fall behind the GPU.
-
-## Alternatives considered
-
-- Check only the opened columns against the declared matrix. Much cheaper,
-  but misses changes elsewhere in the matrix. Combined with full checks on a sample of
-  jobs, it is an open option.
-- Hash the weights for the next job before issuing it. It hides the cost
-  without reducing it. Also open.
+- The check covers every value of each matrix that a claim names. It says
+  nothing of tensors that no claim names, such as embeddings.
+- The verifier hashes the declared weights once for each weights key.

@@ -2,9 +2,10 @@
 
 pouw verifies that a GPU serving an AI model ran the model's matrix
 multiplications with the declared weights. It is the verifier for a **proof
-of useful work (PoUW)** scheme: while the GPU serves the model, it adds noise
-to those multiplications and commits to a hash of every small block of the
-results. The verifier recomputes a sample of the blocks and credits the work.
+of useful work (PoUW)** protocol: while the GPU serves the model, it adds
+noise to those multiplications and commits to a hash of every small block of
+the results. The verifier recomputes a sample of the blocks and credits the
+work.
 
 > This branch previews v0.2.0, which is still in review and pinned to
 > upstream's open fp8 pull request. The last release is
@@ -30,103 +31,75 @@ pouw is a research prototype. [NEXT_STEPS.md](NEXT_STEPS.md) lists open work.
 ## How it works
 
 A GPU serving a language model spends most of its time multiplying a batch
-of activations `A` by a weight matrix `B`. The verifier issues a **job**
-every few seconds, which carries a fresh random value, and a **weights key**
-every five minutes. Under each job, the prover runs each multiplication in
-three steps:
+of activations `A` by a weight matrix `B`. A **beacon** issues a fresh random
+**activations key** every five seconds, and a **weights key** every five
+minutes. Under each activations key:
 
-1. Round `A` and `B` to 8-bit floating point and add noise. The noise for
-   `A` derives from the job and from a Merkle root of `A`, so the prover
-   fixes its input before it learns the noise, and the work can't be done in
-   advance or reused. The noise for `B` derives from the weights key, so the
-   prover prepares its noisy weights once for many jobs.
-2. Multiply in small blocks of the output, called tiles, and hash each one.
-   A tile is 4 rows of `A` times 64 rows of `B`.
-3. Remove the noise. Inference continues with the exact product.
+1. **Noisy multiply.** The prover quantizes `A` and `B` to 8 bits, adds noise,
+   and multiplies in small blocks of the output, called tiles: 4 rows of `A`
+   by 64 rows of `B`. It hashes each tile, then removes the noise. The noise
+   for `A` depends on the key and on `A` itself, so the work can't be done in
+   advance or reused.
+2. **Commit.** The prover sends one Merkle root over every tile's hash, and a
+   claim for each multiplication: its shape, and the Merkle roots of `A` and
+   `B`. A Merkle root is a single hash that fixes every item of a list.
+3. **Open.** A hash of the commitment picks tiles, each as likely as its share
+   of the work, so the prover learns the picks only once it has committed. It
+   sends each picked tile's rows of `A`, with Merkle paths that lead to its
+   commitment.
+4. **Check.** The verifier takes the rows of `B` from the declared weights,
+   recomputes each picked tile, and compares the hashes.
 
-A Merkle root is a single hash that commits to every item in a list. When a
-job closes, the prover makes a **commitment**: one Merkle root over all the
-tile hashes made under the job, with a claim for each multiplication that
-gives its shape and the Merkle roots of its `A` and `B`.
-
-A hash of the commitment picks the tiles the prover has to open, each as
-likely as its share of the work, so the prover learns the picks only after
-it has committed. For each pick, the prover sends the tile's rows of `A`
-and Merkle paths that bind them to the commitment. The verifier takes the
-tile's rows of `B` from the declared weights, recomputes the tile with
-upstream's proof library, and compares its hash with the committed one.
-
-The verifier credits a commitment only if all of these hold:
-
-| Check | Rejects |
+| The verifier requires | So these earn nothing |
 |---|---|
-| Issued job: the verifier issued the job, and the commitment arrives at most 15 seconds after it | Work done in advance, and old work |
-| Declared weights: each claim's shape and Merkle roots of `B` match a declared matrix | Other weights, including a copy with one value changed |
-| New work: no multiplication is committed twice under one job | The same work counted twice |
-| Every pick opened: each picked tile is opened, and its recomputed hash and Merkle path lead to the committed root | Hashes of tiles the prover didn't compute |
+| The activations key came from the beacon, at most 15 seconds before the commitment arrived | Work done in advance, and a late commitment |
+| Every claim's `B` is a declared weight matrix | Other weights, including one changed value |
+| No multiplication was already committed under the key | The same work committed twice |
+| Every picked tile recomputes to the hash that was committed | Made-up hashes, and a picked tile left unopened |
+| The tile wasn't easy to compute, and isn't padding | Crafted easy inputs, and batches filled with zeros |
 
-A prover can change a false hash and commit again until the picks miss its
-false tiles. The number of picks is sized against that. A commitment that
-passes earns the work it claims, less the share that such retries could
-hide: `max_hidden_share` in the settings file, 1% by default, which takes
-4,414 picks for each commitment
-([ADR 0009](docs/decisions/0009-committed-tiles.md),
-[ADR 0010](docs/decisions/0010-hidden-share-setting.md)). The tests run each
-rejected case against the CPU prover.
+A commitment that passes is credited the **proven share** of its work, 99% by
+default, which takes 4,414 picks. A prover can commit again until the picks
+miss a false tile, and the number of picks is sized against that
+([record 0010](docs/decisions/0010-proven-share.md)). The filtered tiles of
+the last row lower the credit and void nothing
+([record 0012](docs/decisions/0012-filtered-tiles-lower-the-credit.md)).
 
-### Transcripts
-
-The verifier doesn't have to be online while the prover works. A beacon
-issues the jobs and signs each with its issue time. The prover writes its
-commitments and openings to a transcript, and gets the beacon's signed
-timestamp of each commitment's 32-byte hash. The verifier later checks the
-transcript with the beacon's public key: each job's signature, that each
-timestamp is within 15 seconds of its job, and then the checks above. The
-verifier then trusts whoever holds the beacon's key, and has to credit each
-commitment once across the transcripts it reads
-([ADR 0011](docs/decisions/0011-transcripts-with-signed-jobs-and-timestamps.md)).
+The verifier doesn't have to be online while the prover works. The prover can
+write its commitments and openings to a **transcript**, with the beacon's
+signature on the keys and on the time it saw each commitment, and the verifier
+checks it later ([record 0011](docs/decisions/0011-transcripts.md)).
 
 ### What runs today
 
-The CPU prover commits tiles and writes transcripts. On a GPU,
-[`patches/0008` to `0010`](patches/README.md) make the plugin write every
-tile's hash at small batch sizes and in vLLM's default mode. The script that
-builds commitments from those hashes and opens the picks ran with the
-sessions under "Results" and is not in this repository yet. The code still
-holds upstream's lottery proofs (`committed_tiles = false`), which
-`scripts/run_e2e.sh` uses and which are being removed.
+- **On a CPU:** the whole protocol, with a slow honest prover. The
+  [tests](docs/testing.md) run every row of the table above against it.
+- **On a GPU:** patches to the plugin write every tile's hash, at small batch
+  sizes and in vLLM's default mode. The script that commits to those hashes
+  and opens the picks ran for the results below and is not in this repository
+  yet.
 
 ## Coverage and limits
 
-Proofs cover the four weight multiplications of each transformer layer
+The noise covers the four weight multiplications of each transformer layer
 (`qkv_proj`, `o_proj`, `gate_up_proj`, and `down_proj`). These run without
 noise and earn no credit:
 
-- The output layer (`lm_head`). The plugin adds noise only to the layers
-  vLLM builds as linear layers, and vLLM builds the output layer as an
-  embedding layer. The proof format takes its shape, so nothing in the
-  scheme prevents covering it.
+- The output layer (`lm_head`), which vLLM builds as an embedding layer.
 - Attention, which multiplies activations by each other and uses no weights.
-- Mixture-of-experts layers. The plugin proves the first of an expert
-  layer's two multiplications, and the verifier rejects those proofs.
-- Batches below the plugin's minimum (`PEARL_MIN_MINING_TOKENS`, 1,024 rows
-  by default and 4 at the least, because a tile takes 4 rows).
+- Mixture-of-experts layers.
+- Batches under the plugin's minimum, 1,024 rows by default and 4 at the
+  least, because a tile takes 4 rows.
 
 Other limits:
 
-- The plugin pads each noisy batch to a fixed number of rows, and the
-  padding is committed and credited. At light load the credit overstates
-  the work that served requests.
-- A proof shows that a multiplication used the declared weights, not that
-  its activations came from real requests. The work is still done. Upstream's
-  scheme assumes a noisy product costs about the same work whatever its
-  inputs ([whitepaper](https://pearlresearch.ai/Pearl_Whitepaper.pdf),
-  Assumption 1).
-- A proof binds the weight matrix it names. Embeddings, normalization
-  weights, and any layer the prover configures the plugin to skip never
-  appear in one.
-- Any declared matrix earns the same credit per multiply-add, so a prover
-  that multiplies by one matrix alone earns full credit.
+- Credit shows that the work was done with the declared weights, not that its
+  activations came from real requests. Upstream's scheme assumes that a noisy
+  product costs about the same work whatever its inputs
+  ([whitepaper](https://pearlresearch.ai/Pearl_Whitepaper.pdf), Assumption 1).
+- Embeddings, normalization weights, and any layer that the prover tells the
+  plugin to skip never appear in a claim. Any declared matrix earns the same
+  credit, so a prover that multiplies by one matrix alone earns full credit.
 - Nothing in a commitment shows which GPU did the work.
 
 ## Installation
@@ -151,8 +124,20 @@ docker run --rm -v "$PWD":/work pouw-local sh -c "
   python -m pytest -q"
 ```
 
-[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run the verifier, the beacon,
-and the CPU prover by hand, and how to run on a GPU.
+To see a commitment checked, run a live verifier and the CPU prover in the
+same image. A small proven share keeps it short:
+
+```bash
+echo "proven_share = 0.5" > local.toml
+python -m pouw verify --weights data/llama-sample.safetensors --settings local.toml --log log.jsonl &
+# Once it prints "listening":
+python -m pouw prove --weights data/llama-sample.safetensors --settings local.toml \
+  --matrix model.layers.0.self_attn.o_proj.weight --m 4 --commitments 1
+python -m pouw credit log.jsonl
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) lists the commands, and shows how to write
+and check a transcript and how to run on a GPU.
 
 ## Supported models
 
@@ -161,21 +146,21 @@ The tests use Llama 3.1 8B from
 a copy of Meta's checkpoint that downloads with no account. Nothing in the
 verifier is tuned to Llama's sizes, but another model needs:
 
-- A bf16 checkpoint. The plugin encodes each weight matrix as 8-bit codes with
-  one bf16 scale per eight values, and the verifier encodes the declared
-  checkpoint the same way. The declared model is therefore the encoded one.
+- A bf16 checkpoint. The plugin quantizes each weight matrix to 8-bit codes
+  with one bf16 scale for eight values, and the verifier quantizes the
+  declared checkpoint the same way.
 - Weight matrices named `model.layers.<n>.<name>.weight`. The verifier
   declares those and no others.
 - vLLM's fused projections listed in `FUSED` in
   `src/pouw/setup/declared_weights.py`, which holds Llama's two.
-- Layers the plugin proves: vLLM linear layers with an inner dimension `k`
+- Layers the plugin adds noise to: vLLM linear layers with an inner dimension `k`
   that is a multiple of 512 between 1,024 and 42,496, and a number of
   outputs that is a multiple of 64.
 
 With tensor parallelism, vLLM splits each matrix across several GPUs. Set
 `tensor_parallel` in the settings file to the number of GPUs, and the
 verifier declares each shard in place of the whole matrix
-([ADR 0008](docs/decisions/0008-tensor-parallel-shards.md)).
+([record 0008](docs/decisions/0008-tensor-parallel-shards.md)).
 
 ## Results
 
@@ -183,10 +168,11 @@ Measured on rented NVIDIA H100s on 2026-12-21 and 2026-12-22, serving
 `unsloth/Meta-Llama-3.1-8B-Instruct` with the plugin patched by `0008` to
 `0010`. The plugin ran with a minimum batch of 4 rows and batch sizes from
 64 rows up; at its defaults, batches under 1,024 rows run without noise. The
-commitments used the default `max_hidden_share`, and a longer
-`max_job_age_s` than the default, because the session's script committed
-minutes after each job. Most loads ran once or twice, and numbers are
-comparable only within one figure.
+commitments used the default proven share, and a longer maximum key age than
+the default, because the session's script committed minutes after each key was
+issued. Most loads ran once or twice, and numbers are comparable only within
+one figure. The code has changed since, and
+[docs/testing.md](docs/testing.md) lists what the next session has to repeat.
 
 The verifier recomputed 30,864 picked tiles from commitments under four
 loads, and every hash matched the one the GPU committed.
@@ -219,13 +205,12 @@ as long as plain. At 8,192 rows the two took 1.4 and 1.3 times as long.
 
 ![Verifier cost by proven share](docs/figures/verifier-cost.png)
 
-The proven share is one minus `max_hidden_share`. The number of picks
-follows from it, and recomputing a tile took the verifier 74 ms on one CPU
-core. At the default of 99%, a commitment's 4,414 picks take about 5.4
-minutes of one core, and the checks run in parallel across cores.
+The number of picks follows from the proven share, and recomputing a tile took
+the verifier 74 ms on one CPU core. At the default of 99%, a commitment's
+4,414 picks take about 5.4 minutes of one core, and the checks run in parallel
+across cores.
 
-Earlier measurements, made with upstream's lottery proofs and its 7-bit
-proofs, are in the [decision records](docs/decisions/) and in this file at
+Earlier measurements are in this file at
 [v0.1.0](https://github.com/pacifai/pouw/tree/v0.1.0).
 
 ## Security
@@ -239,8 +224,9 @@ report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): layout, build, tests, and rules for
   changes.
-- [Architecture decision records](docs/decisions/): design decisions and the
-  measurements behind them.
+- [docs/testing.md](docs/testing.md): what proves that each part works, and
+  what is untested.
+- [Decision records](docs/decisions/): the design decisions and their costs.
 - [patches/](patches/README.md): changes to upstream's code.
 - [NEXT_STEPS.md](NEXT_STEPS.md): open work.
 

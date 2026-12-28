@@ -1,75 +1,84 @@
-"""The settings file: a value of the wrong type or out of range stops the verifier from starting."""
+"""The config file: a mistyped or impossible value stops a command from starting."""
 
 import tomllib
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
 from pouw.cli import main
 from pouw.setup.checkpoint_download import Checkpoint
-from pouw.setup.protocol_settings import ProtocolSettings
+from pouw.setup.settings import Settings
 
 CONFIG = Path(__file__).parents[1] / "pouw.toml"
 
 
-def test_settings_load_with_whole_numbers_for_floats(tmp_path):
-    path = tmp_path / "settings.toml"
-    path.write_text("win_probability = 1e-6\nmax_job_age_s = 30\nattribute_gpus = true\n")
-    settings = ProtocolSettings.load(path)
-    assert (settings.win_probability, settings.max_job_age_s, settings.attribute_gpus) == (1e-6, 30, True)
+@pytest.fixture
+def config(tmp_path):
+    """Writes a config file, and returns its path."""
+
+    def write(text):
+        path = tmp_path / "settings.toml"
+        path.write_text(text + "\n")
+        return path
+
+    return write
+
+
+def test_settings_load_with_whole_numbers_for_floats(config):
+    settings = Settings.load(config("proven_share = 0.999\nmax_key_age_s = 30"))
+    assert (settings.proven_share, settings.max_key_age_s) == (0.999, 30)
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        'attribute_gpus = "false"',
-        "attribute_gpus = 0",
-        "target_k = 4096.5",
-        "target_k = true",
-        "target_k = 0",
-        "max_job_age_s = nan",
-        "max_job_age_s = inf",
-        "max_job_age_s = -1",
-        "job_interval_s = 0",
-        "weights_key_interval_s = 0",
+        'tensor_parallel = "1"',
+        "tensor_parallel = 1.5",
+        "tensor_parallel = true",
         "tensor_parallel = 0",
-        "max_hidden_share = 0",
-        "max_hidden_share = 1",
-        "win_probability = 0",
-        "win_probability = 2",
+        "max_key_age_s = nan",
+        "max_key_age_s = inf",
+        "max_key_age_s = -1",
+        "a_interval_s = 0",
+        "w_interval_s = 0",
+        "w_interval_s = 0.5",
+        "proven_share = 0",
+        "proven_share = 1",
+        "proven_share = 0.99999",
     ],
 )
-def test_wrong_type_or_range_is_an_error_that_names_the_file(tmp_path, line):
-    path = tmp_path / "settings.toml"
-    path.write_text(line + "\n")
+def test_wrong_type_or_range_is_an_error_that_names_the_file(config, line):
     with pytest.raises(ValueError, match=f"settings.toml: {line.split()[0]}"):
-        ProtocolSettings.load(path)
+        Settings.load(config(line))
 
 
 def test_config_file_lists_every_setting_at_its_default():
     listed = tomllib.loads(CONFIG.read_text())
     assert set(listed.pop("model")) == {f.name for f in fields(Checkpoint)}
-    assert set(listed) == {f.name for f in fields(ProtocolSettings)}
-    assert ProtocolSettings.load(CONFIG) == ProtocolSettings()
+    assert set(listed) == {f.name for f in fields(Settings)}
+    assert Settings.load(CONFIG) == Settings()
     assert Checkpoint.load(CONFIG) == Checkpoint()
 
 
-def test_settings_command_prints_a_file_with_replaced_values_that_loads_back(tmp_path, capsys):
-    main(["settings", "--settings", str(CONFIG), "--set", "win_probability=1e-6", "--set", "attribute_gpus=true"])
-    path = tmp_path / "settings.toml"
-    path.write_text(capsys.readouterr().out)
-    expected = {**asdict(ProtocolSettings()), "win_probability": 1e-6, "attribute_gpus": True}
-    assert asdict(ProtocolSettings.load(path)) == expected
-    assert Checkpoint.load(path) == Checkpoint()
-    main(["settings", "--settings", str(path), "--get", "attribute_gpus", "tensor_parallel", "model.repo"])
-    assert capsys.readouterr().out.split() == ["true", "1", Checkpoint().repo]
+def test_unknown_key_is_an_error(config):
+    with pytest.raises(ValueError, match="unknown keys max_hidden_share; known: a_interval_s"):
+        Settings.load(config("max_hidden_share = 0.01"))
+    with pytest.raises(ValueError, match="unknown keys name; known: repo"):
+        Checkpoint.load(config('[model]\nname = "x"'))
 
 
-def test_replaced_value_out_of_range_and_unknown_model_key_are_errors(tmp_path):
-    with pytest.raises(ValueError, match="win_probability"):
-        ProtocolSettings.load(CONFIG, {"win_probability": 2})
-    path = tmp_path / "settings.toml"
-    path.write_text('[model]\nname = "x"\n')
-    with pytest.raises(ValueError, match="unknown .model. keys name"):
-        Checkpoint.load(path)
+def test_model_that_is_no_table_or_no_text_is_an_error(config):
+    for load in (Settings.load, Checkpoint.load):
+        with pytest.raises(ValueError, match="model is a table"):
+            load(config('model = "x"'))
+    with pytest.raises(ValueError, match="model.repo is 7; it takes a string"):
+        Checkpoint.load(config("[model]\nrepo = 7"))
+
+
+def test_settings_command_prints_the_values_asked_for_and_refuses_an_unknown_key(config, capsys):
+    path = str(config("tensor_parallel = 2"))
+    main(["settings", "tensor_parallel", "model.repo", "--settings", path])
+    assert capsys.readouterr().out.split() == ["2", Checkpoint().repo]
+    with pytest.raises(SystemExit, match="unknown keys proven; known: a_interval_s"):
+        main(["settings", "proven", "--settings", path])

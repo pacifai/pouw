@@ -1,0 +1,35 @@
+# 0007: One tile format, and weights quantized as the GPU holds them
+
+**Status:** accepted
+
+## Context
+
+Upstream's fp8 plugin quantizes each matrix to 8-bit codes with one bf16 scale
+for eight values. An opened tile says how it was computed: the GPU type whose
+arithmetic to repeat, the tile's size, the noise rank, and the size of the
+Merkle leaves. The prover writes all of it, and upstream's library follows.
+
+## Decision
+
+- The verifier accepts one format: an H100, tiles of 4 rows of `A` by 64 rows
+  of `B`, noise of rank 32, and 1,024-byte leaves. It refuses any other, and
+  every mixture-of-experts tile, before it recomputes anything.
+- It declares the checkpoint's bf16 matrices, quantized with upstream's own
+  code and fused as vLLM fuses them.
+
+## Evidence
+
+- `tests/test_check.py`, under lines 5 and 6: a B200's tile, another noise
+  rank, leaf size or tile size, and a mixture-of-experts tile are refused.
+- `tests/test_quantized_matrix.py`: roots, trees and opened rows equal
+  upstream's, for shapes that end inside a leaf and shapes that don't.
+- On an H100 on 2026-12-03, Llama 3.1 8B, Qwen 2.5 7B and Mistral 7B v0.3 ran
+  with no change to the verifier, and all their tiles recomputed.
+
+## Consequences
+
+- The declared model is the quantized one. Two checkpoints with the same codes
+  and scales are the same model.
+- Another GPU type needs its format accepted, after a check that upstream's
+  library repeats its arithmetic.
+- The verifier holds 1.25 bytes for each weight, about 8 GiB for Llama 3.1 8B.

@@ -1,12 +1,12 @@
-"""The beacon's signatures: on each job it issues, and on the time it saw a commitment's digest.
+"""The beacon's signatures: on the keys it issues, and on the time it saw a commitment's digest.
 
 A verifier that holds the beacon's public key checks both from a file, with
-no connection to the beacon. A signed job is the job's message with one more
-field, which upstream's client ignores.
+no connection to the beacon.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 from pathlib import Path
@@ -14,35 +14,28 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from ..upstream import JobMessage, Target
-from ..verifier.jobs import Job
+from ..upstream import Keys
 
 SEED_BYTES = 32
 DIGEST_BYTES = 32
-LENGTH_BYTES = 4
 # Neither is the start of the other, so a signature of one kind is never taken for the other.
-JOB, TIMESTAMP = b"pouw beacon job", b"pouw beacon timestamp"
-# The field a signed job adds to the job's message.
-BEACON = "beacon"
+KEYS, TIMESTAMP = b"pouw beacon keys", b"pouw beacon timestamp"
+# The field the beacon adds to the keys' message. Upstream's plugin ignores it.
+SIGNATURE = "beacon_signature"
 UNSIGNED = (InvalidSignature, ValueError, KeyError, TypeError, OverflowError)
 
 
-def _time_bytes(time: object) -> bytes:
-    if type(time) not in (int, float):
-        raise TypeError("a time is a number")
-    return struct.pack("<d", time)
-
-
-def _job_bytes(issued_at: object, job: JobMessage) -> bytes:
-    """What a job's signature covers: its issue time, its header, and the weights keys it lists."""
-    parts = (job.header.raw, *(key.raw for key in job.listed_weights_keys()))
-    return JOB + _time_bytes(issued_at) + b"".join(len(part).to_bytes(LENGTH_BYTES, "little") + part for part in parts)
+def _keys_bytes(keys: Keys) -> bytes:
+    """Each kind of key has one length, and the activations key holds the time it was issued."""
+    return KEYS + b"".join(key.raw for key in (keys.activations_key, *keys.weights_keys))
 
 
 def _timestamp_bytes(digest: bytes, time: object) -> bytes:
     if len(digest) != DIGEST_BYTES:
         raise ValueError(f"a digest is {DIGEST_BYTES} bytes")
-    return TIMESTAMP + digest + _time_bytes(time)
+    if type(time) not in (int, float) or not math.isfinite(time):
+        raise ValueError("a time is a finite number")
+    return TIMESTAMP + digest + struct.pack("<d", time)
 
 
 class BeaconPublicKey:
@@ -50,15 +43,12 @@ class BeaconPublicKey:
         self.raw = raw
         self._key = Ed25519PublicKey.from_public_bytes(raw)
 
-    def job(self, message: object, target: Target) -> Job | None:
-        """The job of a signed message, or None unless the beacon signed it with its issue time."""
-        job = JobMessage.from_dict(message)
-        if job is None:
-            return None
+    def keys(self, message: object) -> Keys | None:
+        """The keys of a message, or None unless the beacon signed them."""
         try:
-            signed = message[BEACON]
-            self._key.verify(bytes.fromhex(signed["signature"]), _job_bytes(signed["issued_at"], job))
-            return Job(job.header, target, signed["issued_at"], job.listed_weights_keys())
+            keys = Keys.read(message)
+            self._key.verify(bytes.fromhex(message[SIGNATURE]), _keys_bytes(keys))
+            return keys
         except UNSIGNED:
             return None
 
@@ -91,10 +81,9 @@ class BeaconKey:
     def public(self) -> BeaconPublicKey:
         return BeaconPublicKey(self._key.public_key().public_bytes_raw())
 
-    def signed_job(self, job: Job) -> dict:
-        message = job.message()
-        signature = self._key.sign(_job_bytes(job.issued_at, message))
-        return {**message.to_dict(), BEACON: {"issued_at": job.issued_at, "signature": signature.hex()}}
+    def signed(self, keys: Keys) -> dict:
+        """The keys' message with the beacon's signature."""
+        return {**keys.message(), SIGNATURE: self._key.sign(_keys_bytes(keys)).hex()}
 
     def timestamp(self, digest: bytes, now: float) -> dict:
         return {"time": now, "signature": self._key.sign(_timestamp_bytes(digest, now)).hex()}

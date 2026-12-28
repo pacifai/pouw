@@ -1,6 +1,6 @@
 [project]
 name = "pouw"
-version = "0.1.0"
+version = "0.2.0"
 description = "Verifier for proof of useful work on inference, used to check that a GPU's inference matmuls ran on declared weights"
 requires-python = ">=3.12"
 dependencies = [

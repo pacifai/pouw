@@ -6,8 +6,7 @@ GPU's matrix multiplications used a declared model's weights.
 The layout, build, tests, and rules in [CONTRIBUTING.md](CONTRIBUTING.md)
 apply to agents. The rules below apply to agents only.
 
-- Ask before renting a GPU. It costs money. This includes running
-  `runpod/record.py`.
+- Ask before renting a GPU. It costs money.
 - Keep `NEXT_STEPS.md` a plain backlog of the project's own work, most
   important first: a bold task name and a short description per item. Frame
   research items as open questions, with at most a one- or two-sentence

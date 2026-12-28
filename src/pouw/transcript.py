@@ -1,8 +1,8 @@
 """A transcript: a prover's commitments and openings as lines of a file, for a verifier to check later.
 
 Each line is a call as the prover would send it to a verifier,
-{"method": ..., "params": ...}. A commitTiles line carries the job as the
-beacon signed it, and the beacon's timestamp of the commitment's digest.
+{"method": ..., "params": ...}. A commitment's line also carries the keys as
+the beacon signed them, and the beacon's timestamp of its digest.
 """
 
 from __future__ import annotations
@@ -14,7 +14,11 @@ from typing import TextIO
 
 from .json_rpc import MAX_REQUEST_BYTES
 
-# The commitTiles field for the beacon's timestamp of the commitment's digest.
+# The prover commits to every tile it computed under an activations key.
+COMMIT = "commit"
+# The prover opens one picked tile.
+OPEN = "open"
+# The commitment's field for the beacon's timestamp of its digest.
 TIMESTAMP = "timestamp"
 
 
@@ -24,7 +28,7 @@ def append(file: TextIO, method: str, params: dict) -> None:
 
 def records(path: Path) -> Iterator[tuple[object, object]]:
     """Each line's method and params, whatever they hold, and (None, None) for a line that is no call."""
-    with path.open() as file:
+    with path.open("rb") as file:
         while line := file.readline(MAX_REQUEST_BYTES + 1):
             try:
                 record = json.loads(line)

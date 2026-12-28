@@ -2,46 +2,31 @@
 
 Only this package imports them.
 
-Upstream built its proofs for a blockchain, so its names come from mining. A
-job is a block header, the job request and the proof submission are mining
-calls, a proof's format is a certificate version, the target sits in the
-header's nbits field, and the headers that key the weight side are a job's
-ancestors. The rest of pouw sees a job, its weights keys, a proof, a target,
-and a tile's chance to win.
+Upstream built its proofs for a blockchain, so its names come from mining: a
+key is a block header, the prover's request for keys is a mining call, and an
+opened tile is a plain proof with a certificate version. The rest of pouw sees
+keys, quantized matrices, and opened tiles.
 """
 
-from .calls import JobMessage, PluginCall
-from .encoding import EncodedMatrix
-from .job_header import WEIGHTS_KEYS_PER_JOB, JobHeader, RandomBytes, WeightsKey
-from .proofs import (
-    GPU_FORMAT,
-    GPU_TILE,
-    PROOF_FORMAT_VERSION,
-    CommittedProduct,
-    GpuType,
-    Proof,
-    ProofFormat,
-    TileShape,
-    WeightTree,
-)
-from .target import Target
+from .keys import GET_KEYS, LISTED_WEIGHTS_KEYS, ActivationsKey, Keys, RandomBytes, WeightsKey
+from .opened_tile import GPU_FORMAT, GPU_TILE, GpuType, NoisyProduct, OpenedTile, TileFormat, TileShape
+from .quantized_matrix import QuantizedMatrix
+from .weight_tree import WeightTree
 
 __all__ = [
+    "GET_KEYS",
     "GPU_FORMAT",
     "GPU_TILE",
-    "PROOF_FORMAT_VERSION",
-    "WEIGHTS_KEYS_PER_JOB",
-    "WeightTree",
-    "CommittedProduct",
-    "EncodedMatrix",
+    "LISTED_WEIGHTS_KEYS",
+    "ActivationsKey",
     "GpuType",
-    "JobHeader",
-    "JobMessage",
-    "PluginCall",
-    "Proof",
-    "ProofFormat",
+    "Keys",
+    "NoisyProduct",
+    "OpenedTile",
+    "QuantizedMatrix",
     "RandomBytes",
-    "Target",
+    "TileFormat",
     "TileShape",
+    "WeightTree",
     "WeightsKey",
 ]

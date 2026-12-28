@@ -1,7 +1,6 @@
-"""The declared model's weights, and the check that a proof used one of them.
+"""SETUP, the protocol's Algorithm 2: the declared model's weight matrices, quantized as the GPU holds them.
 
-A proof commits to its whole weight matrix through two Merkle roots keyed by
-a weights key, one over the matrix's 8-bit codes and one over its bf16 scales,
+A claim gives the Merkle roots of its whole weight matrix under a weights key,
 so matching roots cover every code and scale of the matrix.
 """
 
@@ -9,12 +8,14 @@ from __future__ import annotations
 
 import re
 import threading
+from collections.abc import Callable, Hashable
 from concurrent.futures import Future
 from pathlib import Path
+from typing import Generic, TypeVar
 
 from safetensors import safe_open
 
-from ..upstream import WEIGHTS_KEYS_PER_JOB, EncodedMatrix, WeightsKey, WeightTree
+from ..upstream import LISTED_WEIGHTS_KEYS, QuantizedMatrix, WeightsKey, WeightTree
 
 # Projections vLLM fuses into one tensor, with the parts' rows stacked in this order.
 FUSED = {
@@ -23,13 +24,41 @@ FUSED = {
 }
 # Projections vLLM splits along their inputs across tensor-parallel GPUs. It splits the others along their outputs.
 SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
-# Weights keys whose Merkle roots stay cached, each with one entry per declared matrix shape.
-CACHED_WEIGHTS_KEYS = 16
+# Openings come for ten minutes after their commitment, and two more weights keys are issued meanwhile.
+LIVE_WEIGHTS_KEYS = LISTED_WEIGHTS_KEYS + 3
 BF16 = "BF16"
+T = TypeVar("T")
+
+
+class BuiltOnce(Generic[T]):
+    """Values built for a weights key: each once, however many threads ask, and the last used keys' kept."""
+
+    def __init__(self, build: Callable[[WeightsKey, Hashable], T]):
+        self._build = build
+        self._values: dict[WeightsKey, dict[Hashable, Future[T]]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, key: WeightsKey, name: Hashable) -> T:
+        with self._lock:
+            values = self._values[key] = self._values.pop(key, {})
+            while len(self._values) > LIVE_WEIGHTS_KEYS:
+                del self._values[next(iter(self._values))]
+            value = values.get(name)
+            first = value is None
+            if first:
+                value = values[name] = Future()
+        if first:
+            try:
+                value.set_result(self._build(key, name))
+            except BaseException as e:
+                with self._lock:
+                    values.pop(name)
+                value.set_exception(e)
+        return value.result()
 
 
 class DeclaredWeights:
-    """The weight matrices of the model's transformer layers, encoded as the plugin commits them.
+    """The weight matrices of the model's transformer layers, quantized as the plugin holds them.
 
     Each is stored as vLLM holds it: (output features, input features). With
     tensor parallelism, vLLM gives each GPU a shard of every matrix, and each
@@ -38,19 +67,20 @@ class DeclaredWeights:
 
     LAYER = re.compile(r"^(model\.layers\.\d+)\.(.+)\.weight$")
 
-    def __init__(self, matrices: dict[str, EncodedMatrix]):
+    def __init__(self, matrices: dict[str, QuantizedMatrix]):
         self.matrices = matrices
         self._shapes = {m.shape for m in matrices.values()}
-        self._roots: dict[tuple[WeightsKey, int, int], Future[dict[tuple[bytes, bytes], str]]] = {}
-        # Each matrix's Merkle trees under the newest weights keys, built when first opened. A tree
-        # holds hashes only, one sixteenth of its matrix's bytes.
-        self._trees: dict[WeightsKey, dict[str, Future[WeightTree]]] = {}
-        self._lock = threading.Lock()
+        # The names of the matrices of a shape, by their Merkle roots.
+        self._names = BuiltOnce(self._names_by_roots)
+        # A matrix's Merkle trees, built when first opened. They hold hashes only, a sixteenth of the matrix's bytes.
+        self._trees = BuiltOnce(lambda key, name: WeightTree(self.matrices[name], key))
 
     @classmethod
-    def encode(cls, tensors: dict[str, object], tensor_parallel: int = 1) -> DeclaredWeights:
+    def quantize(cls, tensors: dict[str, object], tensor_parallel: int = 1) -> DeclaredWeights:
         """Declares float matrices, as NumPy arrays or PyTorch tensors, by their names in a checkpoint."""
-        return cls(cls.split_like_vllm({name: EncodedMatrix.encode(t) for name, t in tensors.items()}, tensor_parallel))
+        return cls(
+            cls.split_like_vllm({name: QuantizedMatrix.quantize(t) for name, t in tensors.items()}, tensor_parallel)
+        )
 
     @classmethod
     def from_safetensors(cls, paths: list[Path], tensor_parallel: int = 1) -> DeclaredWeights:
@@ -59,11 +89,11 @@ class DeclaredWeights:
             with safe_open(str(path), framework="pt") as f:
                 for name in f.keys():
                     if cls.declares(name, f.get_slice(name)):
-                        matrices[name] = EncodedMatrix.encode(f.get_tensor(name))
+                        matrices[name] = QuantizedMatrix.quantize(f.get_tensor(name))
         return cls(cls.split_like_vllm(matrices, tensor_parallel))
 
     @classmethod
-    def split_like_vllm(cls, matrices: dict[str, EncodedMatrix], tensor_parallel: int) -> dict[str, EncodedMatrix]:
+    def split_like_vllm(cls, matrices: dict[str, QuantizedMatrix], tensor_parallel: int) -> dict[str, QuantizedMatrix]:
         """The matrices each of tensor_parallel GPUs holds: its shard of every part, fused as vLLM fuses them."""
         if tensor_parallel == 1:
             return cls.fuse_like_vllm(matrices)
@@ -82,8 +112,8 @@ class DeclaredWeights:
         """Whether a checkpoint's tensor, as safetensors describes it, is a matrix of a transformer layer.
 
         Raises ValueError for one that isn't bf16. vLLM casts such a tensor to
-        bf16 when it loads the model, and the plugin encodes the result. The
-        verifier encodes the file's values, so its roots match the plugin's
+        bf16 when it loads the model, and the plugin quantizes the result. The
+        verifier quantizes the file's values, so its roots match the plugin's
         only if it repeats vLLM's cast exactly, which is untested.
         """
         if not cls.LAYER.match(name) or len(tensor.get_shape()) != 2:
@@ -93,61 +123,23 @@ class DeclaredWeights:
         return True
 
     @classmethod
-    def fuse_like_vllm(cls, matrices: dict[str, EncodedMatrix]) -> dict[str, EncodedMatrix]:
+    def fuse_like_vllm(cls, matrices: dict[str, QuantizedMatrix]) -> dict[str, QuantizedMatrix]:
         """Replace each complete group of parts with the fused matrix vLLM builds, in place."""
         layers = {m.group(1) for name in matrices if (m := cls.LAYER.match(name))}
         for layer in sorted(layers):
             for fused, parts in FUSED.items():
                 names = [f"{layer}.{p}.weight" for p in parts]
                 if all(n in matrices for n in names):
-                    matrices[f"{layer}.{fused}.weight"] = EncodedMatrix.stack([matrices.pop(n) for n in names])
+                    matrices[f"{layer}.{fused}.weight"] = QuantizedMatrix.stack([matrices.pop(n) for n in names])
         return matrices
 
-    def has_shape(self, n: int, k: int) -> bool:
-        return (n, k) in self._shapes
-
-    def match(self, key: WeightsKey, n: int, k: int, roots: tuple[bytes, bytes]) -> str | None:
-        """Name of the declared (n, k) matrix whose roots under key are roots, if any."""
-        cache_key = (key, n, k)
-        with self._lock:
-            names = self._roots.get(cache_key)
-            first = names is None
-            if first:
-                names = self._roots[cache_key] = Future()
-                self._forget_old_keys()
-        if first:
-            try:
-                names.set_result({m.roots(key): name for name, m in self.matrices.items() if m.shape == (n, k)})
-            except BaseException as e:
-                with self._lock:
-                    if self._roots.get(cache_key) is names:
-                        del self._roots[cache_key]
-                names.set_exception(e)
-                raise
-        return names.result().get(roots)
+    def match(self, key: WeightsKey, shape: tuple[int, int], roots: tuple[bytes, bytes]) -> str | None:
+        """The name of the declared matrix of this shape whose Merkle roots under key are roots, if any."""
+        return self._names.get(key, shape).get(roots) if shape in self._shapes else None
 
     def tree(self, key: WeightsKey, name: str) -> WeightTree:
-        """The Merkle trees of the declared matrix called name under key, kept for the keys that live jobs list."""
-        with self._lock:
-            trees = self._trees.setdefault(key, {})
-            # Jobs issued before and after a new key list one key more between them than either does.
-            while len(self._trees) > WEIGHTS_KEYS_PER_JOB + 1:
-                del self._trees[next(iter(self._trees))]
-            tree = trees.get(name)
-            first = tree is None
-            if first:
-                tree = trees[name] = Future()
-        if first:
-            try:
-                tree.set_result(WeightTree(self.matrices[name], key))
-            except BaseException as e:
-                with self._lock:
-                    if trees.get(name) is tree:
-                        del trees[name]
-                tree.set_exception(e)
-                raise
-        return tree.result()
+        """The Merkle trees of the declared matrix called name under key."""
+        return self._trees.get(key, name)
 
-    def _forget_old_keys(self) -> None:
-        while len(self._roots) > CACHED_WEIGHTS_KEYS * len(self._shapes):
-            del self._roots[next(iter(self._roots))]
+    def _names_by_roots(self, key: WeightsKey, shape: tuple[int, int]) -> dict[tuple[bytes, bytes], str]:
+        return {matrix.roots(key): name for name, matrix in self.matrices.items() if matrix.shape == shape}

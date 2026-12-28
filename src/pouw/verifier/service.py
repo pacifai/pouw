@@ -1,68 +1,71 @@
-"""The verifier's service: answers the plugin's calls, and logs one JSON line per verdict."""
+"""The verifier's service: issues keys, answers commitments and openings, and logs one JSON line per verdict."""
 
 from __future__ import annotations
 
 import json
-import socketserver
+import os
 import threading
 import time
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
-from typing import BinaryIO, Callable
 
-from ..json_rpc import answer, start_server
-from ..upstream import PluginCall
-from .checks import Verdict, Verifier
-from .commitments import CommitmentCall, CommitVerdict
+from ..beacon.issuer import KeyIssuer
+from ..transcript import COMMIT, OPEN, records
+from ..upstream import GET_KEYS
+from .check import Verdict, Verifier
 
-# The calls that check a proof. They take nearly all of the verifier's time, and each stands alone.
-PROOF_CHECKS = frozenset({PluginCall.SUBMIT_PROOF, CommitmentCall.OPEN})
+# Checking an opening takes nearly all of the verifier's time, and each one stands alone.
+PARALLEL = frozenset({OPEN})
 
 
 class VerifierService:
-    def __init__(
-        self,
-        verifier: Verifier,
-        log_path: Path | None = None,
-        on_submission: Callable[[float, dict], None] | None = None,
-    ):
+    """Answers a prover's calls.
+
+    A commitment waits for the openings sent before it on the same connection,
+    so a prover sends its commitments on a connection of their own.
+    """
+
+    def __init__(self, verifier: Verifier, issuer: KeyIssuer | None = None, log_path: Path | None = None):
         self.verifier = verifier
+        self.issuer = issuer
         self.log_path = log_path
-        self.on_submission = on_submission
         self._logging = threading.Lock()
 
-    def start(self, socket_path: str | None = None, tcp: tuple[str, int] | None = None) -> socketserver.BaseServer:
-        return start_server(self.handle, socket_path, tcp)
-
-    def handle(self, rfile: BinaryIO, wfile: BinaryIO) -> None:
-        answer(rfile, wfile, self.dispatch, PROOF_CHECKS)
-
     def dispatch(self, method: str, params: object, now: float | None = None) -> dict:
-        """Answers one call. A proof's job is aged at now, the time the call arrived, so that a wait
-        for a free worker thread doesn't make an on-time proof late."""
-        now = time.time() if now is None else now
-        if method == PluginCall.GET_JOB:
-            return self.verifier.issue(params).message().to_dict()
-        if method == PluginCall.SUBMIT_PROOF:
-            if self.on_submission is not None:
-                self.on_submission(now, params)
-            verdict = self.verifier.check_submission(params, now)
-            self._log(verdict)
-            return {"accepted": verdict.accepted, "reason": verdict.reason}
-        if method == CommitmentCall.COMMIT and hasattr(self.verifier, "commit"):
-            verdict = self.verifier.commit(params, now)
-            self._log(verdict)
-            return {"accepted": verdict.accepted, "reason": verdict.reason}
-        if method == CommitmentCall.OPEN and hasattr(self.verifier, "open"):
-            verdict = self.verifier.open(params, now)
-            self._log(verdict)
-            return {"accepted": verdict.accepted, "reason": verdict.reason}
+        """Answers one call. A commitment arrives at now, the time its call did, however long it waited for a thread."""
+        if method == GET_KEYS and self.issuer is not None:
+            return self.issuer.issue().message()
+        if method == COMMIT:
+            return self._answer(self.verifier.commit(params, now))
+        if method == OPEN:
+            return self._answer(self.verifier.open(params))
         raise ValueError(f"Method {method} not found")
 
-    def _log(self, verdict: Verdict | CommitVerdict) -> None:
+    def check_transcript(self, path: Path) -> None:
+        """Judges each commitment and opening of a transcript, and skips every other line.
+
+        Openings are checked at once on every core, each after its commitment.
+        """
+        workers = os.cpu_count() or 1
+        openings: deque[Future] = deque()
+        with ThreadPoolExecutor(workers) as pool:
+            for method, params in records(path):
+                if method == COMMIT:
+                    self.dispatch(method, params)
+                elif method == OPEN:
+                    openings.append(pool.submit(self.dispatch, method, params))
+                if len(openings) > 2 * workers:
+                    openings.popleft().result()
+            for opening in openings:
+                opening.result()
+
+    def _answer(self, verdict: Verdict) -> dict:
         line = json.dumps({"time": time.time(), **asdict(verdict)})
         with self._logging:
             print(line, flush=True)
             if self.log_path is not None:
                 with self.log_path.open("a") as f:
                     f.write(line + "\n")
+        return {"accepted": verdict.accepted, "reason": verdict.reason}
