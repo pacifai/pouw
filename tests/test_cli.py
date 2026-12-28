@@ -51,9 +51,21 @@ def test_transcript_is_checked_without_the_beacon(prove, tmp_path, capsys):
     finally:
         stop_server(server)
     public = key.public.raw.hex()
-    main(["check-transcript", str(transcript), *prove[1], "--beacon-key", public, "--log", str(log)])
+    main(["check-transcripts", str(transcript), str(transcript), *prove[1], "--beacon-key", public, "--log", str(log)])
     main(["credit", str(log)])
-    assert "commitments with every pick opened: 1" in capsys.readouterr().out
+    # The transcript was given twice, and counts once.
+    out = capsys.readouterr().out
+    assert "commitments: 1  refused: 1" in out and "commitments with every pick opened: 1" in out
+
+
+def test_check_transcripts_refuses_a_missing_file_and_a_used_log(prove, tmp_path):
+    transcript, used, key = tmp_path / "transcript.jsonl", tmp_path / "log.jsonl", ["--beacon-key", "00" * 32]
+    with pytest.raises(SystemExit, match="no such transcript: .*transcript.jsonl"):
+        main(["check-transcripts", str(transcript), *prove[1], *key])
+    for path in (transcript, used):
+        path.touch()
+    with pytest.raises(SystemExit, match="would count twice"):
+        main(["check-transcripts", str(transcript), *prove[1], *key, "--log", str(used)])
 
 
 def test_tcp_defaults_to_localhost_and_other_hosts_need_a_flag(tmp_path):

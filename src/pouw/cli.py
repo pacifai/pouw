@@ -62,10 +62,16 @@ def prove(args: argparse.Namespace) -> None:
         client.close()
 
 
-def check_transcript(args: argparse.Namespace) -> None:
+def check_transcripts(args: argparse.Namespace) -> None:
+    if missing := [str(path) for path in args.transcripts if not path.exists()]:
+        raise SystemExit(f"no such transcript: {', '.join(missing)}")
+    if args.log and args.log.exists():
+        raise SystemExit(f"{args.log} exists; a multiplication checked again into the same log would count twice")
     keys = SignedKeys(BeaconPublicKey(bytes.fromhex(args.beacon_key)))
     verifier = _verifier(keys, args.weights, Settings.load(args.settings))
-    VerifierService(verifier, log_path=_ready(args.log)).check_transcript(args.transcript)
+    service = VerifierService(verifier, log_path=_ready(args.log))
+    for transcript in args.transcripts:
+        service.check_transcript(transcript)
 
 
 def print_credit(args: argparse.Namespace) -> None:
@@ -184,13 +190,19 @@ def parser() -> argparse.ArgumentParser:
     )
     _add_settings(c)
 
-    c = commands.add_parser("check-transcript", help="check a transcript, long after the prover wrote it")
-    c.set_defaults(run=check_transcript)
-    c.add_argument("transcript", type=Path, help="file that prove --transcript wrote")
+    c = commands.add_parser("check-transcripts", help="check transcripts, long after the prover wrote them")
+    c.set_defaults(run=check_transcripts)
+    c.add_argument(
+        "transcripts",
+        nargs="+",
+        type=Path,
+        help="files that prove --transcript wrote; a multiplication in several of them is credited once, so name every "
+        "transcript of the time in question",
+    )
     _add_weights(c)
     c.add_argument("--beacon-key", required=True, help="the beacon's public key, in hex, as the beacon prints it")
     _add_settings(c)
-    c.add_argument("--log", type=Path, help="append one JSON line per verdict, for credit")
+    c.add_argument("--log", type=Path, help="new file for one JSON line per verdict, for credit")
 
     c = commands.add_parser("credit", help="add up the work that a verifier's log credits")
     c.set_defaults(run=print_credit)

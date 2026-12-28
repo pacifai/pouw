@@ -39,9 +39,10 @@ def beacon(key):
     return BeaconService(KeyIssuer(60, W_INTERVAL_S), key)
 
 
-def _written(path, declared, beacon, stamped_at=ISSUED + MAX_KEY_AGE_S, seed=7):
-    """One multiplication committed and opened in the transcript, its commitment stamped at the given time."""
-    prover = multiplied(beacon.dispatch(GET_KEYS, None, ISSUED), declared.matrices[O_PROJ], seed=seed)
+def _written(path, declared, beacon, stamped_at=ISSUED + MAX_KEY_AGE_S, seed=7, multiplications=1):
+    """A commitment and its openings in the transcript, with the commitment stamped at the given time."""
+    matrices = [declared.matrices[O_PROJ]] * multiplications
+    prover = multiplied(beacon.dispatch(GET_KEYS, None, ISSUED), *matrices, seed=seed)
     commitment = prover.commit()
     digest = {"commitment": prover.commitment.digest.hex()}
     commitment[TIMESTAMP] = beacon.dispatch(TIMESTAMP_CALL, digest, stamped_at)
@@ -85,6 +86,15 @@ def test_honest_transcript_is_credited_long_after_it_was_written(verifier, decla
     (commitment,), openings = _checked(path, verifier)
     assert commitment.accepted and commitment.tiles == TILES and commitment.key_age_s == MAX_KEY_AGE_S
     assert all(opening.accepted for opening in openings) and openings[-1].credit > 0
+
+
+def test_multiplication_in_two_transcripts_is_credited_once(verifier, declared, beacon, tmp_path):
+    first = _written(tmp_path / "first.jsonl", declared, beacon)
+    # The same multiplication, committed beside a new one and stamped again.
+    second = _written(tmp_path / "second.jsonl", declared, beacon, stamped_at=ISSUED + 1, multiplications=2)
+    assert _checked(first, verifier)[1][-1].credit > 0
+    assert _refused(second, verifier) == Check.NEW_WORK
+    assert _refused(first, verifier) == Check.NEW_WORK
 
 
 def test_commitment_stamped_when_its_key_was_not_fresh_is_refused(verifier, declared, beacon, tmp_path):
