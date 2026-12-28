@@ -1,11 +1,10 @@
-"""Coverage: how much of a run's multiply-adds ran the noisy multiplication, and how much accepted proofs credit.
+"""Coverage: how much of a run's multiply-adds ran the noisy multiplication.
 
-A run directory from scripts/run_e2e.sh with STEPS=1 and SHAPES=1 holds
-steps.jsonl (patches/0004, one line per forward pass), gemm_shapes.jsonl
-(patches/0003, one line per linear call that ran outside a CUDA graph, with
-the plugin's reason when it ran plain), verifier.jsonl, vllm.log,
-serving_since, and the model's config.json. Work before serving_since is
-vLLM's warm-up and is left out.
+A run directory holds steps.jsonl (patches/0004, one line per forward pass),
+gemm_shapes.jsonl (patches/0003, one line per linear call that ran outside a
+CUDA graph, with the plugin's reason when it ran plain), serving_since, and
+the model's config.json. Work before serving_since is vLLM's warm-up and is
+left out.
 
 Every multiply-add is counted from the forward passes and the model's shape.
 Work that wasn't noisy gets one reason:
@@ -18,8 +17,8 @@ Work that wasn't noisy gets one reason:
 | a plugin reason | Linear calls the plugin logged as plain, such as small_batch or admission_closed |
 | unlogged | Linear work in eager forward passes that the plugin's log doesn't account for |
 
-The plugin pads a noisy batch up to a fixed number of rows. The padding is
-proven work that no token asked for, so it is reported beside the noisy work
+The plugin pads a noisy batch up to a fixed number of rows. No token asked
+for the padding, so it is reported beside the noisy work
 and outside the run's total.
 """
 
@@ -34,12 +33,6 @@ from pathlib import Path
 LINEAR = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
 OPS = (*LINEAR, "lm_head", "attention")
 NOISY = "noisy"
-# What upstream's plugin logs for each winning tile, in vllm.log.
-WINNER_LINES = {
-    "sent": "handed to the gateway",
-    "dropped_by_acceptance_rule": "not jackpot-admissible",
-    "stale": "became stale",
-}
 
 
 @dataclass(frozen=True)
@@ -99,8 +92,6 @@ class Tally:
     noisy: float = 0.0
     # Rows the plugin added to fill a noisy batch, in multiply-adds.
     padding: float = 0.0
-    proven: float = 0.0
-    proofs: int = 0
 
     def __post_init__(self):
         self.reasons: dict[str, float] = defaultdict(float)
@@ -112,15 +103,12 @@ class Tally:
             "share": self.total / total if total else 0.0,
             "noisy_share": self.noisy / total if total else 0.0,
             "padding_share": self.padding / total if total else 0.0,
-            "proven_share": self.proven / total if total else 0.0,
-            "proofs": self.proofs,
-            "proven_spread": 1 / math.sqrt(self.proofs) if self.proofs else None,
             "uncovered_share": {r: macs / total for r, macs in self.reasons.items() if macs} if total else {},
         }
 
 
 class RunCoverage:
-    """One run's multiply-adds by operation: how many ran noisy, how many proofs credit, and why the rest didn't."""
+    """One run's multiply-adds by operation: how many ran noisy, and why the rest didn't."""
 
     def __init__(self, run: Path, config: Path | None = None):
         self.run = run
@@ -128,11 +116,9 @@ class RunCoverage:
         since = float((run / "serving_since").read_text())
         self.steps = self._read(run / "steps.jsonl", since)
         self.gemms = self._read(run / "gemm_shapes.jsonl", since)
-        self.verdicts = self._read(run / "verifier.jsonl", since)
         self.tallies = {op: Tally() for op in OPS}
         self._count_steps()
         self._count_linear_calls()
-        self._count_proven()
 
     @staticmethod
     def _read(path: Path, since: float) -> list[dict]:
@@ -172,24 +158,9 @@ class RunCoverage:
             t = self.tallies[op]
             t.reasons["unlogged"] += max(0.0, t.total - t.noisy - sum(t.reasons.values()))
 
-    def _count_winners(self) -> dict[str, int]:
-        """Winning tiles by what the plugin did with them, over the whole run, warm-up included."""
-        log = self.run / "vllm.log"
-        text = log.read_text(errors="replace") if log.exists() else ""
-        return {outcome: text.count(line) for outcome, line in WINNER_LINES.items()}
-
-    def _count_proven(self) -> None:
-        for v in self.verdicts:
-            if v["accepted"] and "weight" in v and "work" in v:
-                t = self.tallies[v["weight"].split(".")[-2]]
-                t.proven += v["work"]
-                t.proofs += 1
-
     def report(self) -> dict:
         total = sum(t.total for t in self.tallies.values())
-        proofs = sum(t.proofs for t in self.tallies.values())
         noisy = sum(t.noisy for t in self.tallies.values())
-        proven = sum(t.proven for t in self.tallies.values())
         seconds = max((s["time"] for s in self.steps), default=0) - min((s["time"] for s in self.steps), default=0)
         reasons = sorted({r for t in self.tallies.values() for r, macs in t.reasons.items() if macs})
         return {
@@ -202,17 +173,9 @@ class RunCoverage:
             "linear_calls_logged": len(self.gemms),
             "seconds": seconds,
             "noisy_per_s": noisy / seconds if seconds else None,
-            "proven_per_s": proven / seconds if seconds else None,
-            "winners": self._count_winners(),
-            "submissions": len(self.verdicts),
-            "rejected": sum(not v["accepted"] for v in self.verdicts),
-            "rejected_by_check": dict(Counter(v["check"] for v in self.verdicts if not v["accepted"])),
             "share": 1.0,
             "noisy_share": noisy / total if total else 0.0,
             "padding_share": sum(t.padding for t in self.tallies.values()) / total if total else 0.0,
-            "proven_share": proven / total if total else 0.0,
-            "proofs": proofs,
-            "proven_spread": 1 / math.sqrt(proofs) if proofs else None,
             "uncovered_share": {r: sum(t.reasons[r] for t in self.tallies.values()) / total for r in reasons}
             if total
             else {},
@@ -223,21 +186,16 @@ class RunCoverage:
     def table(report: dict) -> str:
         """A report as a Markdown table: shares of all multiply-adds, in percent."""
         reasons = list(report["uncovered_share"])
-        head = "| Operation | Share | Noisy | Padding | Proven (spread) | " + " | ".join(reasons) + " |"
+        head = "| Operation | Share | Noisy | Padding | " + " | ".join(reasons) + " |"
         lines = [f"{report['run']}: {report['macs']:.3g} multiply-adds in {report['steps']} forward passes", "", head]
-        lines.append("|" + "---|" * (5 + len(reasons)))
+        lines.append("|" + "---|" * (4 + len(reasons)))
         for op, r in [*report["ops"].items(), ("all", report)]:
-            spread = f" (±{r['proven_spread'] * 100:.0f}%, {r['proofs']})" if r["proven_spread"] else ""
             cells = [f"{r['uncovered_share'].get(reason, 0) * 100:.1f}" for reason in reasons]
             lines.append(
                 f"| {op} | {r['share'] * 100:.1f} | {r['noisy_share'] * 100:.1f} | {r['padding_share'] * 100:.1f} | "
-                f"{r['proven_share'] * 100:.1f}{spread} | " + " | ".join(cells) + " |"
+                + " | ".join(cells)
+                + " |"
             )
-        winners = ", ".join(f"{n} {outcome.replace('_', ' ')}" for outcome, n in report["winners"].items())
-        lines += ["", f"winning tiles: {winners}"]
         if report["seconds"]:
-            lines.append(
-                f"over {report['seconds']:.0f} s: {report['noisy_per_s']:.3g} noisy and "
-                f"{report['proven_per_s']:.3g} proven multiply-adds per second"
-            )
+            lines += ["", f"over {report['seconds']:.0f} s: {report['noisy_per_s']:.3g} noisy multiply-adds per second"]
         return "\n".join(lines)

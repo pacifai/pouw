@@ -18,6 +18,10 @@ from pearl_mining import BlockHeader, IncompleteBlockHeader
 
 HEADER_VERSION = 1
 RANDOM_VALUE_BYTES = 32
+# Upstream reads a lottery target from every header. No check uses it, so every header carries this one, in
+# Bitcoin's compact encoding: a length in bytes, then a three-byte mantissa.
+TARGET_BITS = 0x1A44B82F
+TARGET = (TARGET_BITS & 0xFFFFFF) << 8 * ((TARGET_BITS >> 24) - 3)
 # Upstream's verify accepts weights keyed by any of the last four headers before the job's.
 WEIGHTS_KEYS_PER_JOB = 4
 # Returns the given number of random bytes, as os.urandom does.
@@ -35,22 +39,20 @@ class WeightsKey:
       job's header back to the key a proof used.
     - merkle_root: 32 random bytes.
     - timestamp: when the verifier issued the key.
-    - nbits: the jobs' target.
+    - nbits: TARGET_BITS.
     - the fields that complete the header: zeros.
     """
 
     raw: bytes
 
     @classmethod
-    def new(
-        cls, previous: WeightsKey | None, target_bits: int, issued_at: float, random_bytes: RandomBytes
-    ) -> WeightsKey:
+    def new(cls, previous: WeightsKey | None, issued_at: float, random_bytes: RandomBytes) -> WeightsKey:
         header = IncompleteBlockHeader(
             version=HEADER_VERSION,
             prev_block=random_bytes(RANDOM_VALUE_BYTES) if previous is None else previous.hash,
             merkle_root=random_bytes(RANDOM_VALUE_BYTES),
             timestamp=int(issued_at),
-            nbits=target_bits,
+            nbits=TARGET_BITS,
         )
         return cls(bytes(BlockHeader(header, bytes(RANDOM_VALUE_BYTES)).to_bytes()))
 
@@ -77,19 +79,19 @@ class JobHeader:
     - prev_block: the hash of the newest weights key the job lists.
     - merkle_root: the job's random value, 32 random bytes.
     - timestamp: when the verifier issued the job.
-    - nbits: the target a winning tile's hash meets.
+    - nbits: TARGET_BITS.
     """
 
     raw: bytes
 
     @classmethod
-    def new(cls, weights_key: WeightsKey, target_bits: int, issued_at: float, random_bytes: RandomBytes) -> JobHeader:
+    def new(cls, weights_key: WeightsKey, issued_at: float, random_bytes: RandomBytes) -> JobHeader:
         header = IncompleteBlockHeader(
             version=HEADER_VERSION,
             prev_block=weights_key.hash,
             merkle_root=random_bytes(RANDOM_VALUE_BYTES),
             timestamp=int(issued_at),
-            nbits=target_bits,
+            nbits=TARGET_BITS,
         )
         return cls(bytes(header.to_bytes()))
 

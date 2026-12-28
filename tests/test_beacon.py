@@ -11,10 +11,9 @@ from pearl_gateway.config import MinerRpcConfig
 from pouw.beacon.service import BeaconCall, BeaconService
 from pouw.beacon.signatures import BEACON, BeaconKey
 from pouw.json_rpc import stop_server
-from pouw.upstream import PluginCall, Target
+from pouw.upstream import PluginCall
 from pouw.verifier.jobs import JobIssuer
 
-TARGET = Target.for_win_probability(1 / 50, 2048)
 ISSUED, SEEN = 1000.5, 1007.25
 DIGEST = bytes(range(32))
 
@@ -26,12 +25,12 @@ def key():
 
 @pytest.fixture
 def beacon(key):
-    return BeaconService(JobIssuer(TARGET, interval_s=5, max_age_s=15, weights_key_interval_s=300), key)
+    return BeaconService(JobIssuer(interval_s=5, max_age_s=15, weights_key_interval_s=300), key)
 
 
 def test_public_key_reads_a_signed_job_with_its_issue_time(beacon, key):
     signed = beacon.dispatch(PluginCall.GET_JOB, None, now=ISSUED)
-    job = key.public.job(signed, TARGET)
+    job = key.public.job(signed)
     assert job == beacon.issuer.current(now=ISSUED) and job.issued_at == ISSUED
     assert job.message().to_dict() == {name: value for name, value in signed.items() if name != BEACON}
 
@@ -58,7 +57,7 @@ def test_job_with_anything_changed_is_not_the_beacon_s(beacon, key):
         {**signed, BEACON: [], keys: 7},
         None,
     ]
-    assert [key.public.job(message, TARGET) for message in changed] == [None] * len(changed)
+    assert [key.public.job(message) for message in changed] == [None] * len(changed)
 
 
 def test_public_key_reads_the_time_the_beacon_saw_a_digest(beacon, key):

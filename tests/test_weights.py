@@ -21,7 +21,7 @@ def test_concurrent_misses_hash_each_matrix_once(monkeypatch):
         calls.append(key)
         return real(matrix, key)
 
-    key = WeightsKey.new(None, target_bits=0x1D00FFFF, issued_at=0, random_bytes=os.urandom)
+    key = WeightsKey.new(None, issued_at=0, random_bytes=os.urandom)
     roots = declared.matrices["m1"].roots(key)
     monkeypatch.setattr(EncodedMatrix, "roots", counted)
     results = []

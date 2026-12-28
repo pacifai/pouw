@@ -46,7 +46,7 @@ class TranscriptVerifier(CommittedTilesVerifier):
         return super().open(params, self._stamped.get(name) if isinstance(name, str) else None)
 
     def _check_issued_job(self, s: Submission, job_message: object) -> None:
-        job = self.beacon.job(job_message, self.issuer.target)
+        job = self.beacon.job(job_message)
         if job is None:
             raise Rejection("issued_job", "unknown job: not signed by the beacon")
         if self.issuer.lookup(job.header) is None:

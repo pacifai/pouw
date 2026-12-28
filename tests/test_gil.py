@@ -11,11 +11,10 @@ import threading
 import time
 
 import numpy as np
-import pytest
 
 from pouw.prover.cpu_prover import random_activations
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import CommittedProduct, Proof, Target
+from pouw.upstream import CommittedProduct
 from pouw.verifier.jobs import JobIssuer
 
 N, K = 256, 4096  # wide enough that one check takes tens of milliseconds
@@ -25,11 +24,9 @@ MIN_TURNS_PER_CHECK = 5
 NAME = "model.layers.0.self_attn.o_proj.weight"
 
 
-@pytest.mark.parametrize("check", [Proof.wins, Proof.tile_hash])
-def test_checking_a_proof_lets_other_threads_run(check):
+def test_checking_a_proof_lets_other_threads_run():
     weights = np.random.default_rng(1).standard_normal((N, K), dtype=np.float32) * 0.02
-    job = JobIssuer(Target.for_win_probability(1 / 4, K), interval_s=60, max_age_s=60, weights_key_interval_s=300)
-    job = job.current()
+    job = JobIssuer(interval_s=60, max_age_s=60, weights_key_interval_s=300).current()
     B = DeclaredWeights.encode({NAME: weights}).matrices[NAME]
     proof = CommittedProduct(job.header, job.weights_keys, random_activations(64, K, seed=7), B).proof(0, 0)
 
@@ -49,7 +46,7 @@ def test_checking_a_proof_lets_other_threads_run(check):
     windows = []
     for _ in range(CHECKS):
         start = time.perf_counter()
-        check(proof, job.header)
+        proof.tile_hash(job.header)
         windows.append((start, time.perf_counter()))
 
     stop.set()

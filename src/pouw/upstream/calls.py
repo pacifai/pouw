@@ -1,4 +1,4 @@
-"""The calls upstream's plugin makes to its gateway, which the verifier answers in the gateway's place."""
+"""The call upstream's plugin makes to its gateway for a job, which pouw answers in the gateway's place."""
 
 from __future__ import annotations
 
@@ -6,21 +6,19 @@ import base64
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .job_header import JobHeader, WeightsKey
+from .job_header import TARGET, JobHeader, WeightsKey
 
 
 class PluginCall(StrEnum):
     # The plugin asks for the current job, whose header seeds the noise of every multiplication.
     GET_JOB = "getMiningInfo"
-    # The plugin sends the proof of one winning tile, with the job it used.
-    SUBMIT_PROOF = "submitPlainProof"
 
 
 @dataclass(frozen=True)
 class JobMessage:
     """A job as it travels over the plugin's socket, in the form upstream's MiningJob reads.
 
-    The prover sends the job back with each proof, so every field but the
+    The prover sends the job back with each commitment, so every field but the
     header holds whatever the prover sent, and the verifier compares the
     message with the one it issued.
     """
@@ -32,12 +30,9 @@ class JobMessage:
     weights_keys: object
 
     @classmethod
-    def issued(
-        cls, header: JobHeader, target: int, proof_format_version: int, weights_keys: tuple[WeightsKey, ...]
-    ) -> JobMessage:
-        return cls(
-            header, target, proof_format_version, [base64.b64encode(key.raw).decode("ascii") for key in weights_keys]
-        )
+    def issued(cls, header: JobHeader, proof_format_version: int, weights_keys: tuple[WeightsKey, ...]) -> JobMessage:
+        keys = [base64.b64encode(key.raw).decode("ascii") for key in weights_keys]
+        return cls(header, TARGET, proof_format_version, keys)
 
     def listed_weights_keys(self) -> tuple[WeightsKey, ...]:
         """The weights keys of a job read from the verifier."""

@@ -15,7 +15,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from ..upstream import JobMessage, Target
+from ..upstream import JobMessage
 from ..verifier.jobs import Job
 
 SEED_BYTES = 32
@@ -58,7 +58,7 @@ class BeaconPublicKey:
         self.raw = raw
         self._key = Ed25519PublicKey.from_public_bytes(raw)
 
-    def job(self, message: object, target: Target) -> Job | None:
+    def job(self, message: object) -> Job | None:
         """The job of a signed message, or None unless the beacon signed it with its issue time."""
         job = JobMessage.from_dict(message)
         if job is None:
@@ -66,7 +66,7 @@ class BeaconPublicKey:
         try:
             signed = message[BEACON]
             self._key.verify(bytes.fromhex(signed["signature"]), _job_bytes(signed["issued_at"], job))
-            return Job(job.header, target, signed["issued_at"], job.listed_weights_keys())
+            return Job(job.header, signed["issued_at"], job.listed_weights_keys())
         except UNSIGNED:
             return None
 

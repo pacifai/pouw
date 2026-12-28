@@ -22,39 +22,32 @@ from ..upstream import (
     JobHeader,
     JobMessage,
     RandomBytes,
-    Target,
     WeightsKey,
 )
 
 KEEP_MAX_AGES = 4
-MAX_GPU_ID_LEN = 128
-# Bounds the jobs a flood of made-up GPU IDs can make the verifier keep.
-MAX_GPU_IDS = 256
 
 
 @dataclass(frozen=True)
 class Job:
     header: JobHeader
-    target: Target
     issued_at: float
     # Newest first. The header names the newest.
     weights_keys: tuple[WeightsKey, ...]
     proof_format_version: int = PROOF_FORMAT_VERSION
-    gpu_id: str | None = None
 
     @property
     def job_id(self) -> str:
         return self.header.random_value.hex()[:12]
 
     def message(self) -> JobMessage:
-        return JobMessage.issued(self.header, self.target.value, self.proof_format_version, self.weights_keys)
+        return JobMessage.issued(self.header, self.proof_format_version, self.weights_keys)
 
 
 class JobIssuer:
-    """Hands out a new job every interval_s for each GPU ID, and looks up the jobs it issued.
+    """Hands out a new job every interval_s, and looks up the jobs it issued.
 
-    The ID None stands for the shared job, used when attribution is off or a prover sends no ID.
-    Every ID's jobs share the weights keys. A key is listed for WEIGHTS_KEYS_PER_JOB intervals of
+    A weights key is listed for WEIGHTS_KEYS_PER_JOB intervals of
     weights_key_interval_s, and a new one starts every interval.
 
     The issuer forgets a job, and the verifier its tiles, keep_s after issuing
@@ -66,26 +59,18 @@ class JobIssuer:
 
     def __init__(
         self,
-        target: Target,
         interval_s: float,
         max_age_s: float,
         weights_key_interval_s: float,
-        on_new_job: Callable[[Job], None] | None = None,
-        forget_old: bool = True,
-        max_gpu_ids: int = MAX_GPU_IDS,
         random_bytes: RandomBytes = os.urandom,
     ):
-        self.target = target
         self.interval_s = interval_s
         self.max_age_s = max_age_s
         self.weights_key_interval_s = weights_key_interval_s
-        self.on_new_job = on_new_job
-        self.forget_old = forget_old
-        self.max_gpu_ids = max_gpu_ids
         self.random_bytes = random_bytes
         self.on_forget: Callable[[list[bytes]], None] | None = None
         self._issued: dict[bytes, Job] = {}
-        self._current: dict[str | None, Job] = {}
+        self._current: Job | None = None
         self._weights_keys: tuple[WeightsKey, ...] = ()
         self._lock = threading.Lock()
 
@@ -94,32 +79,20 @@ class JobIssuer:
         """How long the issuer remembers a job: well past the maximum age, after which no proof under it can pass."""
         return KEEP_MAX_AGES * self.max_age_s
 
-    def current(self, now: float | None = None, gpu_id: str | None = None) -> Job:
-        """The GPU's current job, issued now if it has none, it's older than interval_s, or the clock ran backward.
-
-        Raises ValueError for a new GPU ID when max_gpu_ids IDs already hold live jobs.
-        """
+    def current(self, now: float | None = None) -> Job:
+        """The current job, issued now if there is none, it's older than interval_s, or the clock ran backward."""
         now = time.time() if now is None else now
         forgotten: list[bytes] = []
-        try:
-            with self._lock:
-                job = self._current.get(gpu_id)
-                if job is None or not 0 <= now - job.issued_at < self.interval_s:
-                    if self.forget_old:
-                        forgotten = self._forget_before(now - self.keep_s)
-                    if gpu_id is not None and gpu_id not in self._current and self._gpu_ids() >= self.max_gpu_ids:
-                        raise ValueError(f"too many GPU IDs: at most {self.max_gpu_ids} may hold live jobs")
-                    keys = self._weights_keys_at(now)
-                    header = JobHeader.new(keys[0], self.target.bits, now, self.random_bytes)
-                    job = Job(header, self.target, now, keys, gpu_id=gpu_id)
-                    if self.on_new_job is not None:
-                        self.on_new_job(job)
-                    self._current[gpu_id] = job
-                    self._issued[job.header.raw] = job
-                return job
-        finally:
-            if forgotten and self.on_forget is not None:
-                self.on_forget(forgotten)
+        with self._lock:
+            job = self._current
+            if job is None or not 0 <= now - job.issued_at < self.interval_s:
+                forgotten = self._forget_before(now - self.keep_s)
+                keys = self._weights_keys_at(now)
+                job = self._current = Job(JobHeader.new(keys[0], now, self.random_bytes), now, keys)
+                self._issued[job.header.raw] = job
+        if forgotten and self.on_forget is not None:
+            self.on_forget(forgotten)
+        return job
 
     def remember(self, job: Job) -> None:
         with self._lock:
@@ -138,18 +111,14 @@ class JobIssuer:
         """
         keys = self._weights_keys
         if not keys or not 0 <= now - keys[0].issued_at < self.weights_key_interval_s:
-            keys = (WeightsKey.new(keys[0] if keys else None, self.target.bits, now, self.random_bytes), *keys)
+            keys = (WeightsKey.new(keys[0] if keys else None, now, self.random_bytes), *keys)
         lifetime_s = WEIGHTS_KEYS_PER_JOB * self.weights_key_interval_s
         self._weights_keys = tuple(key for key in keys if 0 <= now - key.issued_at < lifetime_s)
         return self._weights_keys
-
-    def _gpu_ids(self) -> int:
-        return len(self._current) - (None in self._current)
 
     def _forget_before(self, cutoff: float) -> list[bytes]:
         """Drops the jobs issued before cutoff, and returns their headers."""
         forgotten = [h for h, j in self._issued.items() if j.issued_at < cutoff]
         for h in forgotten:
             del self._issued[h]
-        self._current = {g: j for g, j in self._current.items() if j.issued_at >= cutoff}
         return forgotten

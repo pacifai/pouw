@@ -11,7 +11,7 @@ from miner_base.prequant import PrequantMatrix
 from pouw.upstream import EncodedMatrix, WeightsKey
 from pouw.upstream.encoding import MERKLE_LEAF
 
-KEY = WeightsKey.new(None, target_bits=0x1D00FFFF, issued_at=0, random_bytes=os.urandom)
+KEY = WeightsKey.new(None, issued_at=0, random_bytes=os.urandom)
 
 
 def _weights(n, k, seed=0):
@@ -28,7 +28,7 @@ def test_roots_equal_upstream_tree_roots(n, k):
 
 def test_roots_differ_for_each_weights_key_and_any_changed_code():
     encoded = EncodedMatrix.encode(_weights(16, 1024))
-    next_key = WeightsKey.new(KEY, target_bits=0x1D00FFFF, issued_at=0, random_bytes=os.urandom)
+    next_key = WeightsKey.new(KEY, issued_at=0, random_bytes=os.urandom)
     assert encoded.roots(KEY) != encoded.roots(next_key)
     codes = encoded.codes.copy()
     codes[15, 1023] ^= 1

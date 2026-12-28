@@ -1,1 +1,1 @@
-"""Recording verifier runs, and writing them into the session file the demo site replays."""
+"""Reading back what a run logged."""

@@ -3,9 +3,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 .env
-# Checkpoint tensors, run logs, and session files: the scripts regenerate them.
+# Checkpoint tensors and run logs: the scripts regenerate them.
 /data/
 /runs/
-/results/
-/.gpu_state
 /.claude/

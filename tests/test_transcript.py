@@ -4,9 +4,9 @@ import json
 import os
 import time
 
-import numpy as np
 import pytest
 import torch
+from helpers import NAME, PICKS, TILES, K, M, random_weights
 from safetensors.torch import save_file
 
 from pouw.beacon.service import BeaconService
@@ -15,32 +15,26 @@ from pouw.cli import main
 from pouw.json_rpc import stop_server
 from pouw.prover.cpu_prover import TileCommitter, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.setup.protocol_settings import ProtocolSettings
 from pouw.transcript import TIMESTAMP, append, records
-from pouw.upstream import GPU_TILE, PluginCall, Target
+from pouw.upstream import GPU_TILE, PluginCall
 from pouw.verifier.commitments import Commitment, CommitmentCall, ProductClaim, picks_for
 from pouw.verifier.jobs import JobIssuer
 from pouw.verifier.service import VerifierService
 from pouw.verifier.summary import CommittedWork
 from pouw.verifier.transcript import TranscriptVerifier, check
 
-K, M, WIN = 1024, 64, 1 / 4
-TILES = (M // GPU_TILE.rows) * (256 // GPU_TILE.cols)
-NAME = "model.layers.0.self_attn.o_proj.weight"
-PICKS = 20
 MAX_AGE_S = 60
 # Long before the tests run, as a transcript is when a verifier reads it.
 ISSUED = 1000.0
-TARGET = Target.for_win_probability(WIN, K)
 
 
 def _issuer():
-    return JobIssuer(TARGET, interval_s=60, max_age_s=MAX_AGE_S, weights_key_interval_s=300)
+    return JobIssuer(interval_s=60, max_age_s=MAX_AGE_S, weights_key_interval_s=300)
 
 
 @pytest.fixture(scope="module")
 def weights():
-    return np.random.default_rng(1).standard_normal((256, K), dtype=np.float32) * 0.02
+    return random_weights()
 
 
 @pytest.fixture(scope="module")
@@ -83,7 +77,7 @@ def test_transcript_holds_the_signed_job_the_stamped_commitment_and_each_pick_s_
     result = _written(path, declared, beacon)
     (method, commit), *openings = records(path)
     assert method == CommitmentCall.COMMIT and result["tiles"] == TILES
-    job = key.public.job(commit["mining_job"], TARGET)
+    job = key.public.job(commit["mining_job"])
     assert job == beacon.service.issuer.current(now=ISSUED)
     products = tuple(ProductClaim.from_dict(claim) for claim in commit["products"])
     commitment = Commitment(job.header, bytes.fromhex(commit["root"]), products)
@@ -195,13 +189,6 @@ def test_job_the_beacon_did_not_sign_is_refused(verifier, declared, key, tmp_pat
     assert _refused(own, verifier, tmp_path, "issued_job")
 
 
-def test_beacon_with_another_target_is_refused(declared, key, tmp_path):
-    path = tmp_path / "transcript.jsonl"
-    _written(path, declared, Beacon(key))
-    issuer = JobIssuer(TARGET.easier(2), interval_s=60, max_age_s=MAX_AGE_S, weights_key_interval_s=300)
-    assert _refused(path, TranscriptVerifier(issuer, declared, key.public, PICKS), tmp_path, "issued_job")
-
-
 def test_only_commitments_and_openings_of_a_transcript_are_judged(verifier, declared, key, tmp_path):
     path, mixed, beacon = tmp_path / "transcript.jsonl", tmp_path / "mixed.jsonl", Beacon(key)
     _written(path, declared, beacon)
@@ -211,7 +198,6 @@ def test_only_commitments_and_openings_of_a_transcript_are_judged(verifier, decl
         append(file, CommitmentCall.COMMIT, None)
         append(file, *commit)
         append(file, PluginCall.GET_JOB, {})
-        append(file, PluginCall.SUBMIT_PROOF, {"plain_proof": "", "mining_job": beacon.call(PluginCall.GET_JOB)})
         append(file, CommitmentCall.OPEN, {"commitment": [], "index": 0})
         for opening in openings:
             append(file, *opening)
@@ -228,14 +214,12 @@ def test_cpu_prover_writes_a_transcript_that_checks_without_the_beacon(weights, 
     assert picks_for(0.9) == PICKS
     key = BeaconKey.load(key_file)
     sock, transcript, log = str(tmp_path / "beacon.sock"), tmp_path / "transcript.jsonl", tmp_path / "log.jsonl"
-    prove = ["prove", "--weights", str(file), "--matrix", NAME, "--socket", sock, "--proofs", "1", "--m", str(M)]
-    server = BeaconService(JobIssuer(ProtocolSettings.load(settings).target(), 5, MAX_AGE_S, 300), key).start(sock)
+    prove = ["prove", "--weights", str(file), "--matrix", NAME, "--socket", sock, "--settings", str(settings)]
+    server = BeaconService(JobIssuer(5, MAX_AGE_S, 300), key).start(sock)
     try:
-        main([*prove, "--commit-tiles", "--transcript", str(transcript), "--settings", str(settings)])
+        main([*prove, "--multiplications", "1", "--m", str(M), "--transcript", str(transcript)])
     finally:
         stop_server(server)
-    with pytest.raises(SystemExit):
-        main([*prove, "--transcript", str(transcript)])
     check_transcript = ["check-transcript", str(transcript), "--weights", str(file), "--settings", str(settings)]
     main([*check_transcript, "--beacon-key", key.public.raw.hex(), "--log", str(log)])
     main(["summarize", str(log)])

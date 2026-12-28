@@ -12,12 +12,11 @@ Needs data/llama-sample.safetensors. To create it, run:
 from pathlib import Path
 
 import pytest
+from helpers import PICKS, commit, new_issuer, open_all
 
-from pouw.prover.cpu_prover import prove, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import EncodedMatrix, Target
-from pouw.verifier.checks import Verifier
-from pouw.verifier.jobs import JobIssuer
+from pouw.upstream import EncodedMatrix
+from pouw.verifier.commitments import CommittedTilesVerifier
 
 SAMPLE = Path(__file__).parent.parent / "data" / "llama-sample.safetensors"
 pytestmark = pytest.mark.skipif(not SAMPLE.exists(), reason="run python -m pouw fetch-tensors first")
@@ -30,10 +29,7 @@ def weights():
 
 @pytest.fixture
 def verifier(weights):
-    return Verifier(
-        JobIssuer(Target.for_win_probability(1 / 4, 4096), interval_s=60, max_age_s=60, weights_key_interval_s=300),
-        weights,
-    )
+    return CommittedTilesVerifier(new_issuer(), weights, picks=PICKS)
 
 
 def test_qkv_is_fused_like_vllm(weights):
@@ -43,22 +39,14 @@ def test_qkv_is_fused_like_vllm(weights):
 @pytest.mark.parametrize(
     "name", ["model.layers.0.self_attn.o_proj.weight", "model.layers.20.self_attn.qkv_proj.weight"]
 )
-def test_real_matrix_proof_is_accepted(verifier, weights, name):
-    job = verifier.issuer.current()
-    A = random_activations(64, 4096, seed=1)
-    proof, _ = prove(job.header, job.weights_keys, A, weights.matrices[name], seed=2)
-    verdict = verifier.check(proof.encode(), job.message().to_dict())
-    assert verdict.accepted, verdict.reason
-    assert verdict.weight == name
+def test_real_matrix_is_accepted(verifier, weights, name):
+    client, verdict, proofs, tree = commit(verifier, weights.matrices[name])
+    assert verdict["accepted"] and verdict["weights"] == [name]
+    assert all(opening["accepted"] for opening in open_all(client, verdict, proofs, tree))
 
 
-def test_real_matrix_with_one_changed_weight_is_rejected(verifier, weights):
-    job = verifier.issuer.current()
+def test_real_matrix_with_one_changed_weight_is_refused(verifier, weights):
     declared = weights.matrices["model.layers.0.self_attn.o_proj.weight"]
     codes = declared.codes.copy()
     codes[4000, 17] ^= 1
-    changed = EncodedMatrix(codes, declared.scales)
-    proof, _ = prove(job.header, job.weights_keys, random_activations(64, 4096, seed=1), changed, seed=2)
-    verdict = verifier.check(proof.encode(), job.message().to_dict())
-    assert not verdict.accepted
-    assert verdict.reason.startswith("weight matrix is not")
+    assert commit(verifier, EncodedMatrix(codes, declared.scales))[1]["check"] == "declared_weights"

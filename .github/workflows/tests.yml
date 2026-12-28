@@ -36,5 +36,5 @@ jobs:
           persist-credentials: false
       - name: Check style and formatting
         run: |
-          pipx run ruff==0.17.6 check src tests runpod
-          pipx run ruff==0.17.6 format --check src tests runpod
+          pipx run ruff==0.17.6 check src tests
+          pipx run ruff==0.17.6 format --check src tests

@@ -14,11 +14,10 @@ CONFIG = {
 }
 
 
-def write_run(tmp_path, steps, gemms, verdicts, vllm_log=""):
+def write_run(tmp_path, steps, gemms):
     (tmp_path / "config.json").write_text(json.dumps(CONFIG))
     (tmp_path / "serving_since").write_text("100")
-    (tmp_path / "vllm.log").write_text(vllm_log)
-    for name, rows in [("steps", steps), ("gemm_shapes", gemms), ("verifier", verdicts)]:
+    for name, rows in [("steps", steps), ("gemm_shapes", gemms)]:
         (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     return tmp_path
 
@@ -63,12 +62,6 @@ def test_work_is_split_by_the_plugins_reasons(tmp_path):
             call(102, small, 128, "small_batch"),
             call(102, small, 128, "small_batch"),
         ],
-        verdicts=[
-            {"time": 101, "accepted": True, "weight": "model.layers.0.mlp.gate_up_proj.weight", "work": 1000},
-            {"time": 99, "accepted": True, "weight": "model.layers.0.mlp.gate_up_proj.weight", "work": 1000},
-            {"time": 101, "accepted": False, "check": "on_time", "weight": None, "work": 0},
-        ],
-        vllm_log="FP8 proof handed to the gateway\n" * 3 + "winner was not jackpot-admissible\n",
     )
     r = RunCoverage(run).report()
     total = r["macs"]
@@ -82,14 +75,10 @@ def test_work_is_split_by_the_plugins_reasons(tmp_path):
     assert "unlogged" not in qkv["uncovered_share"]
     assert o["noisy_share"] * total == 2 * big * 64 * 64
     assert o["uncovered_share"]["unlogged"] * total == small * 64 * 64
-    assert r["ops"]["gate_up_proj"]["proven_share"] * total == 1000
-    assert r["ops"]["gate_up_proj"]["proofs"] == 1
     assert r["ops"]["lm_head"]["macs"] == (2 + 1 + 1) * 100 * 64
     assert r["ops"]["lm_head"]["uncovered_share"] == {"skipped_layer": r["ops"]["lm_head"]["share"]}
     assert r["ops"]["attention"]["macs"] == 10 * 2 * 4 * 16 * 2
-    assert r["rejected_by_check"] == {"on_time": 1}
-    assert r["winners"] == {"sent": 3, "dropped_by_acceptance_rule": 1, "stale": 0}
-    assert r["seconds"] == 3 and r["proven_per_s"] == 1000 / 3
+    assert r["seconds"] == 3 and r["noisy_per_s"] == r["noisy_share"] * total / 3
     assert sum(r["uncovered_share"].values()) + r["noisy_share"] == pytest.approx(1)
     table = RunCoverage.table(r)
-    assert "admission_closed" in table and "winning tiles: 3 sent, 1 dropped by acceptance rule, 0 stale" in table
+    assert "admission_closed" in table and "over 3 s" in table

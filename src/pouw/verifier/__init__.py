@@ -1,1 +1,1 @@
-"""The verifier: issues jobs, checks every proof against them, and logs the verdicts."""
+"""The verifier: issues jobs, checks commitments and openings, and logs the verdicts."""

@@ -1,8 +1,6 @@
-"""Committed tiles: the sampling mode in which a commitment's own hash picks the tiles to prove.
+"""Committed tiles: a commitment's own hash picks the tiles to prove.
 
-In the dynamic mode a tile is proven when its own hash meets the target, so
-the pick rests on the hash being out of the prover's hands. Here the prover
-commits to every tile's hash under a job, with one Merkle root, and a hash of
+The prover commits to every tile's hash under a job, with one Merkle root, and a hash of
 the job, the root, and the multiplications it covers picks tiles. The prover
 opens each picked tile with its proof, and the verifier accepts it only if
 the hash it recomputes is the committed one. Neither side waits for the
@@ -18,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import math
+import threading
 import time
 from bisect import bisect_right
 from collections import Counter
@@ -200,23 +199,21 @@ class CommitVerdict:
     # Draws that pick the tiles to open.
     picks: int = 0
     weights: list[str] = field(default_factory=list)
-    gpu_id: str | None = None
 
 
 class CommittedTilesVerifier(Verifier):
-    """Takes commitments and openings of picked tiles in place of proofs of winning tiles."""
+    """Takes commitments and openings of picked tiles."""
 
-    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, attribute_gpus: bool = False, picks: int = 1):
-        super().__init__(issuer, weights, attribute_gpus)
+    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, picks: int = 1):
+        super().__init__(issuer, weights)
         if picks < 1:
             raise ValueError("a commitment takes at least 1 pick")
         self.picks = picks
+        self._lock = threading.Lock()
+        issuer.on_forget = self._forget_jobs
         self._open: dict[str, OpenCommitment] = {}
         # The multiplications already committed under each job, so none is counted twice.
         self._committed: dict[bytes, set[ProductClaim]] = {}
-
-    def check(self, encoded_proof: object, job_message: object, now: float | None = None) -> Verdict:
-        return Verdict(False, "").reject("issued_job", "this verifier takes committed tiles: commit them first")
 
     def commit(self, params: object, now: float | None = None) -> CommitVerdict:
         v = CommitVerdict(False, "")
@@ -225,7 +222,7 @@ class CommittedTilesVerifier(Verifier):
             if not isinstance(params, dict):
                 raise Rejection("issued_job", "malformed request: params is not an object")
             self._check_issued_job(s, params.get("mining_job"))
-            v.job_id, v.gpu_id = s.verdict.job_id, s.verdict.gpu_id
+            v.job_id = s.verdict.job_id
             self._check_on_time(s)
             commitment = self._claims(s.job, params)
             v.weights = [self._declared_matrix(s.job, product) for product in commitment.products]
@@ -302,7 +299,7 @@ class CommittedTilesVerifier(Verifier):
             raise Rejection("committed_tiles", "unknown commitment")
         s.verdict.commitment, s.verdict.tile = name, index if type(index) is int else None
         s.job = opened.job
-        s.verdict.job_id, s.verdict.gpu_id = s.job.job_id, s.job.gpu_id
+        s.verdict.job_id = s.job.job_id
         s.verdict.job_age_s = s.now - s.job.issued_at
         if s.verdict.job_age_s > self.issuer.keep_s:
             raise Rejection("on_time", f"late: the job was issued {s.verdict.job_age_s:.1f}s ago")
@@ -366,8 +363,7 @@ class CommittedTilesVerifier(Verifier):
             s.verdict.draws = opened.unopened.pop(index)
             s.verdict.completes = not opened.unopened
 
-    def _forget_tiles(self, headers: list[bytes]) -> None:
-        super()._forget_tiles(headers)
+    def _forget_jobs(self, headers: list[bytes]) -> None:
         forgotten = set(headers)
         with self._lock:
             for header in headers:

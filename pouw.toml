@@ -4,13 +4,7 @@
 # --settings, or with CONFIG= to the scripts. A key left out keeps its default.
 # CONTRIBUTING.md describes each key.
 
-# Chance that one of the GPU prover's tiles wins. A higher chance gives more
-# proofs and a tighter work estimate, and each proof costs serving time.
-win_probability = 1e-9
-# Inner dimension the target is set for.
-target_k = 4096
-
-# Seconds between new jobs, and the oldest job a proof may use. Longer jobs
+# Seconds between new jobs, and the oldest job a commitment may use. Longer jobs
 # date the work more coarsely.
 job_interval_s = 5.0
 max_job_age_s = 15.0
@@ -20,14 +14,9 @@ max_job_age_s = 15.0
 # A shorter interval costs the prover and the verifier more preparation.
 weights_key_interval_s = 300.0
 
-# Give each self-reported GPU ID its own jobs.
-attribute_gpus = false
 # GPUs that vLLM splits each weight matrix across.
 tensor_parallel = 1
 
-# Have the prover commit to every tile's hash, and the commitment's hash pick
-# the tiles to open.
-committed_tiles = true
 # Largest share of a commitment's work that could be false and go uncaught.
 # A smaller share makes the prover open, and the verifier check, more tiles:
 # 4,414 for each commitment at 0.01, and 44,340 at 0.001.

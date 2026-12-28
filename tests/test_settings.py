@@ -1,7 +1,7 @@
 """The settings file: a value of the wrong type or out of range stops the verifier from starting."""
 
 import tomllib
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -15,19 +15,17 @@ CONFIG = Path(__file__).parents[1] / "pouw.toml"
 
 def test_settings_load_with_whole_numbers_for_floats(tmp_path):
     path = tmp_path / "settings.toml"
-    path.write_text("win_probability = 1e-6\nmax_job_age_s = 30\nattribute_gpus = true\n")
+    path.write_text("max_hidden_share = 1e-3\nmax_job_age_s = 30\n")
     settings = ProtocolSettings.load(path)
-    assert (settings.win_probability, settings.max_job_age_s, settings.attribute_gpus) == (1e-6, 30, True)
+    assert (settings.max_hidden_share, settings.max_job_age_s) == (1e-3, 30)
 
 
 @pytest.mark.parametrize(
     "line",
     [
-        'attribute_gpus = "false"',
-        "attribute_gpus = 0",
-        "target_k = 4096.5",
-        "target_k = true",
-        "target_k = 0",
+        'tensor_parallel = "1"',
+        "tensor_parallel = 1.5",
+        "tensor_parallel = true",
         "max_job_age_s = nan",
         "max_job_age_s = inf",
         "max_job_age_s = -1",
@@ -36,8 +34,6 @@ def test_settings_load_with_whole_numbers_for_floats(tmp_path):
         "tensor_parallel = 0",
         "max_hidden_share = 0",
         "max_hidden_share = 1",
-        "win_probability = 0",
-        "win_probability = 2",
     ],
 )
 def test_wrong_type_or_range_is_an_error_that_names_the_file(tmp_path, line):
@@ -55,20 +51,18 @@ def test_config_file_lists_every_setting_at_its_default():
     assert Checkpoint.load(CONFIG) == Checkpoint()
 
 
-def test_settings_command_prints_a_file_with_replaced_values_that_loads_back(tmp_path, capsys):
-    main(["settings", "--settings", str(CONFIG), "--set", "win_probability=1e-6", "--set", "attribute_gpus=true"])
-    path = tmp_path / "settings.toml"
-    path.write_text(capsys.readouterr().out)
-    expected = {**asdict(ProtocolSettings()), "win_probability": 1e-6, "attribute_gpus": True}
-    assert asdict(ProtocolSettings.load(path)) == expected
-    assert Checkpoint.load(path) == Checkpoint()
-    main(["settings", "--settings", str(path), "--get", "attribute_gpus", "tensor_parallel", "model.repo"])
-    assert capsys.readouterr().out.split() == ["true", "1", Checkpoint().repo]
+def test_settings_command_prints_a_file_that_loads_back(tmp_path, capsys):
+    path, printed = tmp_path / "settings.toml", tmp_path / "printed.toml"
+    path.write_text("max_hidden_share = 1e-3\n")
+    main(["settings", "--settings", str(path)])
+    printed.write_text(capsys.readouterr().out)
+    assert ProtocolSettings.load(printed) == ProtocolSettings(max_hidden_share=1e-3)
+    assert Checkpoint.load(printed) == Checkpoint()
+    main(["settings", "--settings", str(path), "--get", "tensor_parallel", "model.repo"])
+    assert capsys.readouterr().out.split() == ["1", Checkpoint().repo]
 
 
-def test_replaced_value_out_of_range_and_unknown_model_key_are_errors(tmp_path):
-    with pytest.raises(ValueError, match="win_probability"):
-        ProtocolSettings.load(CONFIG, {"win_probability": 2})
+def test_unknown_model_key_is_an_error(tmp_path):
     path = tmp_path / "settings.toml"
     path.write_text('[model]\nname = "x"\n')
     with pytest.raises(ValueError, match="unknown .model. keys name"):

@@ -8,27 +8,21 @@ import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import BinaryIO, Callable
+from typing import BinaryIO
 
 from ..json_rpc import answer, start_server
 from ..upstream import PluginCall
-from .checks import Verdict, Verifier
-from .commitments import CommitmentCall, CommitVerdict
+from .checks import Verdict
+from .commitments import CommitmentCall, CommittedTilesVerifier, CommitVerdict
 
-# The calls that check a proof. They take nearly all of the verifier's time, and each stands alone.
-PROOF_CHECKS = frozenset({PluginCall.SUBMIT_PROOF, CommitmentCall.OPEN})
+# The call that checks a proof. It takes nearly all of the verifier's time, and each one stands alone.
+PROOF_CHECKS = frozenset({CommitmentCall.OPEN})
 
 
 class VerifierService:
-    def __init__(
-        self,
-        verifier: Verifier,
-        log_path: Path | None = None,
-        on_submission: Callable[[float, dict], None] | None = None,
-    ):
+    def __init__(self, verifier: CommittedTilesVerifier, log_path: Path | None = None):
         self.verifier = verifier
         self.log_path = log_path
-        self.on_submission = on_submission
         self._logging = threading.Lock()
 
     def start(self, socket_path: str | None = None, tcp: tuple[str, int] | None = None) -> socketserver.BaseServer:
@@ -42,18 +36,12 @@ class VerifierService:
         for a free worker thread doesn't make an on-time proof late."""
         now = time.time() if now is None else now
         if method == PluginCall.GET_JOB:
-            return self.verifier.issue(params).message().to_dict()
-        if method == PluginCall.SUBMIT_PROOF:
-            if self.on_submission is not None:
-                self.on_submission(now, params)
-            verdict = self.verifier.check_submission(params, now)
-            self._log(verdict)
-            return {"accepted": verdict.accepted, "reason": verdict.reason}
-        if method == CommitmentCall.COMMIT and hasattr(self.verifier, "commit"):
+            return self.verifier.issuer.current().message().to_dict()
+        if method == CommitmentCall.COMMIT:
             verdict = self.verifier.commit(params, now)
             self._log(verdict)
             return {"accepted": verdict.accepted, "reason": verdict.reason}
-        if method == CommitmentCall.OPEN and hasattr(self.verifier, "open"):
+        if method == CommitmentCall.OPEN:
             verdict = self.verifier.open(params, now)
             self._log(verdict)
             return {"accepted": verdict.accepted, "reason": verdict.reason}

@@ -1,9 +1,9 @@
 """Proofs in upstream's fp8 format, and the prover's side of building them.
 
-A proof opens the rows of A and of B that one winning tile used, as 8-bit
+A proof opens the rows of A and of B that one tile used, as 8-bit
 codes and bf16 scales, with Merkle paths to each plane's root. Upstream's
-verify rebuilds both sides' noise, recomputes the tile bit for bit as the
-proof's GPU type would, and checks its hash against the target.
+library rebuilds both sides' noise and recomputes the tile's hash, bit for bit
+as the proof's GPU type would.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from pearl_mining import (
     PlainProofV4,
     Quant,
     tile_hash_v4,
-    verify_plain_proof_for_cert_version,
 )
 
 from .encoding import EncodedMatrix
@@ -38,7 +37,6 @@ T = TypeVar("T")
 
 # Upstream calls it the certificate version.
 PROOF_FORMAT_VERSION = CERT_VERSION_PLAIN_FP8
-TILE_ID_BYTES = 16
 
 
 class GpuType(StrEnum):
@@ -66,7 +64,7 @@ class TileShape:
 
 @dataclass(frozen=True)
 class ProofFormat:
-    """How a proof says its tile was computed. The prover writes every field, and upstream's verify follows them."""
+    """How a proof says its tile was computed. The prover writes every field, and upstream's library follows them."""
 
     gpu_type: GpuType
     tile: TileShape
@@ -213,8 +211,6 @@ class Proof:
     # An encoded proof starts with the job's parameters, in 144 bytes, then the byte length of the
     # weights keys newer than the proof's, then those keys.
     NEWER_KEYS_LENGTH = slice(144, 152)
-    # A's leaf count and its first leaf's length come between the keys and A's first opened leaf.
-    A_LEAF_PREFIX_BYTES = 16
 
     @classmethod
     def decode(cls, encoded: str) -> Proof:
@@ -262,12 +258,6 @@ class Proof:
             raise ValueError(f"not a proof with its weight rows left out: {e}") from e
         return base64.b64encode(b"".join(parts) + raw[at:]).decode("ascii")
 
-    @classmethod
-    def a_leaf_offset(cls, raw: bytes) -> int:
-        """Byte offset, in a proof's bytes, of the first Merkle leaf it opens in A's codes."""
-        newer_keys = int.from_bytes(raw[cls.NEWER_KEYS_LENGTH], "little")
-        return cls.NEWER_KEYS_LENGTH.stop + newer_keys + cls.A_LEAF_PREFIX_BYTES
-
     @property
     def shape(self) -> tuple[int, int, int]:
         """(m, n, k): A is m x k, and the weight matrix is n x k."""
@@ -314,26 +304,8 @@ class Proof:
             merkle_leaves=(str(a.hash_id), str(b.hash_id)),
         )
 
-    def tile_id(self) -> bytes:
-        """Identifies the tile under its job: every plane's root, and the opened rows of A and of B."""
-        p = self.plain
-        h = blake3(b"".join(bytes(plane.root) for plane in (p.values_a, p.scales_a, p.values_b, p.scales_b)))
-        for indices in (self.rows, self.cols):
-            h.update(len(indices).to_bytes(8, "little"))
-            h.update(b"".join(i.to_bytes(8, "little") for i in indices))
-        return h.digest(length=TILE_ID_BYTES)
-
-    def wins(self, header: JobHeader, target_bits: int | None = None) -> tuple[bool, str]:
-        """Upstream's verdict: whether the tile wins against the header's target, or against target_bits."""
-        try:
-            return self._guarded(
-                verify_plain_proof_for_cert_version, PROOF_FORMAT_VERSION, header.upstream(), self.plain, target_bits
-            )
-        except ValueError as e:
-            return False, str(e)
-
     def tile_hash(self, header: JobHeader) -> tuple[bytes | None, str]:
-        """The tile's hash, whatever the target, and why upstream's verify would reject the proof, if it would.
+        """The tile's hash, and why upstream's library refuses the proof, if it does.
 
         A tile that upstream's acceptance rule rejects has no hash and no problem.
         """

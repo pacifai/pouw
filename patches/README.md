@@ -16,26 +16,6 @@ applies, and rerun the tests.
 The pin is the head of upstream's open pull request for its 8-bit
 floating-point (fp8) plugin, pearl-research-labs/pearl#311.
 
-## 0002-send-gpu-id.patch
-
-Lets the vLLM plugin send its GPU's UUID, the unique ID the driver assigns
-each GPU, in `getMiningInfo`, so a verifier with `attribute_gpus = true` in its
-settings file gives each GPU its own jobs. It is off by default; set
-`MINER_SEND_GPU_ID=true` to enable it. The ID is self-reported, so the patch
-is a proof of concept for per-GPU jobs; see ADR 0005. The patch changes three
-files in `miner/miner-base`.
-
-The plugin reads the UUID once, when a vLLM worker starts the plugin's
-runtime after binding its GPU, and sends it with every job request from that
-worker. With several GPUs, each worker process reports its own.
-
-With tensor parallelism, each GPU holds a shard of each matrix, and the
-verifier needs `tensor_parallel` set to the number of GPUs.
-
-The UUID is whatever the driver reports, and nothing signs it, so a dishonest
-host can fake it. Upstream's own gateway rejects the extra parameter, so use
-this setting only with this repository's verifier.
-
 ## 0003-log-linear-calls.patch
 
 Lets the vLLM plugin log every call to a linear layer it serves. When
@@ -59,8 +39,7 @@ It buffers lines and writes them 4,096 at a time. Without the variable, it
 does nothing.
 
 Proofs cover only the calls that ran noisy. `python -m pouw coverage` reads
-this log to say why the rest didn't, and the session file reads it for each
-run's noisy and proven shares. Leave it off for timing runs, since it adds a
+this log to say why the rest didn't. Leave it off for timing runs, since it adds a
 Python call and file writes per linear call. Calls replayed from a CUDA
 graph don't run Python, so they aren't logged.
 
@@ -77,27 +56,7 @@ scheduler output, so it covers passes replayed from a graph, which
 
 The patch adds `vllm_miner/step_log.py` and a few lines to `plugin.py`. It
 wraps internals of the model runner that vLLM 0.28 uses by default
-(`vllm.v1.worker.gpu.model_runner`), so a vLLM upgrade can break it;
-`scripts/record_coverage.sh` stops if the log stays empty.
-
-## 0005-skip-proof-self-check.patch
-
-Lets the vLLM plugin send each proof without first running upstream's verify
-function on it. It is off by default; set `MINER_SKIP_PROOF_SELF_CHECK=true`
-to enable it. The plugin's check runs inside vLLM's engine process with
-Python's lock held, and this repository's verifier runs the same function on
-every proof anyway. With the check skipped, the plugin also sends the
-winning tiles that upstream's acceptance rule rejects, about 1 in 100, and
-the verifier rejects them. The patch builds on 0002, which touches the same
-files.
-
-On one H100 on 2026-12-03, with 200 prompts of 2,048 tokens sent at once,
-runs with the check sent 68, 72, and 73 proofs in 36.9 s, 39.3 s, and 37.9 s,
-and runs without it sent 94, 90, and 78 in 31.0 s, 29.1 s, and 28.7 s,
-against 10.0 s with no proofs. That is about 0.4 s of serving per proof with
-the check and 0.2 s without. Timers around the plugin's three steps, over 76
-proofs, averaged 0.02 s to build a proof, 0.16 s to check it, and 0.18 s to
-send it and wait for the verifier's answer.
+(`vllm.v1.worker.gpu.model_runner`), so a vLLM upgrade can break it.
 
 ## 0006-return-tile-hash.patch
 
@@ -185,12 +144,11 @@ replayed, and every hash matched.
 
 ## Archived patches
 
-`patches/archive/` keeps a patch written for upstream's 7-bit plugin, at
-commit `d7c517d267f10f5bcbbdc366f3e603942f9a5ab5`. `scripts/fetch_upstream.sh`
-applies only the patches in `patches/`, and this one applies only to that
-commit.
+`patches/archive/` keeps patches that nothing uses any more.
+`scripts/fetch_upstream.sh` applies only the patches in `patches/`.
 
-`0001-release-gil-in-proof-trees.patch` builds each proof's Merkle trees with
-Python's global interpreter lock released, proposed upstream as
-pearl-research-labs/pearl#473. The fp8 plugin builds its proof trees in other
-code.
+| Patch | What it did | Applies to |
+|---|---|---|
+| `0001-release-gil-in-proof-trees` | Built each lottery proof's Merkle trees with Python's lock released. Proposed upstream as pearl-research-labs/pearl#473 | upstream's 7-bit plugin, at `d7c517d267f10f5bcbbdc366f3e603942f9a5ab5` |
+| `0002-send-gpu-id` | Sent the GPU's self-reported ID with each job request | the pin |
+| `0005-skip-proof-self-check` | Sent each lottery proof without first checking it | the pin, after `0002` |
