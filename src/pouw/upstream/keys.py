@@ -23,7 +23,7 @@ RANDOM_VALUE_BYTES = 32
 TARGET_BITS = 0x1A44B82F
 TARGET = (TARGET_BITS & 0xFFFFFF) << 8 * ((TARGET_BITS >> 24) - 3)
 # Upstream's verify accepts weights keyed by any of the last four headers before the job's.
-WEIGHTS_KEYS_PER_JOB = 4
+LISTED_WEIGHTS_KEYS = 4
 # Returns the given number of random bytes, as os.urandom does.
 RandomBytes = Callable[[int], bytes]
 
@@ -71,7 +71,7 @@ class WeightsKey:
 
 
 @dataclass(frozen=True)
-class JobHeader:
+class ActivationsKey:
     """An incomplete block header that keys the activation side and every tile's hash.
 
     Upstream's header fields hold:
@@ -85,7 +85,7 @@ class JobHeader:
     raw: bytes
 
     @classmethod
-    def new(cls, weights_key: WeightsKey, issued_at: float, random_bytes: RandomBytes) -> JobHeader:
+    def new(cls, weights_key: WeightsKey, issued_at: float, random_bytes: RandomBytes) -> ActivationsKey:
         header = IncompleteBlockHeader(
             version=HEADER_VERSION,
             prev_block=weights_key.hash,

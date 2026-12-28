@@ -27,31 +27,31 @@ from itertools import accumulate
 
 from blake3 import blake3
 
-from ..hash_tree import HashTree
+from ..beacon.issuer import KeyIssuer, Keys
+from ..merkle_tree import MerkleTree
 from ..setup.declared_weights import DeclaredWeights
-from ..upstream import GPU_TILE, JobHeader, Proof, WeightsKey
+from ..upstream import GPU_TILE, ActivationsKey, OpenedTile, WeightsKey
 from .checks import MAX_REASON_CHARS, Rejection, Submission, Verdict, Verifier
-from .jobs import Job, JobIssuer
 
 HASH_BYTES = 32
 # The leaf of a tile that upstream's acceptance rule rejects, which has no hash and earns no credit.
 NO_HASH = bytes(HASH_BYTES)
-MAX_PRODUCTS = 1024
+MAX_CLAIMS = 1024
 MAX_ROWS = 1 << 24
 # About what one H100 computes in five minutes, so a claim costs the verifier little whatever it says.
 MAX_TILES = 1 << 34
 # Bound what a flood of commitments, which cost their sender nothing, can make the verifier keep.
-MAX_COMMITMENTS_PER_JOB = 256
-MAX_PRODUCTS_PER_JOB = 1 << 16
+MAX_COMMITMENTS_PER_KEY = 256
+MAX_CLAIMS_PER_KEY = 1 << 16
 # Commitments a prover is taken to be able to try under one job, as a power of two. A try costs it
 # a few hashes, and it has the job's maximum age to make them.
 GRINDING_BITS = 64
 SIZE_BYTES = 8
 PICK_BYTES = 16
 COMMITMENT, PICK = b"pouw tile commitment", b"pouw tile pick"
-# The openTile field for a proof encoded with the weight matrix's rows left out.
+# The open field for a proof encoded with the weight matrix's rows left out.
 WITHOUT_WEIGHT_ROWS = "proof_without_weight_rows"
-# The openTile field for the leaf a prover committed for a tile that has no hash. A GPU prover hashes
+# The open field for the leaf a prover committed for a tile that has no hash. A GPU prover hashes
 # every tile before it can know which ones upstream's acceptance rule rejects.
 COMMITTED_LEAF = "leaf"
 
@@ -66,14 +66,14 @@ def picks_for(hidden_share: float) -> int:
 
 class CommitmentCall(StrEnum):
     # The prover commits to every tile of the multiplications it ran under a job.
-    COMMIT = "commitTiles"
+    COMMIT = "commit"
     # The prover opens one picked tile: its proof, with or without the weight matrix's rows, and the
     # path of its hash to the committed root.
-    OPEN = "openTile"
+    OPEN = "open"
 
 
 @dataclass(frozen=True)
-class ProductClaim:
+class Claim:
     """One multiplication a commitment covers: its shape, and the Merkle roots that fix both matrices."""
 
     m: int
@@ -84,7 +84,7 @@ class ProductClaim:
     weights_key: WeightsKey
 
     @classmethod
-    def from_dict(cls, claim: object) -> ProductClaim:
+    def from_dict(cls, claim: object) -> Claim:
         """Raises ValueError, KeyError, or TypeError for a malformed claim."""
         m, n, k = (claim[name] for name in ("m", "n", "k"))
         if not all(type(size) is int and 0 < size <= MAX_ROWS for size in (m, n, k)):
@@ -127,9 +127,9 @@ class ProductClaim:
 class Commitment:
     """Every tile's hash of the listed multiplications under a job, as one Merkle root."""
 
-    header: JobHeader
+    header: ActivationsKey
     root: bytes
-    products: tuple[ProductClaim, ...]
+    products: tuple[Claim, ...]
 
     @cached_property
     def _tiles_through(self) -> list[int]:
@@ -143,7 +143,7 @@ class Commitment:
     def tiles(self) -> int:
         return self._tiles_through[-1]
 
-    def tile(self, index: int) -> tuple[ProductClaim, int, int]:
+    def tile(self, index: int) -> tuple[Claim, int, int]:
         """The multiplication and corner of the tile at index. Tiles run through the products in order."""
         if not 0 <= index < self.tiles:
             raise IndexError(index)
@@ -179,15 +179,15 @@ class Commitment:
 @dataclass
 class OpenCommitment:
     commitment: Commitment
-    job: Job
+    job: Keys
     # The declared matrix each multiplication used.
-    weights: dict[ProductClaim, str]
+    weights: dict[Claim, str]
     # How many draws picked each tile the prover hasn't opened yet. Drawn at the first opening.
     unopened: Counter[int] | None = None
 
 
 @dataclass
-class CommitVerdict:
+class CommitmentVerdict:
     accepted: bool
     reason: str
     check: str | None = None
@@ -201,10 +201,10 @@ class CommitVerdict:
     weights: list[str] = field(default_factory=list)
 
 
-class CommittedTilesVerifier(Verifier):
+class CommitmentVerifier(Verifier):
     """Takes commitments and openings of picked tiles."""
 
-    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, picks: int = 1):
+    def __init__(self, issuer: KeyIssuer, weights: DeclaredWeights, picks: int = 1):
         super().__init__(issuer, weights)
         if picks < 1:
             raise ValueError("a commitment takes at least 1 pick")
@@ -213,15 +213,15 @@ class CommittedTilesVerifier(Verifier):
         issuer.on_forget = self._forget_jobs
         self._open: dict[str, OpenCommitment] = {}
         # The multiplications already committed under each job, so none is counted twice.
-        self._committed: dict[bytes, set[ProductClaim]] = {}
+        self._committed: dict[bytes, set[Claim]] = {}
 
-    def commit(self, params: object, now: float | None = None) -> CommitVerdict:
-        v = CommitVerdict(False, "")
+    def commit(self, params: object, now: float | None = None) -> CommitmentVerdict:
+        v = CommitmentVerdict(False, "")
         s = Submission(Verdict(False, ""), time.time() if now is None else now)
         try:
             if not isinstance(params, dict):
                 raise Rejection("issued_job", "malformed request: params is not an object")
-            self._check_issued_job(s, params.get("mining_job"))
+            self._check_issued_job(s, params.get("keys"))
             v.job_id = s.verdict.job_id
             self._check_on_time(s)
             commitment = self._claims(s.job, params)
@@ -251,19 +251,19 @@ class CommittedTilesVerifier(Verifier):
         s.verdict.accepted, s.verdict.reason = True, "ok"
         return s.verdict
 
-    def _claims(self, job: Job, params: dict) -> Commitment:
+    def _claims(self, job: Keys, params: dict) -> Commitment:
         try:
             root = bytes.fromhex(params["root"])
-            products = [ProductClaim.from_dict(claim) for claim in params["products"]]
+            products = [Claim.from_dict(claim) for claim in params["claims"]]
         except (ValueError, KeyError, TypeError) as e:
             raise Rejection("committed_tiles", f"malformed commitment: {e}") from e
-        if len(root) != HASH_BYTES or not 0 < len(products) <= MAX_PRODUCTS or len(set(products)) != len(products):
+        if len(root) != HASH_BYTES or not 0 < len(products) <= MAX_CLAIMS or len(set(products)) != len(products):
             raise Rejection(
-                "committed_tiles", f"malformed commitment: one root and 1 to {MAX_PRODUCTS} distinct products"
+                "committed_tiles", f"malformed commitment: one root and 1 to {MAX_CLAIMS} distinct products"
             )
         return Commitment(job.header, root, tuple(products))
 
-    def _declared_matrix(self, job: Job, product: ProductClaim) -> str:
+    def _declared_matrix(self, job: Keys, product: Claim) -> str:
         if product.weights_key not in job.weights_keys:
             raise Rejection("valid_proof", "weights key is not one the job lists")
         if not self.weights.has_shape(product.n, product.k):
@@ -275,17 +275,17 @@ class CommittedTilesVerifier(Verifier):
             raise Rejection("declared_weights", "weight matrix is not one of the declared model's matrices")
         return name
 
-    def _claim_products(self, job: Job, commitment: Commitment, v: CommitVerdict) -> None:
+    def _claim_products(self, job: Keys, commitment: Commitment, v: CommitmentVerdict) -> None:
         with self._lock:
             if self.issuer.lookup(job.header) is None:
                 raise Rejection("issued_job", "unknown job: forgotten while its commitment was checked")
             committed = self._committed.setdefault(job.header.raw, set())
             if committed & set(commitment.products):
                 raise Rejection("new_tile", "duplicate: a multiplication was already committed under this job")
-            if sum(o.job is job for o in self._open.values()) >= MAX_COMMITMENTS_PER_JOB:
-                raise Rejection("committed_tiles", f"more than {MAX_COMMITMENTS_PER_JOB} commitments under one job")
-            if len(committed) + len(commitment.products) > MAX_PRODUCTS_PER_JOB:
-                raise Rejection("committed_tiles", f"more than {MAX_PRODUCTS_PER_JOB} multiplications under one job")
+            if sum(o.job is job for o in self._open.values()) >= MAX_COMMITMENTS_PER_KEY:
+                raise Rejection("committed_tiles", f"more than {MAX_COMMITMENTS_PER_KEY} commitments under one job")
+            if len(committed) + len(commitment.products) > MAX_CLAIMS_PER_KEY:
+                raise Rejection("committed_tiles", f"more than {MAX_CLAIMS_PER_KEY} multiplications under one job")
             committed.update(commitment.products)
             self._open[v.commitment] = OpenCommitment(commitment, job, dict(zip(commitment.products, v.weights)))
 
@@ -321,7 +321,7 @@ class CommittedTilesVerifier(Verifier):
         product, _, col = opened.commitment.tile(index)
         tree = partial(self.weights.tree, product.weights_key, opened.weights[product])
         try:
-            return Proof.decode_with_weight_rows(encoded, tree, range(col, col + GPU_TILE.cols)).encode()
+            return OpenedTile.decode_with_weight_rows(encoded, tree, range(col, col + GPU_TILE.cols)).encode()
         except (ValueError, TypeError) as e:
             raise Rejection("valid_proof", f"malformed proof: {e}") from e
 
@@ -349,7 +349,7 @@ class CommittedTilesVerifier(Verifier):
             no_hash = NO_HASH if committed_leaf is None else bytes.fromhex(committed_leaf)
         except (ValueError, TypeError) as e:
             raise Rejection("committed_tiles", "malformed path") from e
-        if HashTree.root_of(tile_hash or no_hash, index, commitment.tiles, siblings) != commitment.root:
+        if MerkleTree.root_of(tile_hash or no_hash, index, commitment.tiles, siblings) != commitment.root:
             raise Rejection("committed_tiles", "the tile's hash is not the committed one")
         v.weight = opened.weights[product]
         v.hashed = tile_hash is not None

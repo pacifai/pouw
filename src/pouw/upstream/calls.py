@@ -6,16 +6,16 @@ import base64
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .job_header import TARGET, JobHeader, WeightsKey
+from .keys import TARGET, ActivationsKey, WeightsKey
 
 
 class PluginCall(StrEnum):
     # The plugin asks for the current job, whose header seeds the noise of every multiplication.
-    GET_JOB = "getMiningInfo"
+    GET_KEYS = "getMiningInfo"
 
 
 @dataclass(frozen=True)
-class JobMessage:
+class KeysMessage:
     """A job as it travels over the plugin's socket, in the form upstream's MiningJob reads.
 
     The prover sends the job back with each commitment, so every field but the
@@ -23,14 +23,16 @@ class JobMessage:
     message with the one it issued.
     """
 
-    header: JobHeader
+    header: ActivationsKey
     target: object
     proof_format_version: object
     # Base64 headers, newest first.
     weights_keys: object
 
     @classmethod
-    def issued(cls, header: JobHeader, proof_format_version: int, weights_keys: tuple[WeightsKey, ...]) -> JobMessage:
+    def issued(
+        cls, header: ActivationsKey, proof_format_version: int, weights_keys: tuple[WeightsKey, ...]
+    ) -> KeysMessage:
         keys = [base64.b64encode(key.raw).decode("ascii") for key in weights_keys]
         return cls(header, TARGET, proof_format_version, keys)
 
@@ -47,7 +49,7 @@ class JobMessage:
         }
 
     @classmethod
-    def from_dict(cls, message: object) -> JobMessage | None:
+    def from_dict(cls, message: object) -> KeysMessage | None:
         """The message, or None if it has no base64 header."""
         if not isinstance(message, dict) or not isinstance(message.get("incomplete_header_bytes"), str):
             return None
@@ -55,4 +57,6 @@ class JobMessage:
             raw = base64.b64decode(message["incomplete_header_bytes"], validate=True)
         except ValueError:
             return None
-        return cls(JobHeader(raw), message.get("target"), message.get("cert_version"), message.get("ancestor_headers"))
+        return cls(
+            ActivationsKey(raw), message.get("target"), message.get("cert_version"), message.get("ancestor_headers")
+        )

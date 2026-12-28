@@ -6,12 +6,12 @@ from miner_base.gateway_client import MiningClient
 from pearl_gateway.config import MinerRpcConfig
 from pearl_mining import BlockHeader
 
+from pouw.beacon.issuer import KeyIssuer
 from pouw.json_rpc import stop_server
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import PROOF_FORMAT_VERSION, WEIGHTS_KEYS_PER_JOB
-from pouw.upstream.job_header import TARGET
-from pouw.verifier.commitments import CommittedTilesVerifier
-from pouw.verifier.jobs import JobIssuer
+from pouw.upstream import LISTED_WEIGHTS_KEYS, PROOF_FORMAT_VERSION
+from pouw.upstream.keys import TARGET
+from pouw.verifier.check import CommitmentVerifier
 from pouw.verifier.service import VerifierService
 
 JOB_S = 5
@@ -19,7 +19,7 @@ KEY_S = 300
 
 
 def _issuer():
-    return JobIssuer(JOB_S, max_age_s=15, weights_key_interval_s=KEY_S)
+    return KeyIssuer(JOB_S, max_age_s=15, w_interval_s=KEY_S)
 
 
 def test_job_header_names_its_newest_weights_key():
@@ -42,10 +42,10 @@ def test_jobs_differ_but_share_a_weights_key_until_its_interval_passes():
 
 def test_each_weights_key_names_the_one_before_it_and_a_job_lists_the_last_four():
     issuer = _issuer()
-    jobs = [issuer.current(now=i * KEY_S) for i in range(WEIGHTS_KEYS_PER_JOB + 2)]
+    jobs = [issuer.current(now=i * KEY_S) for i in range(LISTED_WEIGHTS_KEYS + 2)]
     keys = jobs[-1].weights_keys
-    assert len(keys) == WEIGHTS_KEYS_PER_JOB
-    assert keys == tuple(job.weights_keys[0] for job in reversed(jobs))[:WEIGHTS_KEYS_PER_JOB]
+    assert len(keys) == LISTED_WEIGHTS_KEYS
+    assert keys == tuple(job.weights_keys[0] for job in reversed(jobs))[:LISTED_WEIGHTS_KEYS]
     for newer, older in zip(keys, keys[1:]):
         assert bytes(BlockHeader.from_bytes(newer.raw).incomplete.prev_block) == older.hash
 
@@ -62,7 +62,7 @@ def test_a_weights_key_is_listed_for_four_intervals_even_if_nobody_asks_for_jobs
 
 def test_upstream_client_reads_the_job(tmp_path):
     sock = str(tmp_path / "gw.sock")
-    verifier = CommittedTilesVerifier(_issuer(), DeclaredWeights({}))
+    verifier = CommitmentVerifier(_issuer(), DeclaredWeights({}))
     server = VerifierService(verifier).start(sock)
     try:
         with MiningClient(MinerRpcConfig(transport="uds", socket_path=sock)) as client:

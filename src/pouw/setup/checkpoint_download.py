@@ -9,7 +9,7 @@ import urllib.request
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from .protocol_settings import MODEL_TABLE
+from .settings import MODEL_TABLE
 
 # Meta's meta-llama/Llama-3.1-8B-Instruct needs an approved Hugging Face account.
 # This copy needs none, and its four weight files have the same SHA-256 hashes.

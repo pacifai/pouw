@@ -14,7 +14,7 @@ from pathlib import Path
 
 from safetensors import safe_open
 
-from ..upstream import WEIGHTS_KEYS_PER_JOB, EncodedMatrix, WeightsKey, WeightTree
+from ..upstream import LISTED_WEIGHTS_KEYS, QuantizedMatrix, WeightsKey, WeightTree
 
 # Projections vLLM fuses into one tensor, with the parts' rows stacked in this order.
 FUSED = {
@@ -38,7 +38,7 @@ class DeclaredWeights:
 
     LAYER = re.compile(r"^(model\.layers\.\d+)\.(.+)\.weight$")
 
-    def __init__(self, matrices: dict[str, EncodedMatrix]):
+    def __init__(self, matrices: dict[str, QuantizedMatrix]):
         self.matrices = matrices
         self._shapes = {m.shape for m in matrices.values()}
         self._roots: dict[tuple[WeightsKey, int, int], Future[dict[tuple[bytes, bytes], str]]] = {}
@@ -50,7 +50,9 @@ class DeclaredWeights:
     @classmethod
     def encode(cls, tensors: dict[str, object], tensor_parallel: int = 1) -> DeclaredWeights:
         """Declares float matrices, as NumPy arrays or PyTorch tensors, by their names in a checkpoint."""
-        return cls(cls.split_like_vllm({name: EncodedMatrix.encode(t) for name, t in tensors.items()}, tensor_parallel))
+        return cls(
+            cls.split_like_vllm({name: QuantizedMatrix.encode(t) for name, t in tensors.items()}, tensor_parallel)
+        )
 
     @classmethod
     def from_safetensors(cls, paths: list[Path], tensor_parallel: int = 1) -> DeclaredWeights:
@@ -59,11 +61,11 @@ class DeclaredWeights:
             with safe_open(str(path), framework="pt") as f:
                 for name in f.keys():
                     if cls.declares(name, f.get_slice(name)):
-                        matrices[name] = EncodedMatrix.encode(f.get_tensor(name))
+                        matrices[name] = QuantizedMatrix.encode(f.get_tensor(name))
         return cls(cls.split_like_vllm(matrices, tensor_parallel))
 
     @classmethod
-    def split_like_vllm(cls, matrices: dict[str, EncodedMatrix], tensor_parallel: int) -> dict[str, EncodedMatrix]:
+    def split_like_vllm(cls, matrices: dict[str, QuantizedMatrix], tensor_parallel: int) -> dict[str, QuantizedMatrix]:
         """The matrices each of tensor_parallel GPUs holds: its shard of every part, fused as vLLM fuses them."""
         if tensor_parallel == 1:
             return cls.fuse_like_vllm(matrices)
@@ -93,14 +95,14 @@ class DeclaredWeights:
         return True
 
     @classmethod
-    def fuse_like_vllm(cls, matrices: dict[str, EncodedMatrix]) -> dict[str, EncodedMatrix]:
+    def fuse_like_vllm(cls, matrices: dict[str, QuantizedMatrix]) -> dict[str, QuantizedMatrix]:
         """Replace each complete group of parts with the fused matrix vLLM builds, in place."""
         layers = {m.group(1) for name in matrices if (m := cls.LAYER.match(name))}
         for layer in sorted(layers):
             for fused, parts in FUSED.items():
                 names = [f"{layer}.{p}.weight" for p in parts]
                 if all(n in matrices for n in names):
-                    matrices[f"{layer}.{fused}.weight"] = EncodedMatrix.stack([matrices.pop(n) for n in names])
+                    matrices[f"{layer}.{fused}.weight"] = QuantizedMatrix.stack([matrices.pop(n) for n in names])
         return matrices
 
     def has_shape(self, n: int, k: int) -> bool:
@@ -131,7 +133,7 @@ class DeclaredWeights:
         with self._lock:
             trees = self._trees.setdefault(key, {})
             # Jobs issued before and after a new key list one key more between them than either does.
-            while len(self._trees) > WEIGHTS_KEYS_PER_JOB + 1:
+            while len(self._trees) > LISTED_WEIGHTS_KEYS + 1:
                 del self._trees[next(iter(self._trees))]
             tree = trees.get(name)
             first = tree is None

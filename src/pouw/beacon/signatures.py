@@ -15,8 +15,8 @@ from pathlib import Path
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from ..upstream import JobMessage
-from ..verifier.jobs import Job
+from ..upstream import KeysMessage
+from .issuer import Keys
 
 SEED_BYTES = 32
 DIGEST_BYTES = 32
@@ -41,7 +41,7 @@ def _time_bytes(time: object) -> bytes:
     return struct.pack("<d", finite_time(time))
 
 
-def _job_bytes(issued_at: object, job: JobMessage) -> bytes:
+def _job_bytes(issued_at: object, job: KeysMessage) -> bytes:
     """What a job's signature covers: its issue time, its header, and the weights keys it lists."""
     parts = (job.header.raw, *(key.raw for key in job.listed_weights_keys()))
     return JOB + _time_bytes(issued_at) + b"".join(len(part).to_bytes(LENGTH_BYTES, "little") + part for part in parts)
@@ -58,15 +58,15 @@ class BeaconPublicKey:
         self.raw = raw
         self._key = Ed25519PublicKey.from_public_bytes(raw)
 
-    def job(self, message: object) -> Job | None:
+    def job(self, message: object) -> Keys | None:
         """The job of a signed message, or None unless the beacon signed it with its issue time."""
-        job = JobMessage.from_dict(message)
+        job = KeysMessage.from_dict(message)
         if job is None:
             return None
         try:
             signed = message[BEACON]
             self._key.verify(bytes.fromhex(signed["signature"]), _job_bytes(signed["issued_at"], job))
-            return Job(job.header, signed["issued_at"], job.listed_weights_keys())
+            return Keys(job.header, signed["issued_at"], job.listed_weights_keys())
         except UNSIGNED:
             return None
 
@@ -99,7 +99,7 @@ class BeaconKey:
     def public(self) -> BeaconPublicKey:
         return BeaconPublicKey(self._key.public_key().public_bytes_raw())
 
-    def signed_job(self, job: Job) -> dict:
+    def signed_job(self, job: Keys) -> dict:
         message = job.message()
         signature = self._key.sign(_job_bytes(job.issued_at, message))
         return {**message.to_dict(), BEACON: {"issued_at": job.issued_at, "signature": signature.hex()}}

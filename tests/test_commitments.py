@@ -28,23 +28,31 @@ from miner_base.commitment import commit_planes
 from safetensors.torch import save_file
 
 from pouw.cli import main
-from pouw.hash_tree import HashTree
 from pouw.json_rpc import stop_server
-from pouw.prover.cpu_prover import TileCommitter, random_activations
+from pouw.merkle_tree import MerkleTree
+from pouw.prover import TileCommitter, random_activations
 from pouw.setup import declared_weights
-from pouw.setup.protocol_settings import ProtocolSettings
-from pouw.upstream import GPU_TILE, WEIGHTS_KEYS_PER_JOB, EncodedMatrix, JobHeader, Proof, WeightsKey, WeightTree
-from pouw.verifier import commitments
-from pouw.verifier.commitments import (
+from pouw.setup.settings import Settings
+from pouw.upstream import (
+    GPU_TILE,
+    LISTED_WEIGHTS_KEYS,
+    ActivationsKey,
+    OpenedTile,
+    QuantizedMatrix,
+    WeightsKey,
+    WeightTree,
+)
+from pouw.verifier import check
+from pouw.verifier.check import (
     GRINDING_BITS,
     WITHOUT_WEIGHT_ROWS,
+    Claim,
     Commitment,
     CommitmentCall,
-    ProductClaim,
     picks_for,
 )
+from pouw.verifier.credit import Credit
 from pouw.verifier.service import VerifierService
-from pouw.verifier.summary import CommittedWork
 
 
 @pytest.fixture
@@ -62,36 +70,36 @@ def test_every_pick_opened_credits_the_committed_work_less_what_picks_could_hide
     committed = client.log[0]
     assert committed["work"] == TILES * GPU_TILE.outputs * K and committed["weights"] == [NAME]
 
-    work = CommittedWork(client.log)
+    work = Credit(client.log)
     without_hash = work.bad_draws[committed["commitment"]]
     assert sum(opening["draws"] for opening in client.log[1:]) == committed["picks"] == PICKS
-    assert work.credited() == pytest.approx(committed["work"] * (1 - CommittedWork.bad_share(without_hash, PICKS)))
+    assert work.credited() == pytest.approx(committed["work"] * (1 - Credit.bad_share(without_hash, PICKS)))
     assert 0 < work.credited() < committed["work"]
     assert "fully opened: 1" in work.summary()
 
     # Lines that answer none of the log's commitments leave its credit alone.
     for name in ("feed", [], {}, None):
         assert client.call(CommitmentCall.OPEN, {"commitment": name, "index": 0})["commitment"] is None
-    assert CommittedWork(client.log).credited() == work.credited()
+    assert Credit(client.log).credited() == work.credited()
 
 
 def test_picks_follow_from_the_job_the_root_and_the_claims(verifier):
     B = verifier.weights.matrices[NAME]
     job = verifier.issuer.current()
     _, hashes, claim = tiles_of(job, B)
-    commitment = Commitment(job.header, HashTree(hashes).root, (claim,))
+    commitment = Commitment(job.header, MerkleTree(hashes).root, (claim,))
     verdict = commit(verifier, B)[1]
     assert verdict["commitment"] == commitment.digest().hex() and verdict["picks"] == PICKS
     assert len(commitment.picks(PICKS)) == PICKS and all(0 <= tile < TILES for tile in commitment.picks(PICKS))
-    other_root = Commitment(job.header, HashTree(hashes[::-1]).root, (claim,))
+    other_root = Commitment(job.header, MerkleTree(hashes[::-1]).root, (claim,))
     other_claim = Commitment(job.header, commitment.root, (replace(claim, m=M + 4),))
     assert len({tuple(c.picks(PICKS)) for c in (commitment, other_root, other_claim)}) == 3
 
 
 def test_a_tile_is_picked_as_often_as_its_share_of_the_work():
     key, roots = WeightsKey(bytes(108)), (bytes(32), bytes(32))
-    narrow, wide = ProductClaim(M, 256, K, roots, roots, key), ProductClaim(M, 256, 4 * K, roots, roots, key)
-    commitment = Commitment(JobHeader(bytes(76)), bytes(32), (narrow, wide))
+    narrow, wide = Claim(M, 256, K, roots, roots, key), Claim(M, 256, 4 * K, roots, roots, key)
+    commitment = Commitment(ActivationsKey(bytes(76)), bytes(32), (narrow, wide))
     picks = commitment.picks(4000)
     assert all(0 <= tile < narrow.tiles + wide.tiles for tile in picks)
     assert sum(tile >= narrow.tiles for tile in picks) / len(picks) == pytest.approx(0.8, abs=0.03)
@@ -99,15 +107,15 @@ def test_a_tile_is_picked_as_often_as_its_share_of_the_work():
 
 
 def test_default_hidden_share_takes_the_picks_the_decision_record_lists():
-    assert [picks_for(share) for share in (0.05, ProtocolSettings().max_hidden_share, 0.001)] == [865, 4414, 44340]
+    assert [picks_for(share) for share in (0.05, Settings().max_hidden_share, 0.001)] == [865, 4414, 44340]
 
 
 def test_more_picks_leave_less_false_work_hidden_from_a_prover_with_two_to_the_grinding_bits_tries():
     for picks, hidden in ((PICKS, 0.891), (460, 0.092), (4414, 0.01), (44_340, 0.001)):
         assert (1 - hidden) ** picks == pytest.approx(2.0**-GRINDING_BITS, rel=0.2)
-        assert CommittedWork.bad_share(0, picks) == pytest.approx(hidden, rel=0.01)
-    assert CommittedWork.bad_share(44, 4414) == pytest.approx(0.0307, abs=0.0005)
-    assert CommittedWork.bad_share(PICKS, PICKS) == 1
+        assert Credit.bad_share(0, picks) == pytest.approx(hidden, rel=0.01)
+    assert Credit.bad_share(44, 4414) == pytest.approx(0.0307, abs=0.0005)
+    assert Credit.bad_share(PICKS, PICKS) == 1
 
 
 def test_false_hash_fails_its_pick_and_credits_nothing(verifier):
@@ -116,7 +124,7 @@ def test_false_hash_fails_its_pick_and_credits_nothing(verifier):
     result = open_tile(client, verdict, proofs, tree, verdict["picked"][0])
     assert not result["accepted"]
     assert result["check"] == "committed_tiles" and result["reason"] == "the tile's hash is not the committed one"
-    assert CommittedWork(client.log).credited() == 0
+    assert Credit(client.log).credited() == 0
 
 
 def test_commitment_retried_until_its_picks_miss_the_false_tiles_passes_and_earns_less_than_it_did(verifier):
@@ -126,12 +134,12 @@ def test_commitment_retried_until_its_picks_miss_the_false_tiles_passes_and_earn
     false = set(range(TILES // 4))
     for tries in range(1, 100_000):
         leaves = [os.urandom(32) if i in false else leaf for i, leaf in enumerate(hashes)]
-        if not false & set(Commitment(job.header, HashTree(leaves).root, (claim,)).picks(PICKS)):
+        if not false & set(Commitment(job.header, MerkleTree(leaves).root, (claim,)).picks(PICKS)):
             break
     assert tries > 1
     client, verdict, proofs, tree = commit(verifier, B, leaves)
     assert all(opening["accepted"] for opening in open_all(client, verdict, proofs, tree))
-    assert 0 < CommittedWork(client.log).credited() < verdict["work"] * (1 - len(false) / TILES)
+    assert 0 < Credit(client.log).credited() < verdict["work"] * (1 - len(false) / TILES)
 
 
 def test_tile_without_a_hash_opens_against_any_committed_leaf_and_earns_nothing(verifier, monkeypatch):
@@ -139,7 +147,7 @@ def test_tile_without_a_hash_opens_against_any_committed_leaf_and_earns_nothing(
     job = verifier.issuer.current()
     proofs, hashes, claim = tiles_of(job, B)
     made_up = [os.urandom(32) for _ in hashes]
-    monkeypatch.setattr(Proof, "tile_hash", lambda self, header: (None, ""))
+    monkeypatch.setattr(OpenedTile, "tile_hash", lambda self, header: (None, ""))
     client, verdict, proofs, tree = commit(verifier, B, leaves=made_up)
     first, second = verdict["picked"][:2]
     assert open_tile(client, verdict, proofs, tree, first)["reason"] == "the tile's hash is not the committed one"
@@ -155,10 +163,10 @@ def test_unopened_pick_credits_nothing_for_its_commitment_alone(verifier):
     client, verdict, proofs, tree = commit(verifier, B)
     for index in verdict["picked"][1:]:
         assert open_tile(client, verdict, proofs, tree, index)["accepted"]
-    assert CommittedWork(client.log).credited() == 0
+    assert Credit(client.log).credited() == 0
     _, other, proofs, tree = commit(verifier, B, seed=8, client=client)
     assert open_all(client, other, proofs, tree)[-1]["completes"]
-    work = CommittedWork(client.log)
+    work = Credit(client.log)
     assert work.credited() == work.credit(other["commitment"]) > 0 and work.complete == {other["commitment"]}
 
 
@@ -172,7 +180,7 @@ def test_only_a_picked_tile_is_taken_and_only_once(verifier):
     assert open_tile(client, verdict, proofs, tree, picked)["accepted"]
     assert not open_tile(client, verdict, proofs, tree, picked)["accepted"]
     open_all(client, verdict, proofs, tree)
-    assert CommittedWork(client.log).credited() > 0
+    assert Credit(client.log).credited() > 0
 
 
 def test_opening_without_its_weight_rows_gets_them_from_the_declared_matrix(verifier):
@@ -215,19 +223,19 @@ def test_weight_rows_left_out_of_a_proof_come_back_byte_for_byte(verifier):
     for index in (0, TILES - 1):
         _, _, col = Commitment(job.header, bytes(32), (claim,)).tile(index)
         encoded = proofs[index].encode_without_weight_rows()
-        restored = Proof.decode_with_weight_rows(encoded, lambda: tree, range(col, col + GPU_TILE.cols))
+        restored = OpenedTile.decode_with_weight_rows(encoded, lambda: tree, range(col, col + GPU_TILE.cols))
         assert restored.encode() == proofs[index].encode()
         with pytest.raises(ValueError):
-            Proof.decode(encoded)
+            OpenedTile.decode(encoded)
 
 
 def test_weight_trees_are_kept_for_the_keys_live_jobs_list(verifier):
-    weights, keys = verifier.weights, [WeightsKey(bytes([i]) * 108) for i in range(WEIGHTS_KEYS_PER_JOB + 2)]
+    weights, keys = verifier.weights, [WeightsKey(bytes([i]) * 108) for i in range(LISTED_WEIGHTS_KEYS + 2)]
     first = weights.tree(keys[0], NAME)
     assert weights.tree(keys[0], NAME) is first
     for key in keys[1:]:
         weights.tree(key, NAME)
-    assert len(weights._trees) == WEIGHTS_KEYS_PER_JOB + 1 and keys[0] not in weights._trees
+    assert len(weights._trees) == LISTED_WEIGHTS_KEYS + 1 and keys[0] not in weights._trees
 
 
 def test_weight_tree_asked_for_by_many_threads_is_built_once(verifier, monkeypatch):
@@ -247,7 +255,7 @@ def test_tree_of_hashes_opens_rows_as_upstream_s_tree_does(shape):
     rng, key = np.random.default_rng(shape[0]), WeightsKey(bytes(108))
     codes = rng.integers(-128, 128, shape, dtype=np.int8)
     scales = rng.integers(0, 1 << 16, (shape[0], shape[1] // 8), dtype=np.uint16)
-    matrix = EncodedMatrix(codes, scales)
+    matrix = QuantizedMatrix(codes, scales)
     ours = WeightTree(matrix, key)
     theirs = commit_planes(matrix.planes(), key.merkle_key, 1024)
     for rows in (range(1), range(shape[0] - 1, shape[0]), range(shape[0])):
@@ -261,14 +269,14 @@ def test_tree_of_hashes_opens_rows_as_upstream_s_tree_does(shape):
 
 def test_tiles_are_counted_and_placed_without_listing_them():
     key = WeightsKey(bytes(108))
-    ragged = ProductClaim(66, 200, K, (b"", b""), (b"", b""), key)
+    ragged = Claim(66, 200, K, (b"", b""), (b"", b""), key)
     assert [ragged.corner(i) for i in range(ragged.tiles)] == GPU_TILE.corners(66, 200)
-    huge = ProductClaim(1 << 24, 28672, 4096, (b"", b""), (b"", b""), key)
+    huge = Claim(1 << 24, 28672, 4096, (b"", b""), (b"", b""), key)
     assert huge.tiles == (1 << 22) * 448 and huge.corner(huge.tiles - 1) == ((1 << 24) - 4, 28672 - 64)
 
 
 def test_commitment_of_too_many_tiles_is_refused(verifier, monkeypatch):
-    monkeypatch.setattr(commitments, "MAX_TILES", TILES - 1)
+    monkeypatch.setattr(check, "MAX_TILES", TILES - 1)
     verdict = commit(verifier, verifier.weights.matrices[NAME])[1]
     assert not verdict["accepted"] and "tiles in one commitment" in verdict["reason"]
 
@@ -295,7 +303,7 @@ def test_a_multiplication_is_committed_once_per_job(verifier):
 
 
 def test_commitments_under_one_job_are_capped(verifier, monkeypatch):
-    monkeypatch.setattr(commitments, "MAX_COMMITMENTS_PER_JOB", 1)
+    monkeypatch.setattr(check, "MAX_COMMITMENTS_PER_KEY", 1)
     B = verifier.weights.matrices[NAME]
     client = commit(verifier, B)[0]
     verdict = commit(verifier, B, seed=8, client=client)[1]
@@ -303,7 +311,7 @@ def test_commitments_under_one_job_are_capped(verifier, monkeypatch):
 
 
 def test_multiplications_under_one_job_are_capped(verifier, monkeypatch):
-    monkeypatch.setattr(commitments, "MAX_PRODUCTS_PER_JOB", 1)
+    monkeypatch.setattr(check, "MAX_CLAIMS_PER_KEY", 1)
     B = verifier.weights.matrices[NAME]
     client = commit(verifier, B)[0]
     verdict = commit(verifier, B, seed=8, client=client)[1]
@@ -313,7 +321,7 @@ def test_multiplications_under_one_job_are_capped(verifier, monkeypatch):
 def test_tiles_and_draws_fall_in_the_right_multiplication():
     job = new_issuer().current()
     key, roots = job.weights_keys[0], (bytes(32), bytes(32))
-    products = tuple(ProductClaim(m, 64 * n, k, roots, roots, key) for m, n, k in ((4, 1, K), (8, 3, 2 * K), (4, 2, K)))
+    products = tuple(Claim(m, 64 * n, k, roots, roots, key) for m, n, k in ((4, 1, K), (8, 3, 2 * K), (4, 2, K)))
     commitment = Commitment(job.header, bytes(32), products)
     assert [commitment.tile(i)[0] for i in range(commitment.tiles)] == [p for p in products for _ in range(p.tiles)]
     assert commitment.tile(1)[1:] == (0, 0) and commitment.tile(6)[1:] == (4, 128)
@@ -325,15 +333,15 @@ def test_tiles_and_draws_fall_in_the_right_multiplication():
 def test_multiplication_with_no_whole_tile_is_refused():
     verifier = new_verifier({NAME: random_weights()[:32]})
     job = verifier.issuer.current()
-    claim = ProductClaim(M, 32, K, (bytes(32), bytes(32)), (bytes(32), bytes(32)), job.weights_keys[0])
-    verdict = verifier.commit({"mining_job": job.message().to_dict(), "root": "00" * 32, "products": [claim.to_dict()]})
+    claim = Claim(M, 32, K, (bytes(32), bytes(32)), (bytes(32), bytes(32)), job.weights_keys[0])
+    verdict = verifier.commit({"keys": job.message().to_dict(), "root": "00" * 32, "claims": [claim.to_dict()]})
     assert not verdict.accepted and verdict.reason == "a multiplication with no whole tile"
 
 
-@pytest.mark.parametrize("params", [None, {}, {"root": "zz"}, {"root": "00" * 32, "products": [{"m": -1}]}])
+@pytest.mark.parametrize("params", [None, {}, {"root": "zz"}, {"root": "00" * 32, "claims": [{"m": -1}]}])
 def test_malformed_commitment_is_refused(verifier, params):
     job = verifier.issuer.current().message().to_dict()
-    verdict = verifier.commit(params and {"mining_job": job, **params})
+    verdict = verifier.commit(params and {"keys": job, **params})
     assert not verdict.accepted and verdict.check in ("issued_job", "committed_tiles")
 
 
@@ -345,7 +353,7 @@ def test_claim_whose_roots_are_not_two_for_each_matrix_is_refused(verifier):
         "a_roots": [claim.a_roots[0].hex()],
         "b_roots": [r.hex() for r in claim.a_roots[1:] + claim.b_roots],
     }
-    params = {"mining_job": job.message().to_dict(), "root": HashTree(hashes).root.hex(), "products": [uneven]}
+    params = {"keys": job.message().to_dict(), "root": MerkleTree(hashes).root.hex(), "claims": [uneven]}
     verdict = verifier.commit(params)
     assert not verdict.accepted and verdict.check == "committed_tiles"
 

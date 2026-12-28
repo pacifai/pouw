@@ -7,12 +7,12 @@ import math
 from collections import Counter
 from pathlib import Path
 
-from .commitments import GRINDING_BITS
+from .check import GRINDING_BITS
 
 BISECTIONS = 60
 
 
-class CommittedWork:
+class Credit:
     """The work a log of commitments and opened picks stands for.
 
     Each commitment stands alone. Its picks are draws from all the work it
@@ -80,4 +80,4 @@ class CommittedWork:
 def summarize(log: Path) -> str:
     rows = log.read_text().splitlines() if log.exists() else []
     verdicts = [json.loads(row) for row in rows if row.strip()]
-    return CommittedWork(verdicts).summary() if verdicts else "no submissions"
+    return Credit(verdicts).summary() if verdicts else "no submissions"

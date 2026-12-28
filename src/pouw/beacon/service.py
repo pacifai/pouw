@@ -9,17 +9,17 @@ from typing import BinaryIO
 
 from ..json_rpc import answer, start_server
 from ..upstream import PluginCall
-from ..verifier.jobs import JobIssuer
+from .issuer import KeyIssuer
 from .signatures import BeaconKey
 
 
 class BeaconCall(StrEnum):
     # The prover sends a commitment's digest, and gets the time it arrived and a signature over both.
-    TIMESTAMP = "timestampCommitment"
+    TIMESTAMP = "timestamp"
 
 
 class BeaconService:
-    def __init__(self, issuer: JobIssuer, key: BeaconKey):
+    def __init__(self, issuer: KeyIssuer, key: BeaconKey):
         self.issuer = issuer
         self.key = key
 
@@ -32,7 +32,7 @@ class BeaconService:
     def dispatch(self, method: str, params: object, now: float | None = None) -> dict:
         """Answers one call. A digest is stamped with now, the time the call arrived."""
         now = time.time() if now is None else now
-        if method == PluginCall.GET_JOB:
+        if method == PluginCall.GET_KEYS:
             return self.key.signed_job(self.issuer.current(now))
         if method == BeaconCall.TIMESTAMP:
             return self.key.timestamp(_digest(params), now)

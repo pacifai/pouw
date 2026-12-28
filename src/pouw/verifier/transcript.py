@@ -4,16 +4,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ..beacon.issuer import KeyIssuer, Keys
 from ..beacon.signatures import UNSIGNED, BeaconPublicKey, finite_time
 from ..setup.declared_weights import DeclaredWeights
 from ..transcript import TIMESTAMP, records
+from .check import Commitment, CommitmentCall, CommitmentVerdict, CommitmentVerifier
 from .checks import Rejection, Submission, Verdict
-from .commitments import Commitment, CommitmentCall, CommittedTilesVerifier, CommitVerdict
-from .jobs import Job, JobIssuer
 from .service import VerifierService
 
 
-class TranscriptVerifier(CommittedTilesVerifier):
+class TranscriptVerifier(CommitmentVerifier):
     """Takes commitments and openings however long after the prover wrote them.
 
     A job is an issued one if the beacon signed it. A commitment is as old as
@@ -23,18 +23,18 @@ class TranscriptVerifier(CommittedTilesVerifier):
     shows.
     """
 
-    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights, beacon: BeaconPublicKey, picks: int = 1):
+    def __init__(self, issuer: KeyIssuer, weights: DeclaredWeights, beacon: BeaconPublicKey, picks: int = 1):
         super().__init__(issuer, weights, picks=picks)
         self.beacon = beacon
         # When the beacon saw each accepted commitment.
         self._stamped: dict[str, float] = {}
 
-    def commit(self, params: object, now: float | None = None) -> CommitVerdict:
+    def commit(self, params: object, now: float | None = None) -> CommitmentVerdict:
         stamp = params.get(TIMESTAMP) if isinstance(params, dict) else None
         try:
             claimed = finite_time(stamp["time"])
         except UNSIGNED:
-            return CommitVerdict(False, "no timestamp of the commitment", "on_time")
+            return CommitmentVerdict(False, "no timestamp of the commitment", "on_time")
         verdict = super().commit(params, claimed)
         if verdict.accepted:
             self._stamped[verdict.commitment] = claimed
@@ -53,7 +53,7 @@ class TranscriptVerifier(CommittedTilesVerifier):
             self.issuer.remember(job)
         super()._check_issued_job(s, job_message)
 
-    def _claims(self, job: Job, params: dict) -> Commitment:
+    def _claims(self, job: Keys, params: dict) -> Commitment:
         """The commitment is aged at the time its timestamp claims, so the beacon has to have signed that time."""
         commitment = super()._claims(job, params)
         if self.beacon.stamped_time(commitment.digest(), params[TIMESTAMP]) is None:

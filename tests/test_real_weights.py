@@ -15,8 +15,8 @@ import pytest
 from helpers import PICKS, commit, new_issuer, open_all
 
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import EncodedMatrix
-from pouw.verifier.commitments import CommittedTilesVerifier
+from pouw.upstream import QuantizedMatrix
+from pouw.verifier.check import CommitmentVerifier
 
 SAMPLE = Path(__file__).parent.parent / "data" / "llama-sample.safetensors"
 pytestmark = pytest.mark.skipif(not SAMPLE.exists(), reason="run python -m pouw fetch-tensors first")
@@ -29,7 +29,7 @@ def weights():
 
 @pytest.fixture
 def verifier(weights):
-    return CommittedTilesVerifier(new_issuer(), weights, picks=PICKS)
+    return CommitmentVerifier(new_issuer(), weights, picks=PICKS)
 
 
 def test_qkv_is_fused_like_vllm(weights):
@@ -49,4 +49,4 @@ def test_real_matrix_with_one_changed_weight_is_refused(verifier, weights):
     declared = weights.matrices["model.layers.0.self_attn.o_proj.weight"]
     codes = declared.codes.copy()
     codes[4000, 17] ^= 1
-    assert commit(verifier, EncodedMatrix(codes, declared.scales))[1]["check"] == "declared_weights"
+    assert commit(verifier, QuantizedMatrix(codes, declared.scales))[1]["check"] == "declared_weights"

@@ -8,11 +8,11 @@ import pytest
 from miner_base.gateway_client import MiningClient
 from pearl_gateway.config import MinerRpcConfig
 
+from pouw.beacon.issuer import KeyIssuer
 from pouw.beacon.service import BeaconCall, BeaconService
 from pouw.beacon.signatures import BEACON, BeaconKey
 from pouw.json_rpc import stop_server
 from pouw.upstream import PluginCall
-from pouw.verifier.jobs import JobIssuer
 
 ISSUED, SEEN = 1000.5, 1007.25
 DIGEST = bytes(range(32))
@@ -25,19 +25,19 @@ def key():
 
 @pytest.fixture
 def beacon(key):
-    return BeaconService(JobIssuer(interval_s=5, max_age_s=15, weights_key_interval_s=300), key)
+    return BeaconService(KeyIssuer(interval_s=5, max_age_s=15, w_interval_s=300), key)
 
 
 def test_public_key_reads_a_signed_job_with_its_issue_time(beacon, key):
-    signed = beacon.dispatch(PluginCall.GET_JOB, None, now=ISSUED)
+    signed = beacon.dispatch(PluginCall.GET_KEYS, None, now=ISSUED)
     job = key.public.job(signed)
     assert job == beacon.issuer.current(now=ISSUED) and job.issued_at == ISSUED
     assert job.message().to_dict() == {name: value for name, value in signed.items() if name != BEACON}
 
 
 def test_job_with_anything_changed_is_not_the_beacon_s(beacon, key):
-    signed = beacon.dispatch(PluginCall.GET_JOB, None, now=ISSUED)
-    later = beacon.dispatch(PluginCall.GET_JOB, None, now=ISSUED + 300)
+    signed = beacon.dispatch(PluginCall.GET_KEYS, None, now=ISSUED)
+    later = beacon.dispatch(PluginCall.GET_KEYS, None, now=ISSUED + 300)
     header, keys = "incomplete_header_bytes", "ancestor_headers"
     raw_header, raw_key = base64.b64decode(signed[header]), base64.b64decode(signed[keys][0])
     changed = [
@@ -75,7 +75,7 @@ def test_public_key_reads_the_time_the_beacon_saw_a_digest(beacon, key):
 
 
 def test_job_s_signature_is_no_timestamp(beacon, key):
-    signed = beacon.dispatch(PluginCall.GET_JOB, None, now=ISSUED)
+    signed = beacon.dispatch(PluginCall.GET_KEYS, None, now=ISSUED)
     stamp = {"time": ISSUED, "signature": signed[BEACON]["signature"]}
     assert key.public.stamped_time(DIGEST, stamp) is None
 

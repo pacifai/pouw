@@ -9,35 +9,35 @@ weight side are a job's ancestors. The rest of pouw sees a job, its weights
 keys, and a proof.
 """
 
-from .calls import JobMessage, PluginCall
-from .encoding import EncodedMatrix
-from .job_header import WEIGHTS_KEYS_PER_JOB, JobHeader, RandomBytes, WeightsKey
-from .proofs import (
+from .calls import KeysMessage, PluginCall
+from .keys import LISTED_WEIGHTS_KEYS, ActivationsKey, RandomBytes, WeightsKey
+from .opened_tile import (
     GPU_FORMAT,
     GPU_TILE,
     PROOF_FORMAT_VERSION,
-    CommittedProduct,
     GpuType,
-    Proof,
-    ProofFormat,
+    NoisyProduct,
+    OpenedTile,
+    TileFormat,
     TileShape,
     WeightTree,
 )
+from .quantized_matrix import QuantizedMatrix
 
 __all__ = [
     "GPU_FORMAT",
     "GPU_TILE",
     "PROOF_FORMAT_VERSION",
-    "WEIGHTS_KEYS_PER_JOB",
+    "LISTED_WEIGHTS_KEYS",
     "WeightTree",
-    "CommittedProduct",
-    "EncodedMatrix",
+    "NoisyProduct",
+    "QuantizedMatrix",
     "GpuType",
-    "JobHeader",
-    "JobMessage",
+    "ActivationsKey",
+    "KeysMessage",
     "PluginCall",
-    "Proof",
-    "ProofFormat",
+    "OpenedTile",
+    "TileFormat",
     "RandomBytes",
     "TileShape",
     "WeightsKey",

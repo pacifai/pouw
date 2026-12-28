@@ -8,16 +8,16 @@ import pytest
 
 from pouw.cli import main
 from pouw.setup.checkpoint_download import Checkpoint
-from pouw.setup.protocol_settings import ProtocolSettings
+from pouw.setup.settings import Settings
 
 CONFIG = Path(__file__).parents[1] / "pouw.toml"
 
 
 def test_settings_load_with_whole_numbers_for_floats(tmp_path):
     path = tmp_path / "settings.toml"
-    path.write_text("max_hidden_share = 1e-3\nmax_job_age_s = 30\n")
-    settings = ProtocolSettings.load(path)
-    assert (settings.max_hidden_share, settings.max_job_age_s) == (1e-3, 30)
+    path.write_text("max_hidden_share = 1e-3\nmax_key_age_s = 30\n")
+    settings = Settings.load(path)
+    assert (settings.max_hidden_share, settings.max_key_age_s) == (1e-3, 30)
 
 
 @pytest.mark.parametrize(
@@ -26,11 +26,11 @@ def test_settings_load_with_whole_numbers_for_floats(tmp_path):
         'tensor_parallel = "1"',
         "tensor_parallel = 1.5",
         "tensor_parallel = true",
-        "max_job_age_s = nan",
-        "max_job_age_s = inf",
-        "max_job_age_s = -1",
-        "job_interval_s = 0",
-        "weights_key_interval_s = 0",
+        "max_key_age_s = nan",
+        "max_key_age_s = inf",
+        "max_key_age_s = -1",
+        "a_interval_s = 0",
+        "w_interval_s = 0",
         "tensor_parallel = 0",
         "max_hidden_share = 0",
         "max_hidden_share = 1",
@@ -40,14 +40,14 @@ def test_wrong_type_or_range_is_an_error_that_names_the_file(tmp_path, line):
     path = tmp_path / "settings.toml"
     path.write_text(line + "\n")
     with pytest.raises(ValueError, match=f"settings.toml: {line.split()[0]}"):
-        ProtocolSettings.load(path)
+        Settings.load(path)
 
 
 def test_config_file_lists_every_setting_at_its_default():
     listed = tomllib.loads(CONFIG.read_text())
     assert set(listed.pop("model")) == {f.name for f in fields(Checkpoint)}
-    assert set(listed) == {f.name for f in fields(ProtocolSettings)}
-    assert ProtocolSettings.load(CONFIG) == ProtocolSettings()
+    assert set(listed) == {f.name for f in fields(Settings)}
+    assert Settings.load(CONFIG) == Settings()
     assert Checkpoint.load(CONFIG) == Checkpoint()
 
 
@@ -56,7 +56,7 @@ def test_settings_command_prints_a_file_that_loads_back(tmp_path, capsys):
     path.write_text("max_hidden_share = 1e-3\n")
     main(["settings", "--settings", str(path)])
     printed.write_text(capsys.readouterr().out)
-    assert ProtocolSettings.load(printed) == ProtocolSettings(max_hidden_share=1e-3)
+    assert Settings.load(printed) == Settings(max_hidden_share=1e-3)
     assert Checkpoint.load(printed) == Checkpoint()
     main(["settings", "--settings", str(path), "--get", "tensor_parallel", "model.repo"])
     assert capsys.readouterr().out.split() == ["1", Checkpoint().repo]

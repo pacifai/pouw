@@ -12,15 +12,15 @@ from typing import BinaryIO
 
 from ..json_rpc import answer, start_server
 from ..upstream import PluginCall
+from .check import CommitmentCall, CommitmentVerdict, CommitmentVerifier
 from .checks import Verdict
-from .commitments import CommitmentCall, CommittedTilesVerifier, CommitVerdict
 
 # The call that checks a proof. It takes nearly all of the verifier's time, and each one stands alone.
 PROOF_CHECKS = frozenset({CommitmentCall.OPEN})
 
 
 class VerifierService:
-    def __init__(self, verifier: CommittedTilesVerifier, log_path: Path | None = None):
+    def __init__(self, verifier: CommitmentVerifier, log_path: Path | None = None):
         self.verifier = verifier
         self.log_path = log_path
         self._logging = threading.Lock()
@@ -35,7 +35,7 @@ class VerifierService:
         """Answers one call. A proof's job is aged at now, the time the call arrived, so that a wait
         for a free worker thread doesn't make an on-time proof late."""
         now = time.time() if now is None else now
-        if method == PluginCall.GET_JOB:
+        if method == PluginCall.GET_KEYS:
             return self.verifier.issuer.current().message().to_dict()
         if method == CommitmentCall.COMMIT:
             verdict = self.verifier.commit(params, now)
@@ -47,7 +47,7 @@ class VerifierService:
             return {"accepted": verdict.accepted, "reason": verdict.reason}
         raise ValueError(f"Method {method} not found")
 
-    def _log(self, verdict: Verdict | CommitVerdict) -> None:
+    def _log(self, verdict: Verdict | CommitmentVerdict) -> None:
         line = json.dumps({"time": time.time(), **asdict(verdict)})
         with self._logging:
             print(line, flush=True)

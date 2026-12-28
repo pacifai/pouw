@@ -4,12 +4,12 @@ from dataclasses import asdict
 
 import numpy as np
 
-from pouw.hash_tree import HashTree
-from pouw.prover.cpu_prover import random_activations
+from pouw.beacon.issuer import KeyIssuer
+from pouw.merkle_tree import MerkleTree
+from pouw.prover import random_activations
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import GPU_FORMAT, GPU_TILE, CommittedProduct
-from pouw.verifier.commitments import NO_HASH, Commitment, CommitmentCall, CommittedTilesVerifier, ProductClaim
-from pouw.verifier.jobs import JobIssuer
+from pouw.upstream import GPU_FORMAT, GPU_TILE, NoisyProduct
+from pouw.verifier.check import NO_HASH, Claim, Commitment, CommitmentCall, CommitmentVerifier
 
 # K is the smallest inner dimension upstream's library takes, and M is 16 tiles' worth of activation rows.
 K, M, N = 1024, 64, 256
@@ -25,11 +25,11 @@ def random_weights(shape=(N, K), seed=1):
 
 
 def new_issuer():
-    return JobIssuer(interval_s=60, max_age_s=60, weights_key_interval_s=KEY_S)
+    return KeyIssuer(interval_s=60, max_age_s=60, w_interval_s=KEY_S)
 
 
 def new_verifier(tensors, tensor_parallel=1):
-    return CommittedTilesVerifier(new_issuer(), DeclaredWeights.encode(tensors, tensor_parallel), picks=PICKS)
+    return CommitmentVerifier(new_issuer(), DeclaredWeights.encode(tensors, tensor_parallel), picks=PICKS)
 
 
 class Direct:
@@ -50,10 +50,10 @@ class Direct:
 def tiles_of(job, B, seed=7, format=GPU_FORMAT, key_age=0, weights_keys=None):
     """Every tile's proof and hash of one multiplication under a job, and the claim that names it."""
     A = random_activations(M, K, seed=seed)
-    product = CommittedProduct(job.header, weights_keys or job.weights_keys, A, B, format, key_age)
+    product = NoisyProduct(job.header, weights_keys or job.weights_keys, A, B, format, key_age)
     proofs = [product.proof(row, col) for row, col in product.tile_corners()]
     hashes = [proof.tile_hash(job.header)[0] or NO_HASH for proof in proofs]
-    claim = ProductClaim(*proofs[0].shape, proofs[0].activation_roots, proofs[0].weight_roots, proofs[0].weights_key)
+    claim = Claim(*proofs[0].shape, proofs[0].activation_roots, proofs[0].weight_roots, proofs[0].weights_key)
     return proofs, hashes, claim
 
 
@@ -61,10 +61,10 @@ def commit(verifier, B, leaves=None, client=None, now=None, job=None, message=No
     """A commitment to every tile of one multiplication: the client, the verdict, the proofs, and the tree."""
     job = job or verifier.issuer.current()
     proofs, hashes, claim = tiles_of(job, B, **how)
-    tree = HashTree(leaves or hashes)
+    tree = MerkleTree(leaves or hashes)
     client = client or Direct(verifier, now)
     message = job.message().to_dict() if message is None else message
-    params = {"mining_job": message, "root": tree.root.hex(), "products": [claim.to_dict()]}
+    params = {"keys": message, "root": tree.root.hex(), "claims": [claim.to_dict()]}
     verdict = client.call(CommitmentCall.COMMIT, params)
     commitment = Commitment(job.header, tree.root, (claim,))
     picked = sorted(set(commitment.picks(PICKS))) if claim.tiles else []

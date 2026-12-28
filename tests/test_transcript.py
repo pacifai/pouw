@@ -9,18 +9,18 @@ import torch
 from helpers import NAME, PICKS, TILES, K, M, random_weights
 from safetensors.torch import save_file
 
+from pouw.beacon.issuer import KeyIssuer
 from pouw.beacon.service import BeaconService
 from pouw.beacon.signatures import BEACON, BeaconKey
 from pouw.cli import main
 from pouw.json_rpc import stop_server
-from pouw.prover.cpu_prover import TileCommitter, random_activations
+from pouw.prover import TileCommitter, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
 from pouw.transcript import TIMESTAMP, append, records
 from pouw.upstream import GPU_TILE, PluginCall
-from pouw.verifier.commitments import Commitment, CommitmentCall, ProductClaim, picks_for
-from pouw.verifier.jobs import JobIssuer
+from pouw.verifier.check import Claim, Commitment, CommitmentCall, picks_for
+from pouw.verifier.credit import Credit
 from pouw.verifier.service import VerifierService
-from pouw.verifier.summary import CommittedWork
 from pouw.verifier.transcript import TranscriptVerifier, check
 
 MAX_AGE_S = 60
@@ -29,7 +29,7 @@ ISSUED = 1000.0
 
 
 def _issuer():
-    return JobIssuer(interval_s=60, max_age_s=MAX_AGE_S, weights_key_interval_s=300)
+    return KeyIssuer(interval_s=60, max_age_s=MAX_AGE_S, w_interval_s=300)
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +64,7 @@ class Beacon:
 
 def _written(path, declared, beacon, stamped_at=ISSUED + MAX_AGE_S, seed=7):
     """One multiplication committed and opened in the transcript, its commitment stamped at the given time."""
-    job = beacon.call(PluginCall.GET_JOB)
+    job = beacon.call(PluginCall.GET_KEYS)
     beacon.now = stamped_at
     A, B = random_activations(M, K, seed=seed), declared.matrices[NAME]
     result = TileCommitter(beacon, job, PICKS).record(A, B, path)
@@ -77,9 +77,9 @@ def test_transcript_holds_the_signed_job_the_stamped_commitment_and_each_pick_s_
     result = _written(path, declared, beacon)
     (method, commit), *openings = records(path)
     assert method == CommitmentCall.COMMIT and result["tiles"] == TILES
-    job = key.public.job(commit["mining_job"])
+    job = key.public.job(commit["keys"])
     assert job == beacon.service.issuer.current(now=ISSUED)
-    products = tuple(ProductClaim.from_dict(claim) for claim in commit["products"])
+    products = tuple(Claim.from_dict(claim) for claim in commit["claims"])
     commitment = Commitment(job.header, bytes.fromhex(commit["root"]), products)
     assert key.public.stamped_time(commitment.digest(), commit[TIMESTAMP]) == ISSUED + MAX_AGE_S
     assert [method for method, _ in openings] == [CommitmentCall.OPEN] * result["picked"]
@@ -120,7 +120,7 @@ def _refused(path, verifier, tmp_path, check_name):
     commit, *openings = _checked(path, verifier, tmp_path)
     assert not commit["accepted"] and commit["check"] == check_name, commit
     assert openings and {opening["reason"] for opening in openings} == {"unknown commitment"}
-    return CommittedWork([commit, *openings]).credited() == 0
+    return Credit([commit, *openings]).credited() == 0
 
 
 def test_honest_transcript_earns_its_credit_long_after_it_was_written(verifier, declared, key, tmp_path):
@@ -130,9 +130,9 @@ def test_honest_transcript_earns_its_credit_long_after_it_was_written(verifier, 
     commit, *openings = _checked(path, verifier, tmp_path)
     assert commit["accepted"] and commit["work"] == TILES * GPU_TILE.outputs * K
     assert all(opening["accepted"] for opening in openings) and openings[-1]["completes"]
-    work = CommittedWork([commit, *openings])
+    work = Credit([commit, *openings])
     without_hash = work.bad_draws[commit["commitment"]]
-    assert work.credited() == pytest.approx(commit["work"] * (1 - CommittedWork.bad_share(without_hash, PICKS)))
+    assert work.credited() == pytest.approx(commit["work"] * (1 - Credit.bad_share(without_hash, PICKS)))
     assert 0 < work.credited() < commit["work"]
 
     # Read again by the same verifier, the transcript earns nothing more.
@@ -173,7 +173,7 @@ def test_job_the_beacon_did_not_sign_is_refused(verifier, declared, key, tmp_pat
     _written(path, declared, Beacon(key), stamped_at=ISSUED + MAX_AGE_S + 1)
 
     def with_job(change):
-        return lambda commit: {**commit, "mining_job": change(commit["mining_job"])}
+        return lambda commit: {**commit, "keys": change(commit["keys"])}
 
     forgeries = [
         # Issued a second later, the job would be young enough at the commitment's timestamp.
@@ -181,7 +181,7 @@ def test_job_the_beacon_did_not_sign_is_refused(verifier, declared, key, tmp_pat
         with_job(lambda job: {**job, BEACON: {**job[BEACON], "issued_at": 10**400}}),
         with_job(lambda job: {name: value for name, value in job.items() if name != BEACON}),
         with_job(lambda job: {**job, BEACON: {**job[BEACON], "signature": "00" * 64}}),
-        lambda commit: {**commit, "mining_job": None},
+        lambda commit: {**commit, "keys": None},
     ]
     for forge in forgeries:
         assert _refused(_rewritten(path, forge), verifier, tmp_path, "issued_job")
@@ -197,25 +197,25 @@ def test_only_commitments_and_openings_of_a_transcript_are_judged(verifier, decl
         file.write("not json\n")
         append(file, CommitmentCall.COMMIT, None)
         append(file, *commit)
-        append(file, PluginCall.GET_JOB, {})
+        append(file, PluginCall.GET_KEYS, {})
         append(file, CommitmentCall.OPEN, {"commitment": [], "index": 0})
         for opening in openings:
             append(file, *opening)
     verdicts = _checked(mixed, verifier, tmp_path)
     assert [verdict["accepted"] for verdict in verdicts[:3]] == [False, True, False]
     assert len(verdicts) == 3 + len(openings) and all(verdict["accepted"] for verdict in verdicts[3:])
-    assert "fully opened: 1" in CommittedWork(verdicts).summary()
+    assert "fully opened: 1" in Credit(verdicts).summary()
 
 
 def test_cpu_prover_writes_a_transcript_that_checks_without_the_beacon(weights, key, tmp_path, capsys):
     file, settings, key_file = tmp_path / "w.safetensors", tmp_path / "settings.toml", tmp_path / "beacon.key"
     save_file({NAME: torch.from_numpy(weights).to(torch.bfloat16)}, str(file))
-    settings.write_text(f"max_hidden_share = 0.9\nmax_job_age_s = {MAX_AGE_S}\n")
+    settings.write_text(f"max_hidden_share = 0.9\nmax_key_age_s = {MAX_AGE_S}\n")
     assert picks_for(0.9) == PICKS
     key = BeaconKey.load(key_file)
     sock, transcript, log = str(tmp_path / "beacon.sock"), tmp_path / "transcript.jsonl", tmp_path / "log.jsonl"
     prove = ["prove", "--weights", str(file), "--matrix", NAME, "--socket", sock, "--settings", str(settings)]
-    server = BeaconService(JobIssuer(5, MAX_AGE_S, 300), key).start(sock)
+    server = BeaconService(KeyIssuer(5, MAX_AGE_S, 300), key).start(sock)
     try:
         main([*prove, "--multiplications", "1", "--m", str(M), "--transcript", str(transcript)])
     finally:

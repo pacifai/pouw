@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import EncodedMatrix, WeightsKey
+from pouw.upstream import QuantizedMatrix, WeightsKey
 
 THREADS = 8
 
@@ -14,7 +14,7 @@ def test_concurrent_misses_hash_each_matrix_once(monkeypatch):
     rng = np.random.default_rng(0)
     declared = DeclaredWeights.encode({f"m{i}": rng.standard_normal((64, 32), dtype=np.float32) for i in range(3)})
     calls = []
-    real = EncodedMatrix.roots
+    real = QuantizedMatrix.roots
     start = threading.Barrier(THREADS)
 
     def counted(matrix, key):
@@ -23,7 +23,7 @@ def test_concurrent_misses_hash_each_matrix_once(monkeypatch):
 
     key = WeightsKey.new(None, issued_at=0, random_bytes=os.urandom)
     roots = declared.matrices["m1"].roots(key)
-    monkeypatch.setattr(EncodedMatrix, "roots", counted)
+    monkeypatch.setattr(QuantizedMatrix, "roots", counted)
     results = []
 
     def check():
@@ -105,7 +105,7 @@ def test_each_tensor_parallel_shard_is_declared_as_vllm_cuts_it(count):
     for gpu in range(count):
         for name, shard in _as_vllm_shards(checkpoint, gpu, count).items():
             held = declared[f"{name}, shard {gpu + 1} of {count}"]
-            expected = EncodedMatrix.encode(shard)
+            expected = QuantizedMatrix.encode(shard)
             assert np.array_equal(held.codes, expected.codes) and np.array_equal(held.scales, expected.scales), name
 
 

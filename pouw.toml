@@ -6,13 +6,13 @@
 
 # Seconds between new jobs, and the oldest job a commitment may use. Longer jobs
 # date the work more coarsely.
-job_interval_s = 5.0
-max_job_age_s = 15.0
+a_interval_s = 5.0
+max_key_age_s = 15.0
 
 # Seconds between new weights keys. A proof may use any of the last four, so
 # a prover prepares its noisy weights this long before the jobs that use them.
 # A shorter interval costs the prover and the verifier more preparation.
-weights_key_interval_s = 300.0
+w_interval_s = 300.0
 
 # GPUs that vLLM splits each weight matrix across.
 tensor_parallel = 1

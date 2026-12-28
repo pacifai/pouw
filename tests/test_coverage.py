@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from pouw.record.coverage import Model, RunCoverage
+from pouw.coverage import Model, RunCoverage
 
 CONFIG = {
     "num_attention_heads": 4,

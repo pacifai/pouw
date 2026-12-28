@@ -10,19 +10,19 @@ import threading
 from dataclasses import asdict
 from pathlib import Path
 
+from . import prover
+from .beacon.issuer import KeyIssuer
 from .beacon.service import BeaconService
 from .beacon.signatures import BeaconKey, BeaconPublicKey
+from .coverage import RunCoverage
 from .json_rpc import DEFAULT_SOCKET, stop_server
-from .prover import cpu_prover
-from .record.coverage import RunCoverage
 from .setup import checkpoint_download
 from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
-from .setup.protocol_settings import MODEL_TABLE, ProtocolSettings
-from .verifier import summary
+from .setup.settings import MODEL_TABLE, Settings
+from .verifier import credit
 from .verifier import transcript as transcript_check
-from .verifier.commitments import CommittedTilesVerifier, picks_for
-from .verifier.jobs import JobIssuer
+from .verifier.check import CommitmentVerifier, picks_for
 from .verifier.service import VerifierService
 from .verifier.transcript import TranscriptVerifier
 
@@ -31,11 +31,11 @@ LOCALHOST = "127.0.0.1"
 
 def verify(args: argparse.Namespace) -> None:
     _refuse_remote(args)
-    settings = ProtocolSettings.load(args.settings)
+    settings = Settings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
-    verifier = CommittedTilesVerifier(_issuer(settings), weights, picks_for(settings.max_hidden_share))
+    verifier = CommitmentVerifier(_issuer(settings), weights, picks_for(settings.max_hidden_share))
     service = VerifierService(verifier, _ready(args.log))
     print(f"declared matrices: {len(weights.matrices)}", flush=True)
     _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
@@ -45,18 +45,18 @@ def beacon(args: argparse.Namespace) -> None:
     _refuse_remote(args)
     key = BeaconKey.load(_ready(args.key))
     print(f"public key: {key.public.raw.hex()}", flush=True)
-    service = BeaconService(_issuer(ProtocolSettings.load(args.settings)), key)
+    service = BeaconService(_issuer(Settings.load(args.settings)), key)
     _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
 
 
 def prove(args: argparse.Namespace) -> None:
-    picks = picks_for(ProtocolSettings.load(args.settings).max_hidden_share)
+    picks = picks_for(Settings.load(args.settings).max_hidden_share)
     transcript = _ready(args.transcript)
-    cpu_prover.run(args.weights, args.matrix, args.multiplications, args.m, picks, args.socket, args.tcp, transcript)
+    prover.run(args.weights, args.matrix, args.multiplications, args.m, picks, args.socket, args.tcp, transcript)
 
 
 def check_transcript(args: argparse.Namespace) -> None:
-    settings = ProtocolSettings.load(args.settings)
+    settings = Settings.load(args.settings)
     weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
     beacon_key = BeaconPublicKey(bytes.fromhex(args.beacon_key))
     verifier = TranscriptVerifier(_issuer(settings), weights, beacon_key, picks_for(settings.max_hidden_share))
@@ -64,7 +64,7 @@ def check_transcript(args: argparse.Namespace) -> None:
 
 
 def summarize(args: argparse.Namespace) -> None:
-    print(summary.summarize(args.log))
+    print(credit.summarize(args.log))
 
 
 def coverage(args: argparse.Namespace) -> None:
@@ -80,7 +80,7 @@ def fetch_tensors(args: argparse.Namespace) -> None:
 
 def print_settings(args: argparse.Namespace) -> None:
     """Prints the config file's values, or the values of the --get keys on one line."""
-    values = asdict(ProtocolSettings.load(args.settings))
+    values = asdict(Settings.load(args.settings))
     model = asdict(Checkpoint.load(args.settings))
     if args.get:
         values |= {f"{MODEL_TABLE}.{key}": value for key, value in model.items()}
@@ -91,8 +91,8 @@ def print_settings(args: argparse.Namespace) -> None:
     print("\n".join(lines))
 
 
-def _issuer(settings: ProtocolSettings) -> JobIssuer:
-    return JobIssuer(settings.job_interval_s, settings.max_job_age_s, settings.weights_key_interval_s)
+def _issuer(settings: Settings) -> KeyIssuer:
+    return KeyIssuer(settings.a_interval_s, settings.max_key_age_s, settings.w_interval_s)
 
 
 def _refuse_remote(args: argparse.Namespace) -> None:

@@ -7,7 +7,7 @@ from blake3 import blake3
 LEAF, NODE = b"pouw tile leaf", b"pouw tile node"
 
 
-class HashTree:
+class MerkleTree:
     """Commits to a list of 32-byte hashes with one root, and shows that one of them sits at an index.
 
     An unpaired node at the end of a level moves up unchanged, so the list's

@@ -1,7 +1,7 @@
 """A transcript: a prover's commitments and openings as lines of a file, for a verifier to check later.
 
 Each line is a call as the prover would send it to a verifier,
-{"method": ..., "params": ...}. A commitTiles line carries the job as the
+{"method": ..., "params": ...}. A commit line carries the job as the
 beacon signed it, and the beacon's timestamp of the commitment's digest.
 """
 
@@ -14,7 +14,7 @@ from typing import TextIO
 
 from .json_rpc import MAX_REQUEST_BYTES
 
-# The commitTiles field for the beacon's timestamp of the commitment's digest.
+# The commit field for the beacon's timestamp of the commitment's digest.
 TIMESTAMP = "timestamp"
 
 

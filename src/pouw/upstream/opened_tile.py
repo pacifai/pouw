@@ -30,8 +30,8 @@ from pearl_mining import (
     tile_hash_v4,
 )
 
-from .encoding import EncodedMatrix
-from .job_header import JobHeader, WeightsKey
+from .keys import ActivationsKey, WeightsKey
+from .quantized_matrix import QuantizedMatrix
 
 T = TypeVar("T")
 
@@ -63,7 +63,7 @@ class TileShape:
 
 
 @dataclass(frozen=True)
-class ProofFormat:
+class TileFormat:
     """How a proof says its tile was computed. The prover writes every field, and upstream's library follows them."""
 
     gpu_type: GpuType
@@ -73,12 +73,12 @@ class ProofFormat:
     # Leaf sizes of A's and of B's Merkle trees.
     merkle_leaves: tuple[str, str]
 
-    def differences(self, other: ProofFormat) -> list[str]:
+    def differences(self, other: TileFormat) -> list[str]:
         return [f.name for f in fields(self) if getattr(self, f.name) != getattr(other, f.name)]
 
 
 # What upstream's plugin produces on an H100.
-GPU_FORMAT = ProofFormat(
+GPU_FORMAT = TileFormat(
     gpu_type=GpuType.H100,
     tile=TileShape(rows=4, cols=64),
     noise_rank=32,
@@ -196,7 +196,7 @@ class PlaneTree:
 class WeightTree:
     """A weight matrix's Merkle trees under a weights key, from which the verifier opens rows itself."""
 
-    def __init__(self, B: EncodedMatrix, key: WeightsKey):
+    def __init__(self, B: QuantizedMatrix, key: WeightsKey):
         self._planes = [PlaneTree(plane, key.merkle_key) for plane in (B.codes, B.scales)]
 
     def open(self, rows: range) -> list[OpenedPlane]:
@@ -205,7 +205,7 @@ class WeightTree:
 
 
 @dataclass(frozen=True)
-class Proof:
+class OpenedTile:
     plain: PlainProofV4
 
     # An encoded proof starts with the job's parameters, in 144 bytes, then the byte length of the
@@ -213,7 +213,7 @@ class Proof:
     NEWER_KEYS_LENGTH = slice(144, 152)
 
     @classmethod
-    def decode(cls, encoded: str) -> Proof:
+    def decode(cls, encoded: str) -> OpenedTile:
         return cls(cls._guarded(PlainProofV4.from_base64, encoded))
 
     def encode(self) -> str:
@@ -222,12 +222,12 @@ class Proof:
     def encode_without_weight_rows(self) -> str:
         """The proof with the weight matrix's rows and paths left out, for a verifier that holds the matrix.
 
-        Upstream's decoder refuses it. Proof.decode_with_weight_rows puts the rows back.
+        Upstream's decoder refuses it. OpenedTile.decode_with_weight_rows puts the rows back.
         """
         return self._with_weight_planes(self.encode(), OpenedPlane.without_leaves)
 
     @classmethod
-    def decode_with_weight_rows(cls, encoded: str, tree: Callable[[], WeightTree], rows: range) -> Proof:
+    def decode_with_weight_rows(cls, encoded: str, tree: Callable[[], WeightTree], rows: range) -> OpenedTile:
         """A proof whose weight rows are the given rows of tree(), whatever the encoded proof says of them.
 
         The tree is asked for once the proof's activation rows have been read, so that a line that
@@ -294,9 +294,9 @@ class Proof:
         return self.plain.moe is not None
 
     @property
-    def format(self) -> ProofFormat:
+    def format(self) -> TileFormat:
         common, a, b = self.plain.common, self.plain.a, self.plain.b
-        return ProofFormat(
+        return TileFormat(
             gpu_type=next(t for t in GpuType if getattr(Device, t.value) == common.device),
             tile=TileShape(a.tile_size, b.tile_size),
             noise_rank=common.r,
@@ -304,7 +304,7 @@ class Proof:
             merkle_leaves=(str(a.hash_id), str(b.hash_id)),
         )
 
-    def tile_hash(self, header: JobHeader) -> tuple[bytes | None, str]:
+    def tile_hash(self, header: ActivationsKey) -> tuple[bytes | None, str]:
         """The tile's hash, and why upstream's library refuses the proof, if it does.
 
         A tile that upstream's acceptance rule rejects has no hash and no problem.
@@ -326,7 +326,7 @@ class Proof:
             raise ValueError(f"upstream panicked: {e}") from e
 
 
-class CommittedProduct:
+class NoisyProduct:
     """A multiplication A·Bᵀ under a job, committed as the plugin commits it: one keyed Merkle tree per plane.
 
     The weights are keyed by weights_keys[key_age], where the keys are the
@@ -335,11 +335,11 @@ class CommittedProduct:
 
     def __init__(
         self,
-        header: JobHeader,
+        header: ActivationsKey,
         weights_keys: tuple[WeightsKey, ...],
-        A: EncodedMatrix,
-        B: EncodedMatrix,
-        format: ProofFormat = GPU_FORMAT,
+        A: QuantizedMatrix,
+        B: QuantizedMatrix,
+        format: TileFormat = GPU_FORMAT,
         key_age: int = 0,
     ):
         self.header = header
@@ -362,7 +362,7 @@ class CommittedProduct:
     def tile_corners(self) -> list[tuple[int, int]]:
         return self.tile.corners(*self.shape)
 
-    def proof(self, row: int, col: int) -> Proof:
+    def proof(self, row: int, col: int) -> OpenedTile:
         """The proof for the tile whose first rows of A and of B are row and col."""
         opened = OpenedBlockInfo(
             a_row_indices=tuple(range(row, row + self.tile.rows)),
@@ -376,4 +376,4 @@ class CommittedProduct:
             a_commitment=self._a_tree,
         )
         newer = [key.raw for key in self.newer_keys]
-        return Proof(create_proof(opened, self.header.upstream(), self.weights_key.raw, newer))
+        return OpenedTile(create_proof(opened, self.header.upstream(), self.weights_key.raw, newer))

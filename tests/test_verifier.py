@@ -17,12 +17,21 @@ from helpers import KEY_S, NAME, K, M, commit, new_verifier, open_all, open_tile
 from pearl_mining import CommonParams, HashId, MerkleProof, MoeParams, MoeWitness, OperandParams, PlainProofV4
 
 from pouw import json_rpc
+from pouw.beacon.issuer import KEEP_MAX_AGES, Keys
 from pouw.cli import _tcp, main
 from pouw.json_rpc import stop_server
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import GPU_FORMAT, GPU_TILE, EncodedMatrix, GpuType, JobHeader, Proof, ProofFormat, WeightsKey
+from pouw.upstream import (
+    GPU_FORMAT,
+    GPU_TILE,
+    ActivationsKey,
+    GpuType,
+    OpenedTile,
+    QuantizedMatrix,
+    TileFormat,
+    WeightsKey,
+)
 from pouw.verifier.checks import MAX_REASON_CHARS, Verdict
-from pouw.verifier.jobs import KEEP_MAX_AGES, Job
 from pouw.verifier.service import VerifierService
 
 GATE_UP = "model.layers.0.mlp.gate_up_proj.weight"
@@ -51,8 +60,8 @@ def verifier(checkpoint):
 @pytest.fixture
 def recomputed(monkeypatch):
     """The proofs whose tile upstream's library recomputed."""
-    calls, real = [], Proof.tile_hash
-    monkeypatch.setattr(Proof, "tile_hash", lambda proof, header: calls.append(proof) or real(proof, header))
+    calls, real = [], OpenedTile.tile_hash
+    monkeypatch.setattr(OpenedTile, "tile_hash", lambda proof, header: calls.append(proof) or real(proof, header))
     return calls
 
 
@@ -60,7 +69,7 @@ def _rebuilt(proof, **changed):
     p = proof.plain
     parts = {name: getattr(p, name) for name in ("ancestor_header", "common", "a", "b", "ancestor_chain")}
     parts |= {name: getattr(p, name) for name in ("values_a", "values_b", "scales_a", "scales_b")}
-    return Proof(PlainProofV4(**{**parts, **changed}))
+    return OpenedTile(PlainProofV4(**{**parts, **changed}))
 
 
 @pytest.mark.parametrize("name", ["model.layers.1.self_attn.o_proj.weight", GATE_UP])
@@ -76,7 +85,7 @@ def test_one_changed_weight_is_refused(verifier, declared, plane):
     honest = declared.matrices[NAME]
     planes = {"codes": honest.codes.copy(), "scales": honest.scales.copy()}
     planes[plane][100, 20] ^= 1
-    _, verdict, _, _ = commit(verifier, EncodedMatrix(**planes))
+    _, verdict, _, _ = commit(verifier, QuantizedMatrix(**planes))
     assert not verdict["accepted"] and verdict["check"] == "declared_weights" and not verdict["picks"]
     assert verdict["reason"].startswith("weight matrix is not")
 
@@ -88,7 +97,7 @@ def test_opening_in_another_format_is_refused_before_its_tile_is_recomputed(veri
     index = verdict["picked"][0]
     honest = proofs[index]
     common, a = honest.plain.common, honest.plain.a
-    other_gpu = ProofFormat(**{**vars(GPU_FORMAT), "gpu_type": GpuType.B200})
+    other_gpu = TileFormat(**{**vars(GPU_FORMAT), "gpu_type": GpuType.B200})
     forged = {
         "gpu_type": tiles_of(job, B, format=other_gpu)[0][index],
         "noise_rank": _rebuilt(honest, common=CommonParams(common.k, 16, common.quant, common.device)),
@@ -117,14 +126,14 @@ def test_opening_with_a_changed_activation_is_refused(verifier, declared):
     index = verdict["picked"][0]
     raw = bytearray(base64.b64decode(proofs[index].encode()))
     # The first opened leaf of A follows the job's parameters, the newer keys' length, and the leaves' count and size.
-    raw[Proof.NEWER_KEYS_LENGTH.stop + 16] ^= 1
-    changed = Proof.decode(base64.b64encode(bytes(raw)).decode())
+    raw[OpenedTile.NEWER_KEYS_LENGTH.stop + 16] ^= 1
+    changed = OpenedTile.decode(base64.b64encode(bytes(raw)).decode())
     refused = open_tile(client, verdict, proofs, tree, index, proof=changed)
     assert refused["check"] == "valid_proof" and refused["reason"].startswith("proof verification failed")
 
 
 def test_undeclared_shape_is_refused(verifier):
-    _, verdict, _, _ = commit(verifier, EncodedMatrix.encode(random_weights((192, K), 9)))
+    _, verdict, _, _ = commit(verifier, QuantizedMatrix.encode(random_weights((192, K), 9)))
     assert verdict["check"] == "declared_weights" and verdict["reason"] == f"no declared matrix has shape 192 x {K}"
 
 
@@ -155,7 +164,7 @@ def test_weights_keyed_by_a_key_the_job_does_not_list_are_refused(verifier, decl
 def test_tensor_parallel_shard_is_named_and_the_whole_matrix_is_refused(checkpoint, declared):
     verifier = new_verifier(checkpoint, tensor_parallel=2)
     gate, up = (checkpoint[f"model.layers.0.mlp.{p}_proj.weight"] for p in ("gate", "up"))
-    held = EncodedMatrix.encode(np.concatenate([gate[64:], up[64:]]))
+    held = QuantizedMatrix.encode(np.concatenate([gate[64:], up[64:]]))
     assert commit(verifier, held)[1]["weights"] == [f"{GATE_UP}, shard 2 of 2"]
     assert commit(verifier, declared.matrices[GATE_UP])[1]["check"] == "declared_weights"
 
@@ -180,7 +189,7 @@ def test_forgotten_job_drops_its_commitments(verifier, declared):
 def test_job_not_issued_here_is_refused(verifier, declared):
     # Right format and weights keys, but never handed out.
     issued = verifier.issuer.current()
-    job = Job(JobHeader.new(issued.weights_keys[0], time.time(), os.urandom), time.time(), issued.weights_keys)
+    job = Keys(ActivationsKey.new(issued.weights_keys[0], time.time(), os.urandom), time.time(), issued.weights_keys)
     verdict = commit(verifier, declared.matrices[NAME], job=job)[1]
     assert verdict["check"] == "issued_job" and verdict["reason"].startswith("unknown job")
 
@@ -204,7 +213,7 @@ def test_edited_job_is_refused(verifier, declared):
 
 @pytest.mark.parametrize("message", [None, "job", {}, {"incomplete_header_bytes": None}])
 def test_malformed_job_is_refused(verifier, message):
-    verdict = verifier.commit({"mining_job": message})
+    verdict = verifier.commit({"keys": message})
     assert verdict.check == "issued_job" and verdict.reason.startswith("malformed job")
 
 
@@ -225,7 +234,7 @@ def test_upstream_panic_is_a_refusal(verifier, declared, monkeypatch):
 
     job = verifier.issuer.current()
     proof = tiles_of(job, declared.matrices[NAME])[0][0]
-    monkeypatch.setattr("pouw.upstream.proofs.tile_hash_v4", panic)
+    monkeypatch.setattr("pouw.upstream.opened_tile.tile_hash_v4", panic)
     assert proof.tile_hash(job.header) == (None, "upstream panicked: index out of bounds")
 
 

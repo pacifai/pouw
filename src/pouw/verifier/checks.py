@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..beacon.issuer import KeyIssuer, Keys
 from ..setup.declared_weights import DeclaredWeights
-from ..upstream import GPU_FORMAT, JobMessage, Proof
-from .jobs import Job, JobIssuer
+from ..upstream import GPU_FORMAT, KeysMessage, OpenedTile
 
 CHECKS = {
     "issued_job": "The job was issued by this verifier, and came back unchanged",
@@ -59,17 +59,17 @@ class Submission:
 
     verdict: Verdict
     now: float
-    job: Job | None = None
-    proof: Proof | None = None
+    job: Keys | None = None
+    proof: OpenedTile | None = None
 
 
 class Verifier:
-    def __init__(self, issuer: JobIssuer, weights: DeclaredWeights):
+    def __init__(self, issuer: KeyIssuer, weights: DeclaredWeights):
         self.issuer = issuer
         self.weights = weights
 
     def _check_issued_job(self, s: Submission, job_message: object) -> None:
-        message = JobMessage.from_dict(job_message)
+        message = KeysMessage.from_dict(job_message)
         if message is None:
             raise Rejection("issued_job", "malformed job: no base64 incomplete_header_bytes")
         s.job = self.issuer.lookup(message.header)
@@ -88,7 +88,7 @@ class Verifier:
         if not isinstance(encoded_proof, str):
             raise Rejection("valid_proof", "malformed proof: plain_proof is not a string")
         try:
-            s.proof = Proof.decode(encoded_proof)
+            s.proof = OpenedTile.decode(encoded_proof)
         except ValueError as e:
             raise Rejection("valid_proof", f"malformed proof: {e}") from e
         if s.proof.is_moe:

@@ -13,30 +13,30 @@ from pathlib import Path
 
 import numpy as np
 
-from ..beacon.service import BeaconCall
-from ..hash_tree import HashTree
-from ..json_rpc import RpcClient
-from ..setup.declared_weights import DeclaredWeights
-from ..transcript import TIMESTAMP, append
-from ..upstream import (
-    CommittedProduct,
-    EncodedMatrix,
-    JobMessage,
+from .beacon.service import BeaconCall
+from .json_rpc import RpcClient
+from .merkle_tree import MerkleTree
+from .setup.declared_weights import DeclaredWeights
+from .transcript import TIMESTAMP, append
+from .upstream import (
+    KeysMessage,
+    NoisyProduct,
     PluginCall,
+    QuantizedMatrix,
 )
-from ..verifier.commitments import (
+from .verifier.check import (
     HASH_BYTES,
     NO_HASH,
     WITHOUT_WEIGHT_ROWS,
+    Claim,
     Commitment,
     CommitmentCall,
-    ProductClaim,
 )
 
 
-def random_activations(m: int, k: int, seed: int | None = None) -> EncodedMatrix:
+def random_activations(m: int, k: int, seed: int | None = None) -> QuantizedMatrix:
     """Normally distributed activations. Without a seed they differ on every call."""
-    return EncodedMatrix.encode(np.random.default_rng(seed).standard_normal((m, k), dtype=np.float32))
+    return QuantizedMatrix.encode(np.random.default_rng(seed).standard_normal((m, k), dtype=np.float32))
 
 
 class TileCommitter:
@@ -45,20 +45,20 @@ class TileCommitter:
     def __init__(self, client: RpcClient, job: dict, picks: int):
         self.client = client
         self.job = job
-        self.message = JobMessage.from_dict(job)
+        self.message = KeysMessage.from_dict(job)
         self.picks = picks
 
-    def commitment(self, A: EncodedMatrix, B: EncodedMatrix) -> tuple[Commitment, dict, list[dict]]:
-        """Every tile of A·Bᵀ committed: the commitment, its commitTiles params, and each pick's openTile params."""
+    def commitment(self, A: QuantizedMatrix, B: QuantizedMatrix) -> tuple[Commitment, dict, list[dict]]:
+        """Every tile of A·Bᵀ committed: the commitment, its commit params, and each pick's open params."""
         header = self.message.header
-        product = CommittedProduct(header, self.message.listed_weights_keys(), A, B)
+        product = NoisyProduct(header, self.message.listed_weights_keys(), A, B)
         proofs = [product.proof(row, col) for row, col in product.tile_corners()]
-        tree = HashTree([proof.tile_hash(header)[0] or NO_HASH for proof in proofs])
+        tree = MerkleTree([proof.tile_hash(header)[0] or NO_HASH for proof in proofs])
         sample = proofs[0]
-        claim = ProductClaim(*sample.shape, sample.activation_roots, sample.weight_roots, sample.weights_key)
+        claim = Claim(*sample.shape, sample.activation_roots, sample.weight_roots, sample.weights_key)
         assert [claim.corner(i) for i in range(claim.tiles)] == product.tile_corners()
         commitment = Commitment(header, tree.root, (claim,))
-        commit = {"mining_job": self.job, "root": tree.root.hex(), "products": [claim.to_dict()]}
+        commit = {"keys": self.job, "root": tree.root.hex(), "claims": [claim.to_dict()]}
         openings = [
             {
                 "commitment": commitment.digest().hex(),
@@ -70,7 +70,7 @@ class TileCommitter:
         ]
         return commitment, commit, openings
 
-    def prove(self, A: EncodedMatrix, B: EncodedMatrix) -> dict:
+    def prove(self, A: QuantizedMatrix, B: QuantizedMatrix) -> dict:
         """Commits to every tile of A·Bᵀ and opens each pick. Returns the counts and the bytes held until then."""
         commitment, commit, openings = self.commitment(A, B)
         answer = self.client.call(CommitmentCall.COMMIT, commit)
@@ -84,7 +84,7 @@ class TileCommitter:
             "held_bytes": _held_bytes(commitment, A),
         }
 
-    def record(self, A: EncodedMatrix, B: EncodedMatrix, transcript: Path) -> dict:
+    def record(self, A: QuantizedMatrix, B: QuantizedMatrix, transcript: Path) -> dict:
         """Commits to every tile of A·Bᵀ in the transcript, with the beacon's timestamp, and opens each pick there."""
         commitment, commit, openings = self.commitment(A, B)
         commit[TIMESTAMP] = self.client.call(BeaconCall.TIMESTAMP, {"commitment": commitment.digest().hex()})
@@ -95,7 +95,7 @@ class TileCommitter:
         return {"tiles": commitment.tiles, "picked": len(openings), "held_bytes": _held_bytes(commitment, A)}
 
 
-def _held_bytes(commitment: Commitment, A: EncodedMatrix) -> int:
+def _held_bytes(commitment: Commitment, A: QuantizedMatrix) -> int:
     """What the prover holds until it opens the picks: every tile's hash, and the activations."""
     return commitment.tiles * HASH_BYTES + A.codes.nbytes + A.scales.nbytes
 
@@ -119,7 +119,7 @@ def run(
     client = RpcClient(socket_path, tcp)
     try:
         for i in range(multiplications):
-            committer = TileCommitter(client, client.call(PluginCall.GET_JOB), picks)
+            committer = TileCommitter(client, client.call(PluginCall.GET_KEYS), picks)
             A = random_activations(m, B.shape[1])
             result = committer.record(A, B, transcript) if transcript else committer.prove(A, B)
             print(json.dumps({"multiplication": i, **result}))

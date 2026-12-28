@@ -15,31 +15,31 @@ from blake3 import blake3
 from miner_base.prequant import DEFAULT_BLOCK_SIZE, PrequantMatrix
 from miner_base.protocol import HashId
 
-from .job_header import WeightsKey
+from .keys import WeightsKey
 
 # The plugin's leaf size. A keyed BLAKE3 hash is itself a Merkle tree over leaves of this size.
 MERKLE_LEAF = HashId.BLAKE3_CHUNK_1024
 
 
 @dataclass(frozen=True)
-class EncodedMatrix:
+class QuantizedMatrix:
     # (rows, k) int8.
     codes: np.ndarray
     # (rows, k / 8) bf16, held as uint16 because NumPy has no bf16.
     scales: np.ndarray
 
     @classmethod
-    def encode(cls, matrix: np.ndarray | torch.Tensor) -> EncodedMatrix:
+    def encode(cls, matrix: np.ndarray | torch.Tensor) -> QuantizedMatrix:
         """Encodes a float matrix with upstream's own encoder, from its bf16 values, as the plugin holds it."""
         encoded = PrequantMatrix.encode(torch.as_tensor(matrix).to(torch.bfloat16))
         return cls(encoded.int_values.numpy(), encoded.scales.view(torch.int16).numpy().view(np.uint16))
 
     @classmethod
-    def stack(cls, parts: list[EncodedMatrix]) -> EncodedMatrix:
+    def stack(cls, parts: list[QuantizedMatrix]) -> QuantizedMatrix:
         """The encoding of the parts' rows stacked into one matrix. Rows encode independently."""
         return cls(np.concatenate([p.codes for p in parts]), np.concatenate([p.scales for p in parts]))
 
-    def shard(self, index: int, count: int, along_inputs: bool) -> EncodedMatrix:
+    def shard(self, index: int, count: int, along_inputs: bool) -> QuantizedMatrix:
         """The part one of `count` tensor-parallel GPUs holds: an equal slice of the inputs, or of the outputs.
 
         A slice of the inputs starts on a block of codes, so it encodes as the
@@ -53,9 +53,9 @@ class EncodedMatrix:
             )
         start, stop = index * size // count, (index + 1) * size // count
         if not along_inputs:
-            return EncodedMatrix(self.codes[start:stop], self.scales[start:stop])
+            return QuantizedMatrix(self.codes[start:stop], self.scales[start:stop])
         blocks = slice(start // DEFAULT_BLOCK_SIZE, stop // DEFAULT_BLOCK_SIZE)
-        return EncodedMatrix(
+        return QuantizedMatrix(
             np.ascontiguousarray(self.codes[:, start:stop]), np.ascontiguousarray(self.scales[:, blocks])
         )
 
