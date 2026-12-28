@@ -155,6 +155,12 @@ class OpenedTile:
             merkle_leaves=(str(a.hash_id), str(b.hash_id)),
         )
 
+    @property
+    def is_padding(self) -> bool:
+        """Whether every opened row of A is all zeros, as the plugin fills a batch up to its fixed number of rows."""
+        _, (a_codes, *_), _ = self._split(self.plain.to_base64())
+        return not any(any(a_codes.row(row, self.plain.common.k)) for row in a_codes.rows)
+
     def recompute_hash(self, key: ActivationsKey) -> bytes | None:
         """The tile's hash, with both sides' noise rebuilt, or None if the filter ignores the tile as easy to compute.
 

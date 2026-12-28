@@ -191,7 +191,8 @@ class Verifier:
         opened = self._read_opened_tile(params.get("opened_tile"), claim, v.matrix, row, col)
         tile_hash = self._recompute_hash(opened, accepted.commitment.activations_key)
         self._check_committed_hash(accepted.commitment, v.tile, tile_hash, params)
-        v.filtered = tile_hash is None
+        # Line 7: the filter ignores tiles that were easy to compute, which have no hash, and tiles of padding.
+        v.filtered = tile_hash is None or opened.is_padding
         v.times_picked, v.credit = self._take(accepted, v.tile, v.filtered)
 
     def _picked_tile(self, name: object, tile: object) -> tuple[AcceptedCommitment, int]:

@@ -22,8 +22,10 @@ from helpers import (
     W_INTERVAL_S,
     K,
     M,
+    N,
     issue,
     multiplied,
+    new_issuer,
     new_verifier,
     open_all,
     random_weights,
@@ -31,8 +33,9 @@ from helpers import (
 from pearl_mining import CommonParams, HashId, MerkleProof, MoeParams, MoeWitness, OperandParams, PlainProofV4
 
 from pouw.commitment import unproven_share
+from pouw.prover import FILTERED_HASH, Prover
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import GPU_FORMAT, GPU_TILE, GpuType, Keys, OpenedTile, QuantizedMatrix, WeightsKey
+from pouw.upstream import GPU_FORMAT, GPU_TILE, GpuType, Keys, NoisyProduct, OpenedTile, QuantizedMatrix, WeightsKey
 from pouw.verifier import check
 from pouw.verifier.check import MAX_REASON_CHARS, Check, Rejection
 
@@ -316,13 +319,67 @@ def test_changed_activation_is_refused(verifier, honest):
 # Line 7: the filter
 
 
-def test_filtered_tile_is_ignored_whatever_hash_the_prover_committed(verifier, honest, monkeypatch):
-    honest.tile_hashes = [os.urandom(32) for _ in honest.tile_hashes]
-    monkeypatch.setattr(OpenedTile, "recompute_hash", lambda *_: None)
-    verifier.commit(honest.commit())
-    opened = open_all(verifier, honest)
-    assert all(o.accepted and o.filtered for o in opened)
-    assert opened[-1].credit == 0
+def test_easy_tiles_earn_nothing_whatever_hash_the_prover_committed():
+    # Every row of A and of B points the same way, so each sum is large and most products are too small to matter.
+    direction = random_weights((1, K))
+    verifier = new_verifier({O_PROJ: np.repeat(direction, N, axis=0)})
+    easy = Prover(issue(verifier), PICKS)
+    easy.multiply(QuantizedMatrix.quantize(np.repeat(direction, M, axis=0)), verifier.weights.matrices[O_PROJ])
+    assert set(easy.tile_hashes) == {FILTERED_HASH}
+    # A GPU hashes these tiles too, and commits to what it got.
+    easy.tile_hashes = [os.urandom(32) for _ in easy.tile_hashes]
+    assert verifier.commit(easy.commit()).accepted
+    opened = open_all(verifier, easy)
+    assert all(o.accepted and o.filtered for o in opened) and opened[-1].credit == 0
+
+
+def test_rows_with_too_little_noise_earn_nothing_and_void_nothing():
+    # One activation holds nearly all of each row, so the noise added to the row is too small.
+    rows, k = 16, 14336
+    down_proj = "model.layers.0.mlp.down_proj.weight"
+    verifier, peaky = new_verifier({down_proj: random_weights((64, k))}), np.zeros((rows, k), dtype=np.float32)
+    peaky[:, 5] = 1000
+    peaky[:, 6:] = np.random.default_rng(7).standard_normal((rows, k - 6))
+    quiet = Prover(issue(verifier), PICKS)
+    quiet.multiply(QuantizedMatrix.quantize(peaky), verifier.weights.matrices[down_proj])
+    assert set(quiet.tile_hashes) == {FILTERED_HASH}
+    quiet.tile_hashes = [os.urandom(32) for _ in quiet.tile_hashes]
+    assert verifier.commit(quiet.commit()).accepted
+    opened = open_all(verifier, quiet)
+    assert all(o.accepted and o.filtered for o in opened) and opened[-1].credit == 0
+
+
+def test_padding_earns_nothing_and_the_rest_of_the_batch_is_credited(verifier, declared):
+    # The plugin fills a batch of 32 rows up to 64 with zeros.
+    batch = np.random.default_rng(7).standard_normal((M, K), dtype=np.float32)
+    batch[32:] = 0
+    padded = Prover(issue(verifier), PICKS)
+    padded.multiply(QuantizedMatrix.quantize(batch), declared[O_PROJ])
+    committed, opened = verifier.commit(padded.commit()), open_all(verifier, padded)
+    assert all(o.accepted for o in opened)
+    padding = [o for o in opened if padded.commitment.tile(o.tile)[1] >= 32]
+    assert padding and all(o.filtered for o in padding)
+    filtered = sum(o.times_picked for o in opened if o.filtered)
+    assert opened[-1].credit == pytest.approx(committed.work * (1 - unproven_share(filtered, PICKS)))
+    assert opened[-1].credit < committed.work * (1 - filtered / PICKS)
+
+
+def test_batch_of_padding_alone_earns_nothing(verifier, declared):
+    padding = Prover(issue(verifier), PICKS)
+    padding.multiply(QuantizedMatrix.quantize(np.zeros((M, K), dtype=np.float32)), declared[O_PROJ])
+    verifier.commit(padding.commit())
+    opened = open_all(verifier, padding)
+    assert all(o.accepted and o.filtered for o in opened) and opened[-1].credit == 0
+
+
+def test_padding_is_told_from_rows_that_share_its_leaves():
+    # A row of 1,536 codes ends inside a leaf of 1,024 bytes.
+    k, batch = 1536, np.ones((16, 1536), dtype=np.float32)
+    batch[4:8] = 0
+    batch[12:15] = 0
+    B = QuantizedMatrix.quantize(random_weights((64, k)))
+    product = NoisyProduct(new_issuer().issue(), QuantizedMatrix.quantize(batch), B)
+    assert [product.open(row, 0).is_padding for row in (0, 4, 8, 12)] == [False, True, False, False]
 
 
 # Requests that are no commitment or opening
