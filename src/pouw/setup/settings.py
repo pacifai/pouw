@@ -15,6 +15,9 @@ from pathlib import Path
 A_INTERVAL_S = 5.0
 MAX_KEY_AGE_S = 15.0
 W_INTERVAL_S = 300.0
+# How long the verifier waits for a commitment's openings, once its activations key is no longer fresh. Recomputing
+# 4,414 tiles takes about 330 seconds of one core.
+OPENING_WINDOW_S = 600.0
 TOML_TYPES = {"float": (float, int), "int": (int,)}
 MODEL_TABLE = "model"
 

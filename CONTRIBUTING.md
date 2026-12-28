@@ -74,7 +74,7 @@ out keeps its default:
 | `win_probability` | `1e-9` | Chance that one of the GPU prover's tiles wins. Each accepted proof then stands for about 10¹⁵ multiply-adds |
 | `target_k` | `4096` | Inner dimension the target is set for |
 | `job_interval_s` | `5.0` | Seconds between new jobs |
-| `max_job_age_s` | `15.0` | Oldest job a proof may use, in seconds |
+| `max_key_age_s` | `15.0` | Oldest activations key a commitment may use, in seconds |
 | `weights_key_interval_s` | `300.0` | Seconds between new weights keys, which seed the weight side's noise |
 | `attribute_gpus` | `false` | Give each self-reported GPU ID its own jobs |
 | `tensor_parallel` | `1` | GPUs that vLLM splits each weight matrix across |

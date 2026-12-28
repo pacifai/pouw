@@ -15,9 +15,8 @@ from pathlib import Path
 from typing import BinaryIO, Callable
 
 DEFAULT_SOCKET = "/tmp/pearlgw.sock"
-# Upstream's gateway allows 1 MiB. A proof opens 68 rows of 1.25 k bytes, so a down_proj
-# proof with k = 14336 takes about 1.6 MB of base64.
-MAX_REQUEST_BYTES = 4 << 20
+# Room for a commitment to every multiplication of a busy GPU's five seconds, at about 500 bytes a claim.
+MAX_REQUEST_BYTES = 8 << 20
 # Calls of one connection that are answered at once, and that a client may leave unanswered.
 MAX_PARALLEL_CALLS = 8
 # How long an answer waits for a client that has stopped reading, before the connection ends.
@@ -29,7 +28,6 @@ MAX_ERROR_CHARS = 256
 
 # Takes the method, its params, and the time the request arrived.
 Dispatch = Callable[[str, dict, float], object]
-Handler = Callable[[BinaryIO, BinaryIO], None]
 
 
 class RpcClient:
@@ -193,9 +191,12 @@ class _TcpServer(socketserver.ThreadingTCPServer):
 
 
 def start_server(
-    handle: Handler, socket_path: str | None = None, tcp: tuple[str, int] | None = None
+    dispatch: Dispatch,
+    socket_path: str | None = None,
+    tcp: tuple[str, int] | None = None,
+    parallel: frozenset[str] = frozenset(),
 ) -> socketserver.BaseServer:
-    """Serves each connection with handle(rfile, wfile) on its own thread, in the background."""
+    """Answers each connection's calls on its own thread, in the background, as answer does."""
 
     class _Handler(socketserver.StreamRequestHandler):
         def setup(self) -> None:
@@ -203,7 +204,7 @@ def start_server(
             self.request.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", SEND_TIMEOUT_S, 0))
 
         def handle(self) -> None:
-            handle(self.rfile, self.wfile)
+            answer(self.rfile, self.wfile, dispatch, parallel)
 
     if tcp:
         server: socketserver.BaseServer = _TcpServer(tcp, _Handler)

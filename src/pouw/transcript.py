@@ -1,8 +1,8 @@
 """A transcript: a prover's commitments and openings as lines of a file, for a verifier to check later.
 
 Each line is a call as the prover would send it to a verifier,
-{"method": ..., "params": ...}. A commit line carries the job as the
-beacon signed it, and the beacon's timestamp of the commitment's digest.
+{"method": ..., "params": ...}. A commitment's line also carries the keys as
+the beacon signed them, and the beacon's timestamp of its digest.
 """
 
 from __future__ import annotations
@@ -14,7 +14,11 @@ from typing import TextIO
 
 from .json_rpc import MAX_REQUEST_BYTES
 
-# The commit field for the beacon's timestamp of the commitment's digest.
+# The prover commits to every tile it computed under an activations key.
+COMMIT = "commit"
+# The prover opens one picked tile.
+OPEN = "open"
+# The commitment's field for the beacon's timestamp of its digest.
 TIMESTAMP = "timestamp"
 
 

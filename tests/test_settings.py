@@ -51,15 +51,11 @@ def test_config_file_lists_every_setting_at_its_default():
     assert Checkpoint.load(CONFIG) == Checkpoint()
 
 
-def test_settings_command_prints_a_file_that_loads_back(tmp_path, capsys):
-    path, printed = tmp_path / "settings.toml", tmp_path / "printed.toml"
-    path.write_text("max_hidden_share = 1e-3\n")
-    main(["settings", "--settings", str(path)])
-    printed.write_text(capsys.readouterr().out)
-    assert Settings.load(printed) == Settings(max_hidden_share=1e-3)
-    assert Checkpoint.load(printed) == Checkpoint()
-    main(["settings", "--settings", str(path), "--get", "tensor_parallel", "model.repo"])
-    assert capsys.readouterr().out.split() == ["1", Checkpoint().repo]
+def test_settings_command_prints_the_values_asked_for(tmp_path, capsys):
+    path = tmp_path / "settings.toml"
+    path.write_text("tensor_parallel = 2\n")
+    main(["settings", "tensor_parallel", "model.repo", "--settings", str(path)])
+    assert capsys.readouterr().out.split() == ["2", Checkpoint().repo]
 
 
 def test_unknown_model_key_is_an_error(tmp_path):

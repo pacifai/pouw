@@ -1,8 +1,8 @@
-"""Weights in the form upstream's fp8 plugin commits them.
+"""A matrix quantized to 8 bits, Q(A) or Q(B) in the protocol, as upstream's fp8 plugin holds it.
 
-The plugin serves a bf16 checkpoint by encoding each weight matrix along its
-rows, in blocks of eight values: an 8-bit code per value, and one bf16 scale
-per block. A proof commits to both planes, each through its own Merkle root.
+The plugin quantizes each row in blocks of eight values: an 8-bit code per
+value, and one bf16 scale per block. The codes and the scales each have a
+Merkle root, and the two together are the protocol's root_A or root_B.
 """
 
 from __future__ import annotations
@@ -13,12 +13,11 @@ import numpy as np
 import torch
 from blake3 import blake3
 from miner_base.prequant import DEFAULT_BLOCK_SIZE, PrequantMatrix
-from miner_base.protocol import HashId
 
 from .keys import WeightsKey
 
-# The plugin's leaf size. A keyed BLAKE3 hash is itself a Merkle tree over leaves of this size.
-MERKLE_LEAF = HashId.BLAKE3_CHUNK_1024
+# The leaf size of every Merkle tree over a matrix. A keyed BLAKE3 hash is itself such a tree.
+LEAF_BYTES = 1024
 
 
 @dataclass(frozen=True)
@@ -29,21 +28,21 @@ class QuantizedMatrix:
     scales: np.ndarray
 
     @classmethod
-    def encode(cls, matrix: np.ndarray | torch.Tensor) -> QuantizedMatrix:
-        """Encodes a float matrix with upstream's own encoder, from its bf16 values, as the plugin holds it."""
+    def quantize(cls, matrix: np.ndarray | torch.Tensor) -> QuantizedMatrix:
+        """Quantizes a float matrix with upstream's own code, from its bf16 values, as the plugin does."""
         encoded = PrequantMatrix.encode(torch.as_tensor(matrix).to(torch.bfloat16))
         return cls(encoded.int_values.numpy(), encoded.scales.view(torch.int16).numpy().view(np.uint16))
 
     @classmethod
     def stack(cls, parts: list[QuantizedMatrix]) -> QuantizedMatrix:
-        """The encoding of the parts' rows stacked into one matrix. Rows encode independently."""
+        """The parts' rows stacked into one matrix. Each row is quantized on its own."""
         return cls(np.concatenate([p.codes for p in parts]), np.concatenate([p.scales for p in parts]))
 
     def shard(self, index: int, count: int, along_inputs: bool) -> QuantizedMatrix:
         """The part one of `count` tensor-parallel GPUs holds: an equal slice of the inputs, or of the outputs.
 
-        A slice of the inputs starts on a block of codes, so it encodes as the
-        matrix does there.
+        A slice of the inputs starts on a block of codes, so it is quantized as
+        the matrix is there.
         """
         rows, k = self.shape
         size = k if along_inputs else rows
@@ -68,12 +67,12 @@ class QuantizedMatrix:
         return torch.from_numpy(self.codes), torch.from_numpy(self.scales.view(np.int16)).view(torch.bfloat16)
 
     def roots(self, key: WeightsKey) -> tuple[bytes, bytes]:
-        """The Merkle roots a proof carries for this matrix under key: the codes' root, then the scales'."""
+        """The Merkle roots of the codes and of the scales under key, which make up root_B."""
         return self._root(self.codes, key), self._root(self.scales, key)
 
     @staticmethod
     def _root(plane: np.ndarray, key: WeightsKey) -> bytes:
         hasher = blake3(key=key.merkle_key, max_threads=blake3.AUTO)
         hasher.update(np.ascontiguousarray(plane).reshape(-1).view(np.uint8))
-        hasher.update(bytes(-plane.nbytes % MERKLE_LEAF.chunk_len))
+        hasher.update(bytes(-plane.nbytes % LEAF_BYTES))
         return hasher.digest()

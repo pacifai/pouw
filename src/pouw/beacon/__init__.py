@@ -1,1 +1,1 @@
-"""The beacon: issues jobs and signs them, and signs the time it sees a commitment."""
+"""The beacon, ISSUE_KEYS in the protocol: issues fresh keys, and signs them and the time it sees a commitment."""

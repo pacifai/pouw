@@ -1,0 +1,397 @@
+"""CHECK, line by line: an honest prover earns its credit, and one that misbehaves in one way doesn't.
+
+The weights are small random matrices named like a Llama checkpoint, so the
+tests run in seconds. tests/test_real_weights.py repeats the main cases on
+real tensors.
+"""
+
+import base64
+import os
+import threading
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from helpers import (
+    GATE_UP,
+    MAX_KEY_AGE_S,
+    O_PROJ,
+    OPENING_WINDOW_S,
+    PICKS,
+    TILES,
+    W_INTERVAL_S,
+    K,
+    M,
+    issue,
+    multiplied,
+    new_verifier,
+    open_all,
+    random_weights,
+)
+from pearl_mining import CommonParams, HashId, MerkleProof, MoeParams, MoeWitness, OperandParams, PlainProofV4
+
+from pouw.commitment import unproven_share
+from pouw.setup.declared_weights import DeclaredWeights
+from pouw.upstream import GPU_FORMAT, GPU_TILE, GpuType, Keys, OpenedTile, QuantizedMatrix, WeightsKey
+from pouw.verifier import check
+from pouw.verifier.check import MAX_REASON_CHARS, Check, Rejection
+
+
+@pytest.fixture(scope="module")
+def checkpoint():
+    return {
+        O_PROJ: random_weights(seed=1),
+        "model.layers.0.mlp.gate_proj.weight": random_weights((128, K), 2),
+        "model.layers.0.mlp.up_proj.weight": random_weights((128, K), 3),
+        "model.layers.1.self_attn.o_proj.weight": random_weights(seed=4),
+    }
+
+
+@pytest.fixture(scope="module")
+def declared(checkpoint):
+    return DeclaredWeights.quantize(checkpoint).matrices
+
+
+@pytest.fixture
+def verifier(checkpoint):
+    return new_verifier(checkpoint)
+
+
+@pytest.fixture
+def honest(verifier, declared):
+    """A prover that has multiplied by one declared matrix, and not committed yet."""
+    return multiplied(issue(verifier), declared[O_PROJ])
+
+
+# An honest prover
+
+
+@pytest.mark.parametrize("name", ["model.layers.1.self_attn.o_proj.weight", GATE_UP])
+def test_honest_commitment_is_credited_the_proven_share_of_its_work(verifier, declared, name):
+    prover = multiplied(issue(verifier), declared[name])
+    committed = verifier.commit(prover.commit())
+    assert committed.accepted and committed.matrices == [name]
+    assert committed.tiles == TILES and committed.work == TILES * GPU_TILE.outputs * K
+
+    opened = open_all(verifier, prover)
+    assert 0 < len(opened) < TILES and all(o.accepted and o.matrix == name for o in opened)
+    assert sum(o.times_picked for o in opened) == PICKS
+    assert [o.credit is None for o in opened] == [True] * (len(opened) - 1) + [False]
+    filtered = sum(o.times_picked for o in opened if o.filtered)
+    assert opened[-1].credit == pytest.approx(committed.work * (1 - unproven_share(filtered, PICKS)))
+    # With nothing filtered, the picks pass one try in 2^64 for any commitment that is less true than this.
+    assert filtered or opened[-1].credit == pytest.approx(committed.work * 2 ** (-64 / PICKS))
+
+
+def test_one_missing_opening_leaves_its_commitment_alone_without_credit(verifier, declared):
+    keys = issue(verifier)
+    lazy, honest = multiplied(keys, declared[O_PROJ]), multiplied(keys, declared[O_PROJ], seed=8)
+    assert verifier.commit(lazy.commit()).accepted and verifier.commit(honest.commit()).accepted
+    assert all(o.accepted and o.credit is None for o in map(verifier.open, lazy.openings()[1:]))
+    assert open_all(verifier, honest)[-1].credit > 0
+
+
+# Line 1: a fresh activations key from the beacon
+
+
+def test_commitment_is_due_while_its_key_is_fresh_and_its_openings_while_the_key_is_remembered(verifier, declared):
+    late = multiplied(issue(verifier, 1000), declared[O_PROJ])
+    on_time = multiplied(late.keys_message, declared[O_PROJ], seed=8)
+    refused = verifier.commit(late.commit(), now=1000 + MAX_KEY_AGE_S + 1)
+    assert refused.check == Check.FRESH_KEY and refused.reason.startswith("stale activations key")
+    assert verifier.commit(on_time.commit(), now=1000 + MAX_KEY_AGE_S).accepted
+
+    first, second, *_ = on_time.openings()
+    issue(verifier, 1000 + MAX_KEY_AGE_S + OPENING_WINDOW_S)
+    assert verifier.open(first).accepted
+    issue(verifier, 1000 + 2 * (MAX_KEY_AGE_S + OPENING_WINDOW_S))
+    assert verifier.commit(late.commit()).check == Check.FRESH_KEY
+    # The next commitment makes the verifier forget what it kept for forgotten keys.
+    other = multiplied(issue(verifier), declared[O_PROJ])
+    verifier.commit(other.commit())
+    assert verifier.open(second).reason == "unknown commitment"
+    assert set(verifier._committed) == {other.keys.activations_key}
+
+
+def test_key_that_the_beacon_did_not_issue_is_refused(verifier, declared):
+    elsewhere = multiplied(issue(new_verifier({})), declared[O_PROJ])
+    refused = verifier.commit(elsewhere.commit())
+    assert refused.check == Check.FRESH_KEY and refused.reason.startswith("unknown activations key")
+
+
+def test_key_issued_before_the_clock_stepped_back_is_refused(verifier, declared):
+    prover = multiplied(issue(verifier, 3600), declared[O_PROJ])
+    assert verifier.commit(prover.commit(), now=1800).check == Check.FRESH_KEY
+
+
+# Line 2: declared weights
+
+
+@pytest.mark.parametrize("plane", ["codes", "scales"])
+def test_one_changed_weight_is_refused(verifier, declared, plane):
+    # The tiles recompute, with the matrix the prover used. That matrix is not the declared one.
+    planes = {"codes": declared[O_PROJ].codes.copy(), "scales": declared[O_PROJ].scales.copy()}
+    planes[plane][100, 20] ^= 1
+    prover = multiplied(issue(verifier), QuantizedMatrix(**planes))
+    assert verifier.commit(prover.commit()).check == Check.DECLARED_WEIGHTS
+
+
+def test_undeclared_shape_is_refused_without_hashing_a_matrix(verifier):
+    prover = multiplied(issue(verifier), QuantizedMatrix.quantize(random_weights((192, K), 9)))
+    refused = verifier.commit(prover.commit())
+    assert refused.check == Check.DECLARED_WEIGHTS and "192 x 1024" in refused.reason
+    assert not verifier.weights._names._values
+
+
+def test_older_weights_key_is_accepted_while_it_is_listed(verifier, declared):
+    issue(verifier, 0)
+    prover = multiplied(issue(verifier, W_INTERVAL_S), declared[O_PROJ], key_age=1)
+    assert len(prover.keys.weights_keys) == 2
+    assert verifier.commit(prover.commit(), now=W_INTERVAL_S).accepted
+    assert all(o.accepted for o in open_all(verifier, prover))
+
+
+def test_weights_key_that_is_not_listed_is_refused(verifier, declared):
+    expired = Keys.read(issue(verifier, 0)).weights_keys[0]
+    issue(verifier, W_INTERVAL_S)
+    now = 4 * W_INTERVAL_S
+    keys = issue(verifier, now)
+    # Upstream's library would still recompute tiles under the expired key.
+    listed = [*keys["ancestor_headers"], base64.b64encode(expired.raw).decode()]
+    assert len(set(listed)) == len(listed)
+    with_expired = multiplied({**keys, "ancestor_headers": listed}, declared[O_PROJ], key_age=-1).commit()
+    made_up, key = multiplied(keys, declared[O_PROJ]).commit(), WeightsKey.new(None, 0, os.urandom)
+    made_up["claims"][0]["weights_key"] = base64.b64encode(key.raw).decode()
+    for commitment in (with_expired, made_up):
+        refused = verifier.commit(commitment, now=now)
+        assert refused.check == Check.DECLARED_WEIGHTS and refused.reason.startswith("weights key is not one")
+
+
+def test_tensor_parallel_shard_is_declared_and_the_whole_matrix_is_not(checkpoint, declared):
+    verifier = new_verifier(checkpoint, tensor_parallel=2)
+    gate, up = (checkpoint[f"model.layers.0.mlp.{part}_proj.weight"] for part in ("gate", "up"))
+    held = QuantizedMatrix.quantize(np.concatenate([gate[64:], up[64:]]))
+    assert verifier.commit(multiplied(issue(verifier), held).commit()).matrices == [f"{GATE_UP}, shard 2 of 2"]
+    whole = verifier.commit(multiplied(issue(verifier), declared[GATE_UP]).commit())
+    assert whole.check == Check.DECLARED_WEIGHTS
+
+
+# Line 3: new work
+
+
+def test_multiplication_is_committed_once_under_a_key(verifier, declared):
+    keys, matrices = issue(verifier), (declared[O_PROJ], declared[GATE_UP])
+    assert verifier.commit(multiplied(keys, *matrices).commit()).accepted
+    # The same multiplication again: alone, and beside a new one.
+    alone, beside = multiplied(keys, matrices[0]), multiplied(keys, matrices[0], declared[O_PROJ])
+    for repeat in (alone, beside):
+        assert verifier.commit(repeat.commit()).check == Check.NEW_WORK
+    # Under the next key it is new work.
+    assert verifier.commit(multiplied(issue(verifier, 10**9), matrices[0]).commit(), now=10**9).accepted
+
+
+def test_multiplication_claimed_twice_in_one_commitment_is_refused(verifier, honest):
+    commitment = honest.commit()
+    commitment["claims"] *= 2
+    assert verifier.commit(commitment).check == Check.NEW_WORK
+
+
+def test_commitments_under_one_key_are_capped(verifier, declared, monkeypatch):
+    monkeypatch.setattr(check, "MAX_COMMITMENTS_PER_KEY", 1)
+    keys = issue(verifier)
+    assert verifier.commit(multiplied(keys, declared[O_PROJ]).commit()).accepted
+    refused = verifier.commit(multiplied(keys, declared[O_PROJ], seed=8).commit())
+    assert refused.check == Check.TOO_MANY and "commitments under one key" in refused.reason
+
+
+def test_multiplications_under_one_key_are_capped(verifier, declared, monkeypatch):
+    monkeypatch.setattr(check, "MAX_CLAIMS_PER_KEY", 1)
+    keys = issue(verifier)
+    assert verifier.commit(multiplied(keys, declared[O_PROJ]).commit()).accepted
+    refused = verifier.commit(multiplied(keys, declared[O_PROJ], seed=8).commit())
+    assert refused.check == Check.TOO_MANY and "multiplications under one key" in refused.reason
+
+
+# Lines 5 and 6: every picked tile recomputes to its committed hash
+
+
+def test_made_up_tile_hash_is_refused(verifier, honest):
+    honest.tile_hashes = [os.urandom(32) for _ in honest.tile_hashes]
+    assert verifier.commit(honest.commit()).accepted
+    for opened in open_all(verifier, honest):
+        assert opened.credit is None
+        assert opened.filtered or opened.reason == "the tile's hash is not the recomputed one"
+
+
+def test_true_hash_that_was_not_committed_is_refused(verifier, honest):
+    true = list(honest.tile_hashes)
+    honest.tile_hashes = [os.urandom(32) for _ in true]
+    assert verifier.commit(honest.commit()).accepted
+    opening = honest.openings()[0]
+    refused = verifier.open({**opening, "tile_hash": true[opening["tile"]].hex()})
+    assert refused.check == Check.TILE_HASH and refused.reason == "the tile's hash is not the committed one"
+
+
+def test_false_tile_that_every_pick_misses_costs_more_credit_than_it_claims(checkpoint, declared):
+    # A prover may change a false hash and commit again until the picks miss its false tile.
+    verifier = new_verifier(checkpoint, picks=400)
+    prover = multiplied(issue(verifier), declared[O_PROJ], picks=400)
+    for tries in range(1, 100_000):
+        prover.tile_hashes[0] = os.urandom(32)
+        commitment = prover.commit()
+        if 0 not in prover.commitment.picks(400):
+            break
+    committed, opened = verifier.commit(commitment), open_all(verifier, prover)
+    assert committed.accepted and all(o.accepted for o in opened)
+    assert 0.8 * committed.work < opened[-1].credit < committed.work * (1 - 1 / TILES)
+
+
+def test_only_a_picked_tile_is_opened_and_only_once(verifier, honest):
+    verifier.commit(honest.commit())
+    picked = honest.openings()
+    unpicked = next(tile for tile in range(TILES) if tile not in honest.commitment.picks(PICKS))
+    assert verifier.open(honest.open(unpicked)).check == Check.PICKED_TILE
+    other = {**picked[0], "opened_tile": honest.open((picked[0]["tile"] + 4) % TILES)["opened_tile"]}
+    assert verifier.open(other).reason == "the opening shows another tile than the one picked"
+    assert verifier.open(picked[0]).accepted
+    assert verifier.open(picked[0]).check == Check.PICKED_TILE
+
+
+def test_tile_opened_twice_at_once_counts_once(verifier, honest):
+    name = verifier.commit(honest.commit()).commitment
+    accepted, tile = verifier._picked_tile(name, honest.openings()[0]["tile"])
+    verifier._take(accepted, tile, False)
+    with pytest.raises(Rejection, match="already opened"):
+        verifier._take(accepted, tile, False)
+
+
+def _rebuilt(opened, **changed):
+    plain = opened.plain
+    parts = {name: getattr(plain, name) for name in ("ancestor_header", "common", "a", "b", "ancestor_chain")}
+    parts |= {name: getattr(plain, name) for name in ("values_a", "values_b", "scales_a", "scales_b")}
+    return OpenedTile(PlainProofV4(**{**parts, **changed}))
+
+
+def test_opening_in_another_format_is_refused_before_its_tile_is_recomputed(verifier, declared, honest, monkeypatch):
+    # The GPU type sets how upstream's library recomputes the tile, and the prover writes it.
+    other_gpu = multiplied(honest.keys_message, declared[O_PROJ], format=replace(GPU_FORMAT, gpu_type=GpuType.B200))
+    verifier.commit(honest.commit())
+    opening = honest.openings()[0]
+    claim, *corner = honest.commitment.tile(opening["tile"])
+    opened = honest.products[claim].open(*corner)
+    common, a = opened.plain.common, opened.plain.a
+    other_gpu.commit()
+    forged = {
+        "gpu_type": other_gpu.open(opening["tile"])["opened_tile"],
+        "noise_rank": _rebuilt(opened, common=CommonParams(common.k, 16, common.quant, common.device)).encode(),
+        "merkle_leaves": _rebuilt(opened, a=OperandParams(a.num_rows, HashId.Blake3Chunk512, a.tile_size)).encode(),
+        "tile": _rebuilt(opened, a=OperandParams(a.num_rows, a.hash_id, 2 * a.tile_size)).encode(),
+    }
+    monkeypatch.setattr(OpenedTile, "recompute_hash", lambda *_: pytest.fail("recomputed the tile"))
+    for field, encoded in forged.items():
+        refused = verifier.open({**opening, "opened_tile": encoded})
+        assert refused.reason == f"format differs from the GPU's: {field}"
+
+
+def test_mixture_of_experts_tile_is_refused(verifier, honest):
+    verifier.commit(honest.commit())
+    opening, leaf = honest.openings()[0], HashId.Blake3Chunk1024
+    claim, *corner = honest.commitment.tile(opening["tile"])
+    witness = MoeWitness(0, [M], bytes(32), MerkleProof([bytes(1024)], [0], bytes(32), [], 1))
+    moe = _rebuilt(honest.products[claim].open(*corner), moe=MoeParams(1, leaf, leaf), moe_witness=witness)
+    refused = verifier.open({**opening, "opened_tile": moe.encode()})
+    assert refused.reason == "mixture-of-experts tiles are not supported"
+
+
+def test_changed_activation_is_refused(verifier, honest):
+    verifier.commit(honest.commit())
+    opening = honest.openings()[0]
+    raw = bytearray(base64.b64decode(opening["opened_tile"]))
+    # The first leaf of A's codes follows the format and shape, no newer keys, and the leaves' count and size.
+    raw[8 + 136 + 8 + 16] ^= 1
+    refused = verifier.open({**opening, "opened_tile": base64.b64encode(raw).decode()})
+    assert refused.check == Check.TILE_HASH and refused.reason.startswith("the tile doesn't recompute")
+
+
+# Line 7: the filter
+
+
+def test_filtered_tile_is_ignored_whatever_hash_the_prover_committed(verifier, honest, monkeypatch):
+    honest.tile_hashes = [os.urandom(32) for _ in honest.tile_hashes]
+    monkeypatch.setattr(OpenedTile, "recompute_hash", lambda *_: None)
+    verifier.commit(honest.commit())
+    opened = open_all(verifier, honest)
+    assert all(o.accepted and o.filtered for o in opened)
+    assert opened[-1].credit == 0
+
+
+# Requests that are no commitment or opening
+
+
+@pytest.mark.parametrize("params", [None, [], {}, {"keys": None}, {"keys": {"incomplete_header_bytes": "AAAA"}}])
+def test_malformed_keys_are_refused(verifier, params):
+    assert verifier.commit(params).check in (Check.MALFORMED, Check.FRESH_KEY)
+
+
+def test_malformed_commitment_is_refused(verifier, honest):
+    commitment = honest.commit()
+    claim = commitment["claims"][0]
+    a_roots, b_roots = claim["a_roots"], claim["b_roots"]
+    changes = [{"root": "zz"}, {"root": "00" * 31}, {"claims": []}, {"claims": [{"m": -1}]}, {"claims": 7}]
+    changes += [{"claims": [{**claim, "n": 32}]}]
+    changes += [{"claims": [{**claim, "a_roots": a_roots[:1], "b_roots": a_roots[1:] + b_roots}]}]
+    for change in changes:
+        refused = verifier.commit({**commitment, **change})
+        assert refused.check == Check.MALFORMED and refused.reason.startswith("malformed commitment")
+
+
+def test_malformed_opening_is_refused_without_building_a_weight_tree(verifier, honest, monkeypatch):
+    verifier.commit(honest.commit())
+    opening = honest.openings()[0]
+    encoded = opening["opened_tile"]
+    monkeypatch.setattr(verifier.weights, "tree", lambda *_: pytest.fail("built a weight tree"))
+    for garbage in (None, 42, "", "!!", "AAAA", encoded[: len(encoded) // 2]):
+        assert verifier.open({**opening, "opened_tile": garbage}).check == Check.MALFORMED
+    for name in ("feed", [], {}, None):
+        assert verifier.open({"commitment": name, "tile": 0}).check == Check.PICKED_TILE
+    for params in (None, []):
+        assert verifier.open(params).check == Check.MALFORMED
+
+
+def test_malformed_path_is_refused(verifier, honest):
+    verifier.commit(honest.commit())
+    opening = honest.openings()[0]
+    for change in ({"path": None}, {"path": ["zz"]}, {"tile_hash": None}, {"tile_hash": "zz"}):
+        assert verifier.open({**opening, **change}).check == Check.MALFORMED
+    assert verifier.open({**opening, "path": []}).check == Check.TILE_HASH
+
+
+def test_panic_in_upstream_s_library_is_a_refusal(verifier, honest, monkeypatch):
+    class PanicException(BaseException):
+        pass
+
+    def panic(*args):
+        raise PanicException("index out of bounds")
+
+    verifier.commit(honest.commit())
+    monkeypatch.setattr("pouw.upstream.opened_tile.tile_hash_v4", panic)
+    refused = verifier.open(honest.openings()[0])
+    assert refused.check == Check.TILE_HASH and refused.reason.endswith("upstream panicked: index out of bounds")
+
+
+def test_long_reason_is_cut():
+    assert len(Rejection(Check.TILE_HASH, "x" * 10_000).reason) == MAX_REASON_CHARS
+
+
+def test_openings_checked_at_once_credit_the_commitment_once(verifier, honest):
+    verifier.commit(honest.commit())
+    verdicts = []
+    threads = [
+        threading.Thread(target=lambda opening=opening: verdicts.append(verifier.open(opening)))
+        for opening in honest.openings()
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert all(v.accepted for v in verdicts) and sum(v.credit is not None for v in verdicts) == 1

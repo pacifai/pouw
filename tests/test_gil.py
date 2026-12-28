@@ -1,4 +1,4 @@
-"""Checking a proof must let other Python threads run.
+"""Recomputing a tile must let other Python threads run.
 
 The verifier serves each connection on its own thread. If upstream's library
 held Python's global interpreter lock (GIL) while it recomputes a tile, one
@@ -14,21 +14,19 @@ import numpy as np
 
 from pouw.beacon.issuer import KeyIssuer
 from pouw.prover import random_activations
-from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import NoisyProduct
+from pouw.upstream import NoisyProduct, QuantizedMatrix
 
 N, K = 256, 4096  # wide enough that one check takes tens of milliseconds
 CHECKS = 6
 SLEEP_S = 0.001
 MIN_TURNS_PER_CHECK = 5
-NAME = "model.layers.0.self_attn.o_proj.weight"
 
 
-def test_checking_a_proof_lets_other_threads_run():
+def test_recomputing_a_tile_lets_other_threads_run():
     weights = np.random.default_rng(1).standard_normal((N, K), dtype=np.float32) * 0.02
-    job = KeyIssuer(interval_s=60, max_age_s=60, w_interval_s=300).current()
-    B = DeclaredWeights.encode({NAME: weights}).matrices[NAME]
-    proof = NoisyProduct(job.header, job.weights_keys, random_activations(64, K, seed=7), B).proof(0, 0)
+    keys = KeyIssuer(60, 300).issue()
+    product = NoisyProduct(keys, random_activations(64, K, seed=7), QuantizedMatrix.quantize(weights))
+    opened = product.open(0, 0)
 
     stop = threading.Event()
     ticks: list[float] = []
@@ -46,7 +44,7 @@ def test_checking_a_proof_lets_other_threads_run():
     windows = []
     for _ in range(CHECKS):
         start = time.perf_counter()
-        proof.tile_hash(job.header)
+        opened.recompute_hash(keys.activations_key)
         windows.append((start, time.perf_counter()))
 
     stop.set()

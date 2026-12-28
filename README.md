@@ -184,7 +184,7 @@ Measured on rented NVIDIA H100s on 2026-12-21 and 2026-12-22, serving
 `0010`. The plugin ran with a minimum batch of 4 rows and batch sizes from
 64 rows up; at its defaults, batches under 1,024 rows run without noise. The
 commitments used the default `max_hidden_share`, and a longer
-`max_job_age_s` than the default, because the session's script committed
+`max_key_age_s` than the default, because the session's script committed
 minutes after each job. Most loads ran once or twice, and numbers are
 comparable only within one figure.
 

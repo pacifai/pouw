@@ -14,17 +14,18 @@ from . import prover
 from .beacon.issuer import KeyIssuer
 from .beacon.service import BeaconService
 from .beacon.signatures import BeaconKey, BeaconPublicKey
+from .commitment import picks_for
 from .coverage import RunCoverage
-from .json_rpc import DEFAULT_SOCKET, stop_server
+from .json_rpc import DEFAULT_SOCKET, Dispatch, RpcClient, start_server, stop_server
 from .setup import checkpoint_download
 from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
-from .setup.settings import MODEL_TABLE, Settings
+from .setup.settings import MODEL_TABLE, OPENING_WINDOW_S, Settings
+from .upstream import GPU_TILE
 from .verifier import credit
-from .verifier import transcript as transcript_check
-from .verifier.check import CommitmentVerifier, picks_for
-from .verifier.service import VerifierService
-from .verifier.transcript import TranscriptVerifier
+from .verifier.check import Verifier
+from .verifier.key_source import IssuedKeys, KeySource, SignedKeys
+from .verifier.service import PARALLEL, VerifierService
 
 LOCALHOST = "127.0.0.1"
 
@@ -32,39 +33,43 @@ LOCALHOST = "127.0.0.1"
 def verify(args: argparse.Namespace) -> None:
     _refuse_remote(args)
     settings = Settings.load(args.settings)
-    weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
-    if not weights.matrices:
-        raise SystemExit("the --weights files hold no transformer layer matrices to declare")
-    verifier = CommitmentVerifier(_issuer(settings), weights, picks_for(settings.max_hidden_share))
-    service = VerifierService(verifier, _ready(args.log))
-    print(f"declared matrices: {len(weights.matrices)}", flush=True)
-    _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
+    issuer = KeyIssuer(settings.a_interval_s, settings.w_interval_s, settings.max_key_age_s + OPENING_WINDOW_S)
+    verifier = _verifier(IssuedKeys(issuer), args.weights, settings)
+    service = VerifierService(verifier, issuer, _ready(args.log))
+    print(f"declared matrices: {len(verifier.weights.matrices)}", flush=True)
+    _serve_until_stopped(service.dispatch, args, PARALLEL)
 
 
 def beacon(args: argparse.Namespace) -> None:
     _refuse_remote(args)
     key = BeaconKey.load(_ready(args.key))
     print(f"public key: {key.public.raw.hex()}", flush=True)
-    service = BeaconService(_issuer(Settings.load(args.settings)), key)
-    _serve_until_stopped(service.start(args.socket, args.tcp), args.tcp or args.socket)
+    settings = Settings.load(args.settings)
+    service = BeaconService(KeyIssuer(settings.a_interval_s, settings.w_interval_s), key)
+    _serve_until_stopped(service.dispatch, args)
 
 
 def prove(args: argparse.Namespace) -> None:
-    picks = picks_for(Settings.load(args.settings).max_hidden_share)
-    transcript = _ready(args.transcript)
-    prover.run(args.weights, args.matrix, args.multiplications, args.m, picks, args.socket, args.tcp, transcript)
+    if args.m < GPU_TILE.rows:
+        raise SystemExit(f"--m takes at least {GPU_TILE.rows}, the rows of a tile")
+    settings = Settings.load(args.settings)
+    declared = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel).matrices
+    matrices, picks = [declared[name] for name in args.matrix], picks_for(settings.max_hidden_share)
+    client = RpcClient(args.socket, args.tcp)
+    try:
+        prover.run(matrices, args.commitments, args.m, picks, client, _ready(args.transcript))
+    finally:
+        client.close()
 
 
 def check_transcript(args: argparse.Namespace) -> None:
-    settings = Settings.load(args.settings)
-    weights = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel)
-    beacon_key = BeaconPublicKey(bytes.fromhex(args.beacon_key))
-    verifier = TranscriptVerifier(_issuer(settings), weights, beacon_key, picks_for(settings.max_hidden_share))
-    transcript_check.check(args.transcript, VerifierService(verifier, _ready(args.log)))
+    keys = SignedKeys(BeaconPublicKey(bytes.fromhex(args.beacon_key)))
+    verifier = _verifier(keys, args.weights, Settings.load(args.settings))
+    VerifierService(verifier, log_path=_ready(args.log)).check_transcript(args.transcript)
 
 
-def summarize(args: argparse.Namespace) -> None:
-    print(credit.summarize(args.log))
+def print_credit(args: argparse.Namespace) -> None:
+    print(credit.report(args.log))
 
 
 def coverage(args: argparse.Namespace) -> None:
@@ -79,20 +84,16 @@ def fetch_tensors(args: argparse.Namespace) -> None:
 
 
 def print_settings(args: argparse.Namespace) -> None:
-    """Prints the config file's values, or the values of the --get keys on one line."""
     values = asdict(Settings.load(args.settings))
-    model = asdict(Checkpoint.load(args.settings))
-    if args.get:
-        values |= {f"{MODEL_TABLE}.{key}": value for key, value in model.items()}
-        print(*(values[key] for key in args.get))
-        return
-    lines = [f"{key} = {json.dumps(value)}" for key, value in values.items()]
-    lines += ["", f"[{MODEL_TABLE}]", *(f"{key} = {json.dumps(value)}" for key, value in model.items())]
-    print("\n".join(lines))
+    values |= {f"{MODEL_TABLE}.{key}": value for key, value in asdict(Checkpoint.load(args.settings)).items()}
+    print(*(values[key] for key in args.keys))
 
 
-def _issuer(settings: Settings) -> KeyIssuer:
-    return KeyIssuer(settings.a_interval_s, settings.max_key_age_s, settings.w_interval_s)
+def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifier:
+    weights = DeclaredWeights.from_safetensors(paths, settings.tensor_parallel)
+    if not weights.matrices:
+        raise SystemExit("the --weights files hold no transformer layer matrices to declare")
+    return Verifier(keys, weights, picks_for(settings.max_hidden_share), settings.max_key_age_s)
 
 
 def _refuse_remote(args: argparse.Namespace) -> None:
@@ -106,12 +107,13 @@ def _ready(path: Path | None) -> Path | None:
     return path
 
 
-def _serve_until_stopped(server, address: object) -> None:
+def _serve_until_stopped(dispatch: Dispatch, args: argparse.Namespace, parallel: frozenset[str] = frozenset()) -> None:
     """Serves until SIGTERM or SIGINT."""
+    server = start_server(dispatch, args.socket, args.tcp, parallel)
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    print(f"listening on {address}", flush=True)
+    print(f"listening on {args.tcp or args.socket}", flush=True)
     stop.wait()
     stop_server(server)
 
@@ -142,55 +144,57 @@ def _add_allow_remote(p: argparse.ArgumentParser) -> None:
 
 
 def _add_settings(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--settings", type=Path, help="config file, as pouw.toml; keys listed in CONTRIBUTING.md")
+    p.add_argument("--settings", type=Path, help="config file, as pouw.toml")
+
+
+def _add_weights(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
 
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pouw", description="Proof of useful work on inference.")
     commands = p.add_subparsers(dest="command", required=True)
 
-    c = commands.add_parser("verify", help="issue jobs, and check commitments and openings")
+    c = commands.add_parser("verify", help="issue keys, and check commitments and openings as they arrive")
     c.set_defaults(run=verify)
-    c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
+    _add_weights(c)
     _add_address(c)
     _add_allow_remote(c)
     _add_settings(c)
-    c.add_argument("--log", type=Path, help="append one JSON line per verdict")
+    c.add_argument("--log", type=Path, help="append one JSON line per verdict, for credit")
 
-    c = commands.add_parser("beacon", help="issue signed jobs and timestamp commitments, with no verifier")
+    c = commands.add_parser("beacon", help="issue signed keys and timestamp commitments, with no verifier")
     c.set_defaults(run=beacon)
     c.add_argument("--key", type=Path, required=True, help="file of the beacon's private key, made if missing")
     _add_address(c)
     _add_allow_remote(c)
     _add_settings(c)
 
-    c = commands.add_parser("prove", help="commit to multiplications from the CPU prover, and open the picks")
+    c = commands.add_parser("prove", help="run the CPU prover on random activations")
     c.set_defaults(run=prove)
-    c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files holding the matrix")
-    c.add_argument("--matrix", required=True, help="tensor name, after fusing as vLLM does")
+    _add_weights(c)
+    c.add_argument("--matrix", nargs="+", required=True, help="matrices to multiply by, named as vLLM fuses them")
     _add_address(c)
     c.add_argument("--m", type=int, default=128, help="rows of activations")
-    c.add_argument("--multiplications", type=int, default=3, help="multiplications to run, each under its own job")
+    c.add_argument("--commitments", type=int, default=3, help="commitments to make")
     c.add_argument(
-        "--transcript",
-        type=Path,
-        help="append the commitments and openings to this file, and ask the socket's beacon for jobs and timestamps",
+        "--transcript", type=Path, help="append to this file instead, with a beacon at the socket and no verifier"
     )
     _add_settings(c)
 
-    c = commands.add_parser("check-transcript", help="check a transcript's commitments and openings, long after")
+    c = commands.add_parser("check-transcript", help="check a transcript, long after the prover wrote it")
     c.set_defaults(run=check_transcript)
     c.add_argument("transcript", type=Path, help="file that prove --transcript wrote")
-    c.add_argument("--weights", nargs="+", type=Path, required=True, help="safetensors files of the declared model")
+    _add_weights(c)
     c.add_argument("--beacon-key", required=True, help="the beacon's public key, in hex, as the beacon prints it")
     _add_settings(c)
-    c.add_argument("--log", type=Path, help="append one JSON line per verdict, for summarize")
+    c.add_argument("--log", type=Path, help="append one JSON line per verdict, for credit")
 
-    c = commands.add_parser("summarize", help="count a verifier log's verdicts and the work they imply")
-    c.set_defaults(run=summarize)
+    c = commands.add_parser("credit", help="add up the work that a verifier's log credits")
+    c.set_defaults(run=print_credit)
     c.add_argument("log", type=Path)
 
-    c = commands.add_parser("coverage", help="break a run's multiply-adds down by operation, and say which ran noisy")
+    c = commands.add_parser("coverage", help="break a GPU run's multiply-adds down by operation and what ran noisy")
     c.set_defaults(run=coverage)
     c.add_argument("runs", nargs="+", type=Path, help="run directories, with the logs that the plugin's patches write")
     c.add_argument("--config", type=Path, help="the model's config.json, if not in the run directory")
@@ -202,10 +206,10 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("names", nargs="+")
     _add_settings(c)
 
-    c = commands.add_parser("settings", help="print the config file's values, for the scripts")
+    c = commands.add_parser("settings", help="print values of the config file on one line, for the scripts")
     c.set_defaults(run=print_settings)
+    c.add_argument("keys", nargs="+", metavar="KEY", help="a key of the file; the model's are model.repo, ...")
     _add_settings(c)
-    c.add_argument("--get", nargs="+", metavar="KEY", help="print only these values; the model's are model.repo, ...")
     return p
 
 

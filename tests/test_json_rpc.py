@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from pouw import json_rpc
-from pouw.json_rpc import MAX_PARALLEL_CALLS, RpcClient, answer, start_server, stop_server
+from pouw.json_rpc import MAX_PARALLEL_CALLS, RpcClient, start_server, stop_server
 
 SLOW_S = 0.2
 
@@ -51,7 +51,7 @@ def enough_workers(monkeypatch):
 @pytest.fixture
 def served(tmp_path):
     service, sock = Service(), str(tmp_path / "rpc.sock")
-    server = start_server(lambda r, w: answer(r, w, service.dispatch, frozenset({"slow", "fail"})), sock)
+    server = start_server(service.dispatch, sock, parallel=frozenset({"slow", "fail"}))
     client = RpcClient(sock)
     yield service, client
     try:
@@ -72,7 +72,7 @@ def test_parallel_calls_run_at_once_and_results_keep_the_order_given(served):
 def test_a_call_learns_when_it_arrived_however_long_it_waited_for_a_thread(tmp_path, monkeypatch):
     monkeypatch.setattr(json_rpc._ParallelCalls, "_workers", ThreadPoolExecutor(1))
     service, sock = Service(), str(tmp_path / "rpc.sock")
-    server = start_server(lambda r, w: answer(r, w, service.dispatch, frozenset({"slow", "waited"})), sock)
+    server = start_server(service.dispatch, sock, parallel=frozenset({"slow", "waited"}))
     client = RpcClient(sock)
     try:
         client._w.write('{"method": "slow", "id": 1, "params": {}}\n{"method": "waited", "id": 2, "params": {}}\n')
@@ -182,7 +182,7 @@ def test_client_that_stops_reading_loses_its_connection_and_no_one_else_s(tmp_pa
         return params["n"]
 
     sock = str(tmp_path / "rpc.sock")
-    server = start_server(lambda r, w: answer(r, w, dispatch, frozenset({"big"})), sock)
+    server = start_server(dispatch, sock, parallel=frozenset({"big"}))
     try:
         silent = RpcClient(sock)
         for i in range(3 * MAX_PARALLEL_CALLS):
@@ -205,7 +205,7 @@ def test_client_that_stops_reading_holds_no_worker_thread(tmp_path, monkeypatch)
     monkeypatch.setattr(json_rpc, "SEND_TIMEOUT_S", 5)
     monkeypatch.setattr(json_rpc._ParallelCalls, "_workers", ThreadPoolExecutor(max_workers=2))
     sock = str(tmp_path / "rpc.sock")
-    server = start_server(lambda r, w: answer(r, w, lambda *_: "x" * (1 << 20), frozenset({"big"})), sock)
+    server = start_server(lambda *_: "x" * (1 << 20), sock, parallel=frozenset({"big"}))
     try:
         silent = [RpcClient(sock) for _ in range(2)]
         for client in silent:
@@ -229,7 +229,7 @@ def test_error_answer_repeats_little_of_a_long_request(tmp_path):
         raise ValueError(f"Method {method} not found")
 
     sock = str(tmp_path / "rpc.sock")
-    server = start_server(lambda r, w: answer(r, w, dispatch), sock)
+    server = start_server(dispatch, sock)
     try:
         client = RpcClient(sock)
         with pytest.raises(RuntimeError) as error:

@@ -39,8 +39,8 @@ uv pip install -q --python "$UPSTREAM_DIR/.venv/bin/python" -r "$REPO/pyproject.
 
 MODEL=/root/model
 if [ ! -f "$MODEL/config.json" ]; then
-  model=$(PYTHONPATH="$REPO/src" "$UPSTREAM_DIR/.venv/bin/python" -m pouw settings --settings "$CONFIG" \
-    --get model.repo model.revision)
+  model=$(PYTHONPATH="$REPO/src" "$UPSTREAM_DIR/.venv/bin/python" -m pouw settings model.repo model.revision \
+    --settings "$CONFIG")
   read -r MODEL_REPO MODEL_REVISION <<< "$model"
   uvx --from huggingface_hub hf download "$MODEL_REPO" --revision "$MODEL_REVISION" --local-dir "$MODEL"
 fi

@@ -1,21 +1,15 @@
-"""The beacon's service: hands out signed jobs, and timestamps the digests of commitments."""
+"""The beacon's service: hands out signed keys, and timestamps the digests of commitments."""
 
 from __future__ import annotations
 
-import socketserver
 import time
-from enum import StrEnum
-from typing import BinaryIO
 
-from ..json_rpc import answer, start_server
-from ..upstream import PluginCall
+from ..upstream import GET_KEYS
 from .issuer import KeyIssuer
 from .signatures import BeaconKey
 
-
-class BeaconCall(StrEnum):
-    # The prover sends a commitment's digest, and gets the time it arrived and a signature over both.
-    TIMESTAMP = "timestamp"
+# The prover sends a commitment's digest, and gets the time it arrived and a signature over both.
+TIMESTAMP_CALL = "timestamp"
 
 
 class BeaconService:
@@ -23,18 +17,12 @@ class BeaconService:
         self.issuer = issuer
         self.key = key
 
-    def start(self, socket_path: str | None = None, tcp: tuple[str, int] | None = None) -> socketserver.BaseServer:
-        return start_server(self.handle, socket_path, tcp)
-
-    def handle(self, rfile: BinaryIO, wfile: BinaryIO) -> None:
-        answer(rfile, wfile, self.dispatch)
-
     def dispatch(self, method: str, params: object, now: float | None = None) -> dict:
         """Answers one call. A digest is stamped with now, the time the call arrived."""
         now = time.time() if now is None else now
-        if method == PluginCall.GET_KEYS:
-            return self.key.signed_job(self.issuer.current(now))
-        if method == BeaconCall.TIMESTAMP:
+        if method == GET_KEYS:
+            return self.key.signed(self.issuer.issue(now))
+        if method == TIMESTAMP_CALL:
             return self.key.timestamp(_digest(params), now)
         raise ValueError(f"Method {method} not found")
 
