@@ -61,17 +61,23 @@ record the result in the README or a decision record.
   cost the full multiplication in the search above, which is one test of
   the replacement and not an argument for it.
 
-- [ ] **Hide the activations an opening shows.** A proof opens four rows of
-  activations to the verifier in the clear, and committed tiles opens 4,414
-  tiles for each commitment. Upstream hides them behind a zero-knowledge
-  proof of the same check (`zk-pow/src/v4/api/zk.rs`), which pouw doesn't
-  use. What does that proof cost the prover and the verifier?
+- [ ] **Let anyone check a transcript without the weights or activations.**
+  The verifier needs the declared weights, and an opening shows it four rows
+  of activations in the clear, for 4,414 tiles in each commitment. Upstream
+  has a zero-knowledge proof of the same check for one tile
+  (`zk-pow/src/v4/api/zk.rs`), which pouw doesn't use. Supporting it means
+  combining the proofs of a commitment's picked tiles, and keeping one fixed
+  hash of the weights. That hash changes with every weights key today, so
+  someone without the weights can't tell that it is still the declared
+  model's. Is the check still sound if the weights key enters only the
+  noise, and what do the proofs cost the prover and the verifier?
 
 - [ ] **Prove mixture-of-experts layers.** The fp8 plugin proves only the
   first grouped multiplication of such a layer, and its proofs carry a
-  routing witness. The verifier rejects them. Supporting them means checking
-  the witness, declaring the stacked expert matrix, and crediting each
-  expert.
+  routing witness. The verifier rejects them. Supporting them means putting
+  which tokens went to which expert in the commitment, checking that the
+  declared model's router chose them, declaring the stacked expert matrix,
+  and crediting each expert's tiles.
 
 - [ ] **Commit to every tile on the GPU.** The verifier takes commitments to
   every tile's hash, a hash of each commitment picks the tiles to open, and
