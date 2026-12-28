@@ -29,12 +29,12 @@ def test_roots_equal_upstream_tree_roots(n, k):
 
 
 def test_roots_differ_for_each_weights_key_and_any_changed_code():
-    encoded = QuantizedMatrix.quantize(_weights(16, 1024))
+    quantized = QuantizedMatrix.quantize(_weights(16, 1024))
     next_key = WeightsKey.new(KEY, now=0, random_bytes=os.urandom)
-    assert encoded.roots(KEY) != encoded.roots(next_key)
-    codes = encoded.codes.copy()
+    assert quantized.roots(KEY) != quantized.roots(next_key)
+    codes = quantized.codes.copy()
     codes[15, 1023] ^= 1
-    assert QuantizedMatrix(codes, encoded.scales).roots(KEY)[0] != encoded.roots(KEY)[0]
+    assert QuantizedMatrix(codes, quantized.scales).roots(KEY)[0] != quantized.roots(KEY)[0]
 
 
 def test_stacked_parts_quantize_like_the_fused_matrix():

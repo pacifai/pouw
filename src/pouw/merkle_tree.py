@@ -1,4 +1,4 @@
-"""A Merkle tree over a list of hashes, for committing to every tile's hash under a job."""
+"""A Merkle tree over a list of hashes, for committing to the hash of every tile."""
 
 from __future__ import annotations
 

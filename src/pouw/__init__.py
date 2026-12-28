@@ -1,1 +1,1 @@
-"""Verifier for proof of useful work on inference matmuls."""
+"""Verifier for proof of useful work on inference."""

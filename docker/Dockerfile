@@ -11,8 +11,8 @@ RUN apt-get update \
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
 ENV PATH=/root/.cargo/bin:$PATH
 
-# Check out upstream at the pinned commit, so the proof format and verify
-# function can't move, and apply this repo's patches.
+# Check out upstream at the pinned commit, so the tile format and the
+# way tiles are recomputed can't move, and apply this repo's patches.
 COPY patches /opt/pouw/patches
 COPY scripts/fetch_upstream.sh /opt/pouw/scripts/fetch_upstream.sh
 RUN bash /opt/pouw/scripts/fetch_upstream.sh /opt/upstream
