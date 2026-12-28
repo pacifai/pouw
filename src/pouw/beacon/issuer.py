@@ -24,7 +24,7 @@ class KeyIssuer:
     """
 
     def __init__(
-        self, a_interval_s: float, w_interval_s: float, keep_s: float = 0, random_bytes: RandomBytes = os.urandom
+        self, a_interval_s: float, w_interval_s: int, keep_s: float = 0, random_bytes: RandomBytes = os.urandom
     ):
         self.a_interval_s = a_interval_s
         self.w_interval_s = w_interval_s

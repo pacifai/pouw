@@ -1,4 +1,4 @@
-"""The settings file: a value of the wrong type or out of range stops the verifier from starting."""
+"""The config file: a mistyped or impossible value stops a command from starting."""
 
 import tomllib
 from dataclasses import fields
@@ -13,11 +13,21 @@ from pouw.setup.settings import Settings
 CONFIG = Path(__file__).parents[1] / "pouw.toml"
 
 
-def test_settings_load_with_whole_numbers_for_floats(tmp_path):
-    path = tmp_path / "settings.toml"
-    path.write_text("max_hidden_share = 1e-3\nmax_key_age_s = 30\n")
-    settings = Settings.load(path)
-    assert (settings.max_hidden_share, settings.max_key_age_s) == (1e-3, 30)
+@pytest.fixture
+def config(tmp_path):
+    """Writes a config file, and returns its path."""
+
+    def write(text):
+        path = tmp_path / "settings.toml"
+        path.write_text(text + "\n")
+        return path
+
+    return write
+
+
+def test_settings_load_with_whole_numbers_for_floats(config):
+    settings = Settings.load(config("proven_share = 0.999\nmax_key_age_s = 30"))
+    assert (settings.proven_share, settings.max_key_age_s) == (0.999, 30)
 
 
 @pytest.mark.parametrize(
@@ -26,21 +36,21 @@ def test_settings_load_with_whole_numbers_for_floats(tmp_path):
         'tensor_parallel = "1"',
         "tensor_parallel = 1.5",
         "tensor_parallel = true",
+        "tensor_parallel = 0",
         "max_key_age_s = nan",
         "max_key_age_s = inf",
         "max_key_age_s = -1",
         "a_interval_s = 0",
         "w_interval_s = 0",
-        "tensor_parallel = 0",
-        "max_hidden_share = 0",
-        "max_hidden_share = 1",
+        "w_interval_s = 0.5",
+        "proven_share = 0",
+        "proven_share = 1",
+        "proven_share = 0.99999",
     ],
 )
-def test_wrong_type_or_range_is_an_error_that_names_the_file(tmp_path, line):
-    path = tmp_path / "settings.toml"
-    path.write_text(line + "\n")
+def test_wrong_type_or_range_is_an_error_that_names_the_file(config, line):
     with pytest.raises(ValueError, match=f"settings.toml: {line.split()[0]}"):
-        Settings.load(path)
+        Settings.load(config(line))
 
 
 def test_config_file_lists_every_setting_at_its_default():
@@ -51,15 +61,24 @@ def test_config_file_lists_every_setting_at_its_default():
     assert Checkpoint.load(CONFIG) == Checkpoint()
 
 
-def test_settings_command_prints_the_values_asked_for(tmp_path, capsys):
-    path = tmp_path / "settings.toml"
-    path.write_text("tensor_parallel = 2\n")
-    main(["settings", "tensor_parallel", "model.repo", "--settings", str(path)])
+def test_unknown_key_is_an_error(config):
+    with pytest.raises(ValueError, match="unknown keys max_hidden_share; known: a_interval_s"):
+        Settings.load(config("max_hidden_share = 0.01"))
+    with pytest.raises(ValueError, match="unknown keys name; known: repo"):
+        Checkpoint.load(config('[model]\nname = "x"'))
+
+
+def test_model_that_is_no_table_or_no_text_is_an_error(config):
+    for load in (Settings.load, Checkpoint.load):
+        with pytest.raises(ValueError, match="model is a table"):
+            load(config('model = "x"'))
+    with pytest.raises(ValueError, match="model.repo is 7; it takes a string"):
+        Checkpoint.load(config("[model]\nrepo = 7"))
+
+
+def test_settings_command_prints_the_values_asked_for_and_refuses_an_unknown_key(config, capsys):
+    path = str(config("tensor_parallel = 2"))
+    main(["settings", "tensor_parallel", "model.repo", "--settings", path])
     assert capsys.readouterr().out.split() == ["2", Checkpoint().repo]
-
-
-def test_unknown_model_key_is_an_error(tmp_path):
-    path = tmp_path / "settings.toml"
-    path.write_text('[model]\nname = "x"\n')
-    with pytest.raises(ValueError, match="unknown .model. keys name"):
-        Checkpoint.load(path)
+    with pytest.raises(SystemExit, match="unknown keys proven; known: a_interval_s"):
+        main(["settings", "proven", "--settings", path])

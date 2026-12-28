@@ -6,7 +6,7 @@ import pytest
 from helpers import PICKS, K, M
 
 from pouw.commitment import GRINDING_BITS, Claim, Commitment, picks_for, unproven_share
-from pouw.setup.settings import Settings
+from pouw.setup.settings import MAX_PROVEN_SHARE, Settings
 from pouw.upstream import GPU_TILE, ActivationsKey, WeightsKey
 
 KEY, ROOTS = WeightsKey(bytes(WeightsKey.BYTES)), (bytes(32), bytes(32))
@@ -66,12 +66,18 @@ def test_a_commitment_reads_back_as_written():
 
 
 def test_each_proven_share_takes_the_picks_the_protocol_lists():
-    assert [picks_for(share) for share in (0.05, Settings().max_hidden_share, 0.001)] == [865, 4414, 44340]
+    assert [picks_for(share) for share in (0.95, Settings().proven_share, 0.999, MAX_PROVEN_SHARE)] == [
+        865,
+        4414,
+        44340,
+        443593,
+    ]
 
 
-def test_more_picks_hide_less_false_work_from_two_to_the_grinding_bits_tries():
-    for picks, hidden in ((PICKS, 0.891), (460, 0.092), (4414, 0.01), (44_340, 0.001)):
-        assert (1 - hidden) ** picks == pytest.approx(2.0**-GRINDING_BITS, rel=0.2)
+def test_a_commitment_with_every_pick_true_earns_the_proven_share():
+    for proven_share in (0.1, 0.9, 0.99, 0.999):
+        picks, hidden = picks_for(proven_share), 1 - proven_share
+        assert proven_share**picks <= 2.0**-GRINDING_BITS < proven_share ** (picks - 1)
         assert unproven_share(0, picks) == pytest.approx(hidden, rel=0.01)
     assert unproven_share(44, 4414) == pytest.approx(0.0307, abs=0.0005)
     assert unproven_share(PICKS, PICKS) == 1

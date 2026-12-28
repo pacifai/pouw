@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import struct
-import tomllib
 import urllib.request
 from dataclasses import dataclass, fields
 from pathlib import Path
 
-from .settings import MODEL_TABLE
+from .settings import MODEL_TABLE, from_table, read_config
 
 # Meta's meta-llama/Llama-3.1-8B-Instruct needs an approved Hugging Face account.
 # This copy needs none, and its four weight files have the same SHA-256 hashes.
@@ -25,16 +24,15 @@ class Checkpoint:
     repo: str = MODEL_REPO
     revision: str = MODEL_REVISION
 
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            if not isinstance(value := getattr(self, f.name), str) or not value:
+                raise ValueError(f"{MODEL_TABLE}.{f.name} is {value!r}; it takes a string")
+
     @classmethod
     def load(cls, path: Path | None) -> Checkpoint:
-        table = {} if path is None else tomllib.loads(path.read_text()).get(MODEL_TABLE, {})
-        known = [f.name for f in fields(cls)]
-        unknown = sorted(set(table) - set(known))
-        if unknown:
-            raise ValueError(f"{path}: unknown [{MODEL_TABLE}] keys {', '.join(unknown)}; known: {', '.join(known)}")
-        if not all(isinstance(value, str) and value for value in table.values()):
-            raise ValueError(f"{path}: every [{MODEL_TABLE}] key takes a string")
-        return cls(**table)
+        _, model = read_config(path)
+        return from_table(cls, model, path)
 
 
 @dataclass(frozen=True)

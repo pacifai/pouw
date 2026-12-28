@@ -2,25 +2,26 @@
 #
 # Every value here is the default. To change one, edit a copy and pass it with
 # --settings, or with CONFIG= to the scripts. A key left out keeps its default.
-# CONTRIBUTING.md describes each key.
 
-# Seconds between new jobs, and the oldest job a commitment may use. Longer jobs
-# date the work more coarsely.
+# A_INTERVAL: seconds between new activations keys. Work is dated to the
+# interval of its key, so a longer one dates it more coarsely.
 a_interval_s = 5.0
+
+# W_INTERVAL: seconds between new weights keys. The prover adds noise to its
+# weights once per key. A prover may use any of the last four, so it can
+# prepare the next one while it still computes with another.
+w_interval_s = 300
+
+# The oldest an activations key may be when a commitment under it arrives.
 max_key_age_s = 15.0
 
-# Seconds between new weights keys. A proof may use any of the last four, so
-# a prover prepares its noisy weights this long before the jobs that use them.
-# A shorter interval costs the prover and the verifier more preparation.
-w_interval_s = 300.0
+# The part of a commitment's work that must be proven for it to earn credit.
+# It decides how many tiles each commitment picks: 865 at 0.95, 4,414 at 0.99,
+# 44,340 at 0.999, and at most 443,593 at 0.9999.
+proven_share = 0.99
 
 # GPUs that vLLM splits each weight matrix across.
 tensor_parallel = 1
-
-# Largest share of a commitment's work that could be false and go uncaught.
-# A smaller share makes the prover open, and the verifier check, more tiles:
-# 4,414 for each commitment at 0.01, and 44,340 at 0.001.
-max_hidden_share = 0.01
 
 # The checkpoint that setup_pod.sh downloads and fetch-tensors reads, pinned
 # to one commit of its Hugging Face repository.

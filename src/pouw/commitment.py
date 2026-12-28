@@ -35,12 +35,12 @@ COMMITMENT, PICK = b"pouw tile commitment", b"pouw tile pick"
 BISECTIONS = 60
 
 
-def picks_for(hidden_share: float) -> int:
-    """Draws after which a commitment with hidden_share of its work false passes one try in 2^GRINDING_BITS.
+def picks_for(proven_share: float) -> int:
+    """Draws after which a commitment with less than proven_share of its work true passes one try in 2^GRINDING_BITS.
 
-    Such a commitment passes (1 - hidden_share)^picks of its tries.
+    Such a commitment passes fewer than proven_share^picks of its tries.
     """
-    return math.ceil(GRINDING_BITS * math.log(2) / -math.log1p(-hidden_share))
+    return math.ceil(GRINDING_BITS * math.log(2) / -math.log(proven_share))
 
 
 @dataclass(frozen=True)

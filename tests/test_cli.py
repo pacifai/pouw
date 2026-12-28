@@ -21,8 +21,8 @@ from pouw.verifier.service import PARALLEL, VerifierService
 def prove(tmp_path):
     """The prove command's arguments, with a settings file that asks for few picks."""
     settings, weights = tmp_path / "settings.toml", tmp_path / "weights.safetensors"
-    settings.write_text(f"max_hidden_share = 0.9\nmax_key_age_s = {MAX_KEY_AGE_S}\n")
-    assert picks_for(0.9) == PICKS
+    settings.write_text(f"proven_share = 0.1\nmax_key_age_s = {MAX_KEY_AGE_S}\n")
+    assert picks_for(0.1) == PICKS
     save_file({O_PROJ: torch.from_numpy(random_weights()).to(torch.bfloat16)}, str(weights))
     files = ["--weights", str(weights), "--settings", str(settings)]
     return ["prove", *files, "--matrix", O_PROJ, O_PROJ, "--m", str(M), "--commitments", "1"], files

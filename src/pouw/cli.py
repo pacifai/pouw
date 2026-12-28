@@ -54,7 +54,7 @@ def prove(args: argparse.Namespace) -> None:
         raise SystemExit(f"--m takes at least {GPU_TILE.rows}, the rows of a tile")
     settings = Settings.load(args.settings)
     declared = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel).matrices
-    matrices, picks = [declared[name] for name in args.matrix], picks_for(settings.max_hidden_share)
+    matrices, picks = [declared[name] for name in args.matrix], picks_for(settings.proven_share)
     client = RpcClient(args.socket, args.tcp)
     try:
         prover.run(matrices, args.commitments, args.m, picks, client, _ready(args.transcript))
@@ -86,6 +86,8 @@ def fetch_tensors(args: argparse.Namespace) -> None:
 def print_settings(args: argparse.Namespace) -> None:
     values = asdict(Settings.load(args.settings))
     values |= {f"{MODEL_TABLE}.{key}": value for key, value in asdict(Checkpoint.load(args.settings)).items()}
+    if unknown := [key for key in args.keys if key not in values]:
+        raise SystemExit(f"unknown keys {', '.join(unknown)}; known: {', '.join(values)}")
     print(*(values[key] for key in args.keys))
 
 
@@ -93,7 +95,7 @@ def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifie
     weights = DeclaredWeights.from_safetensors(paths, settings.tensor_parallel)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
-    return Verifier(keys, weights, picks_for(settings.max_hidden_share), settings.max_key_age_s)
+    return Verifier(keys, weights, picks_for(settings.proven_share), settings.max_key_age_s)
 
 
 def _refuse_remote(args: argparse.Namespace) -> None:
