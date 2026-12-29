@@ -16,7 +16,7 @@ from miner_base.prequant import DEFAULT_BLOCK_SIZE, PrequantMatrix
 
 from .keys import WeightsKey
 
-# The leaf size of every Merkle tree over a matrix. A keyed BLAKE3 hash is itself such a tree.
+# The leaf size of the Merkle trees over a declared matrix. A keyed BLAKE3 hash is itself such a tree.
 LEAF_BYTES = 1024
 
 

@@ -282,18 +282,46 @@ def test_opening_in_another_format_is_refused_before_its_tile_is_recomputed(veri
     opening = honest.openings()[0]
     claim, *corner = honest.commitment.tile(opening["tile"])
     opened = honest.products[claim].open(*corner)
-    common, a = opened.plain.common, opened.plain.a
+    common, a, b = opened.plain.common, opened.plain.a, opened.plain.b
     other_gpu.commit()
     forged = {
         "gpu_type": other_gpu.open(opening["tile"])["opened_tile"],
         "noise_rank": _rebuilt(opened, common=CommonParams(common.k, 16, common.quant, common.device)).encode(),
-        "merkle_leaves": _rebuilt(opened, a=OperandParams(a.num_rows, HashId.Blake3Chunk512, a.tile_size)).encode(),
+        "weights_leaf": _rebuilt(opened, b=OperandParams(b.num_rows, HashId.Blake3Chunk512, b.tile_size)).encode(),
         "tile": _rebuilt(opened, a=OperandParams(a.num_rows, a.hash_id, 2 * a.tile_size)).encode(),
     }
     monkeypatch.setattr(OpenedTile, "recompute_hash", lambda *_: pytest.fail("recomputed the tile"))
     for field, encoded in forged.items():
         refused = verifier.open({**opening, "opened_tile": encoded})
         assert refused.reason == f"format differs from the GPU's: {field}"
+
+
+@pytest.mark.parametrize("leaf", [128, 256, 512])
+def test_activations_hashed_in_smaller_leaves_earn_the_same_credit(verifier, declared, leaf):
+    # The plugin hashes the activations of a smaller batch in smaller leaves. The last 32 rows are padding.
+    batch = np.random.default_rng(7).standard_normal((M, K), dtype=np.float32)
+    batch[32:] = 0
+    prover = Prover(issue(verifier), PICKS)
+    prover.multiply(
+        QuantizedMatrix.quantize(batch), declared[O_PROJ], format=replace(GPU_FORMAT, activations_leaf=leaf)
+    )
+    committed, opened = verifier.commit(prover.commit()), open_all(verifier, prover)
+    assert committed.accepted and all(o.accepted for o in opened)
+    assert all(o.filtered for o in opened if prover.commitment.tile(o.tile)[1] >= 32)
+    filtered = sum(o.times_picked for o in opened if o.filtered)
+    assert 0 < filtered < PICKS
+    assert opened[-1].credit == pytest.approx(committed.work * (1 - unproven_share(filtered, PICKS)))
+
+
+def test_activations_leaf_size_that_the_tree_does_not_have_is_refused(verifier, honest):
+    verifier.commit(honest.commit())
+    opening = honest.openings()[0]
+    claim, *corner = honest.commitment.tile(opening["tile"])
+    opened = honest.products[claim].open(*corner)
+    a = opened.plain.a
+    forged = _rebuilt(opened, a=OperandParams(a.num_rows, HashId.Blake3Chunk512, a.tile_size))
+    refused = verifier.open({**opening, "opened_tile": forged.encode()})
+    assert refused.check == Check.TILE_HASH and refused.reason.startswith("the tile doesn't recompute")
 
 
 def test_mixture_of_experts_tile_is_refused(verifier, honest):
