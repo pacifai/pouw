@@ -12,15 +12,21 @@ Merkle leaves. The prover writes all of it, and upstream's library follows.
 ## Decision
 
 - The verifier accepts one format: an H100, tiles of 4 rows of `A` by 64 rows
-  of `B`, noise of rank 32, and 1,024-byte leaves. It refuses any other, and
-  every mixture-of-experts tile, before it recomputes anything.
+  of `B`, noise of rank 32, and 1,024-byte leaves for `B`. It refuses any
+  other, and every mixture-of-experts tile, before it recomputes anything.
+- The leaves of `A` can be 128, 256, 512 or 1,024 bytes. The plugin picks the
+  size by the size of the batch, to hash small batches faster. The noise
+  depends on the root, so the same activations in another leaf size are
+  multiplied again from the start.
 - It declares the checkpoint's bf16 matrices, quantized with upstream's own
   code and fused as vLLM fuses them.
 
 ## Evidence
 
 - `tests/test_check.py`, under lines 5 and 6: a B200's tile, another noise
-  rank, leaf size or tile size, and a mixture-of-experts tile are refused.
+  rank, leaf size of `B` or tile size, and a mixture-of-experts tile are
+  refused. Each leaf size of `A` earns the same credit, and an opening that
+  names another than its tree has is refused.
 - `tests/test_quantized_matrix.py`: roots, trees and opened rows equal
   upstream's, for shapes that end inside a leaf and shapes that don't.
 - On an H100 on 2026-12-03, Llama 3.1 8B, Qwen 2.5 7B and Mistral 7B v0.3 ran
