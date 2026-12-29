@@ -8,16 +8,16 @@ decision record.
 
 - [ ] **Add the GPU's committer.** The GPU writes every tile's hash
   (`patches/0009`), and a script outside this repository commits to them and
-  opens the picks. It has to speak this version's calls, commit under every
-  activations key in time, and leave out repeated multiplications.
+  opens the picks. It has to read the buffers that each layer now keeps, speak
+  this version's calls, commit under every activations key in time, and leave
+  out repeated multiplications.
 
 - [ ] **Run the protocol on a GPU, on the final code.**
   [docs/testing.md](docs/testing.md) lists what the session should cover.
 
-- [ ] **Refresh the activations key in replayed graphs.** With `patches/0010`,
-  vLLM's graphs read the key from the GPU's memory, and only upstream's Python
-  code writes it there. A server that replays every multiplication could keep
-  an old key. The committer could write the new key at each interval.
+- [ ] **Measure the noise's cost at the new pin.** The README's figures are of
+  upstream's plugin of 2026-11-30. It has since moved its kernels into vLLM's
+  graphs, as our patches did, so its own overhead has changed.
 
 - [ ] **Decide what an honest rounding difference costs.** The GPU's kernels
   and upstream's library can round a noise value differently
@@ -76,12 +76,14 @@ decision record.
   the H100's format alone. An H200 has the same architecture, and whether its
   tiles recompute is unchecked. A B200 has a format of its own.
 
-- [ ] **Prove mixture-of-experts layers.** The fp8 plugin adds noise only to
-  the first of an expert layer's two multiplications, and its tiles carry a
-  routing witness. The verifier refuses them. Supporting them means putting
-  which tokens went to which expert in the commitment, checking that the
-  declared model's router chose them, declaring the stacked expert matrix, and
-  crediting each expert's tiles.
+- [ ] **Prove mixture-of-experts layers.** On a B200 or a B300, the fp8 plugin
+  adds noise to the first of an expert layer's two multiplications in prefill,
+  and in generation to rows of zeros that it appends to the batch. Its tiles
+  carry a routing witness, and the verifier refuses them. Supporting them means
+  writing the tiles' hashes in the kernel for those GPUs, proving the rows of
+  real requests in generation too, putting which tokens went to which expert in
+  the commitment, checking that the declared model's router chose them,
+  declaring the stacked expert matrix, and crediting each expert's tiles.
 
 - [ ] **Let anyone check a transcript without the weights or activations.** The
   verifier needs the declared weights, and an opening shows it four rows of

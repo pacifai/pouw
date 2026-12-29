@@ -75,9 +75,9 @@ checks it later ([record 0011](docs/decisions/0011-transcripts.md)).
 - **On a CPU:** the whole protocol, with a slow honest prover. The
   [tests](docs/testing.md) run every row of the table above against it.
 - **On a GPU:** patches to the plugin write every tile's hash, at small batch
-  sizes and in vLLM's default mode. The script that commits to those hashes
-  and opens the picks ran for the results below and is not in this repository
-  yet.
+  sizes too. The script that commits to those hashes and opens the picks ran
+  for the results below and is not in this repository yet. The plugin has
+  since moved to a newer upstream version, which hasn't run on a GPU here.
 
 ## Coverage and limits
 
@@ -87,9 +87,13 @@ noise and earn no credit:
 
 - The output layer (`lm_head`), which vLLM builds as an embedding layer.
 - Attention, which multiplies activations by each other and uses no weights.
-- Mixture-of-experts layers.
-- Batches under the plugin's minimum, 1,024 rows by default and 4 at the
-  least, because a tile takes 4 rows.
+- Mixture-of-experts layers. Upstream's plugin adds noise to part of them on
+  newer GPUs, and pouw doesn't verify it.
+- Batches outside the plugin's limits, 2,048 to 4,096 rows by default. A patch
+  sets them, down to 4 rows, because a tile takes 4.
+- Forward passes that vLLM runs outside its CUDA graphs. It records graphs for
+  up to 512 rows on an H100 unless told otherwise, so with every default a
+  dense model runs without noise. `scripts/serve.sh` sets both limits.
 
 Other limits:
 
@@ -165,9 +169,15 @@ verifier declares each shard in place of the whole matrix
 ## Results
 
 Measured on rented NVIDIA H100s on 2026-12-21 and 2026-12-22, serving
-`unsloth/Meta-Llama-3.1-8B-Instruct` with the plugin patched by `0008` to
-`0010`. The plugin ran with a minimum batch of 4 rows and batch sizes from
-64 rows up; at its defaults, batches under 1,024 rows run without noise. The
+`unsloth/Meta-Llama-3.1-8B-Instruct`. **Every figure is of upstream's plugin of
+2026-11-30**, commit
+[`9785d90b`](https://github.com/pearl-research-labs/pearl/commit/9785d90bd4d98a52b804d4438328bff6d6ebfc1d),
+with the patches that pouw had for it
+([commit `db952d7`](https://github.com/pacifai/pouw/tree/db952d7/patches)). Upstream rebuilt the
+plugin in December, so the figures say nothing about its speed today.
+
+The plugin ran with a minimum batch of 4 rows and batch sizes from 64 rows
+up; at its defaults then, batches under 1,024 rows ran without noise. The
 commitments used the default proven share, and a longer maximum key age than
 the default, because the session's script committed minutes after each key was
 issued. Most loads ran once or twice, and numbers are comparable only within
@@ -197,11 +207,14 @@ mode.
 ![Noise overhead per layer](docs/figures/noise-overhead.png)
 
 The time of one layer's four noisy multiplications against plain ones on the
-same fp8 weights, run outside vLLM. Upstream's plugin, "Original plugin" in
-the figure, starts each of a multiplication's four kernels from Python, a
-fixed delay that made a layer 14 times as slow as plain at 64 rows. `0008`
-records the kernels in a CUDA graph and replays them, which took 3.5 times
-as long as plain. At 8,192 rows the two took 1.4 and 1.3 times as long.
+same fp8 weights, run outside vLLM. "Original plugin" is upstream's of
+2026-11-30, which started each of a multiplication's four kernels from
+Python, a fixed delay that made a layer 14 times as slow as plain at 64 rows.
+It added no noise below 1,024 rows by itself, so that point is one that
+pouw's settings asked for. Recording the kernels in a CUDA graph and replaying
+them took 3.5 times as long as plain. At 8,192 rows the two took 1.4 and 1.3
+times as long. Upstream's plugin now records them in vLLM's graphs itself, and
+its overhead hasn't been measured here.
 
 ![Verifier cost by proven share](docs/figures/verifier-cost.png)
 
