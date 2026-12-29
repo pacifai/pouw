@@ -1,0 +1,24 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/graphs.py b/miner/vllm-miner/src/vllm_miner/mining/graphs.py
+index 70004c07..7ba38cfd 100644
+--- a/miner/vllm-miner/src/vllm_miner/mining/graphs.py
++++ b/miner/vllm-miner/src/vllm_miner/mining/graphs.py
+@@ -7,6 +7,7 @@ hits into the device's ``MoeFreezeSlot`` instead. The per-step completion
+ """
+ 
+ import contextlib
++import os
+ import re
+ import threading
+ from collections.abc import Callable, Iterator
+@@ -39,8 +40,9 @@ MOE_MAX_BUCKET = 512
+ MOE_ROWS_MIN_TOKENS = 8192
+ MOE_ROWS_MAX_BUCKET = 32768
+ # Dense layers (o_proj) mine only in prefill-size captures; decode graphs serve them from B'.
+-DENSE_MIN_TOKENS = 2048
+-DENSE_MAX_BUCKET = 4096
++# MINER_DENSE_MIN_ROWS and MINER_DENSE_MAX_ROWS widen that, to generation's small batches too.
++DENSE_MIN_TOKENS = int(os.environ.get("MINER_DENSE_MIN_ROWS", "2048"))
++DENSE_MAX_BUCKET = int(os.environ.get("MINER_DENSE_MAX_ROWS", "4096"))
+ # The MTP layer's floor; above MOE_MAX_BUCKET, so the drafter never mines at decode.
+ MTP_MIN_TOKENS = 1024
+ # Per-step graph completions in flight.

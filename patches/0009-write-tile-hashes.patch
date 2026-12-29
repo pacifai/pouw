@@ -1,27 +1,26 @@
 diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
-index 221deb61..3a0fcb95 100644
+index 221deb61..4785d1e9 100644
 --- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
 +++ b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
-@@ -1,5 +1,6 @@
- """Functional host launch for fused GEMM, lottery, peel, and unscale."""
- 
-+import os
- from dataclasses import dataclass
- 
- import cutlass.cute as cute
-@@ -343,6 +344,11 @@ def _payload_views(
-     )
+@@ -267,8 +267,16 @@ def validate_mixed_gemm_config(
+         )
  
  
-+_WRITE_TILE_HASHES = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
-+# A launch without a buffer of its own still stores every tile's hash, so it gets one to write to.
-+_scratch_digests: dict = {}
-+
-+
- def mixed_gemm(
-     a_prime: torch.Tensor,
-     b_prime: torch.Tensor,
-@@ -361,6 +367,7 @@ def mixed_gemm(
+-def _fused_kernel(arch: Arch, config: MixedGemmConfig, *, snapshot_payload: bool):
++def _fused_kernel(
++    arch: Arch, config: MixedGemmConfig, *, snapshot_payload: bool, write_digests: bool = False
++):
+     """The family's fused kernel for ``config``."""
++    if write_digests:
++        if arch is Arch.SM100:
++            raise ValueError("the SM100 kernel can't write every tile's hash")
++        kernel = _fused_kernel(arch, config, snapshot_payload=snapshot_payload)
++        kernel.write_digests = True
++        return kernel
+     tile_kwargs = {
+         "tile_m": config.tile_m,
+         "tile_n": config.tile_n,
+@@ -361,9 +369,13 @@ def mixed_gemm(
      config: MixedGemmConfig | None = None,
      layer_id: int = 0,
      record_hits: bool = True,
@@ -29,24 +28,29 @@ index 221deb61..3a0fcb95 100644
  ) -> None:
      """Launch fused GEMM into caller-owned outputs.
  
-@@ -476,6 +483,16 @@ def mixed_gemm(
++    With ``digests``, 32 bytes per lottery tile, row by row, the launch stores every
++    tile's hash there and publishes no hit.
++
+     ``hit_signal`` is the process-wide persistent hit signal (``pearl_gemm.
+     pow.HitSignal``), the kernel's only channel for reporting a lottery hit:
+     the first winner claims its latch, snapshots the proof-facing planes
+@@ -476,6 +488,15 @@ def mixed_gemm(
          device=device,
          alignment=16,
      )
-+    if _WRITE_TILE_HASHES:
-+        tile_hash_bytes = (m // config.ltile_rows) * (n // config.ltile_cols) * 32
-+        if digests is None:
-+            digests = _scratch_digests.get((device, m, n))
-+            if digests is None:
-+                digests = _scratch_digests[device, m, n] = torch.empty(tile_hash_bytes, dtype=torch.uint8, device=device)
-+        if digests.dtype != torch.uint8 or digests.device != device or digests.numel() != tile_hash_bytes:
-+            raise ValueError("digests holds 32 bytes per tile, on the launch's device")
-+    elif digests is not None:
-+        raise ValueError("digests needs MINER_WRITE_TILE_HASHES=1")
++    if digests is not None:
++        require_tensor(
++            "digests",
++            digests,
++            dtype=torch.uint8,
++            shape=((m // config.ltile_rows) * (n // config.ltile_cols) * 32,),
++            device=device,
++            alignment=16,
++        )
      payload_views = _payload_views(hit_signal, a_codes, a_scales, m, k)
      snapshot_payload = payload_views[0] is not None
  
-@@ -491,7 +508,7 @@ def mixed_gemm(
+@@ -491,7 +512,7 @@ def mixed_gemm(
          pow_key.view(torch.uint32),
          threshold.view(torch.uint32),
          out,
@@ -55,7 +59,7 @@ index 221deb61..3a0fcb95 100644
          hit_signal.lock,
          commitment_hash_b.view(torch.uint32),
          *payload_views,
-@@ -506,6 +523,7 @@ def mixed_gemm(
+@@ -506,11 +527,17 @@ def mixed_gemm(
          k,
          config,
          snapshot_payload,
@@ -63,28 +67,31 @@ index 221deb61..3a0fcb95 100644
      )
  
      def compile_variant():
+         return cute.compile(
+-            _fused_kernel(arch, config, snapshot_payload=snapshot_payload),
++            _fused_kernel(
++                arch,
++                config,
++                snapshot_payload=snapshot_payload,
++                write_digests=digests is not None,
++            ),
+             *args,
+             Int32(layer_id),
+             Int32(record_hits),
 diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py
-index eb3f66f9..2b073c5a 100644
+index eb3f66f9..d67ad845 100644
 --- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py
 +++ b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel_register_acc.py
-@@ -34,6 +34,7 @@ identity on a dense tile, so the dense trace is unchanged.
- """
+@@ -123,6 +123,8 @@ class _RegisterAccFusedGemm(_HitPublishMixin):
+     # The grouped (MoE) subclass flips both; see the module docstring.
+     grouped = False
+     scheduler_cls = TileScheduler
++    # Set by the host: store every tile's hash where the hit record would go, and publish no hit.
++    write_digests = False
  
- import enum
-+import os
- from functools import partial
- from typing import NamedTuple
- 
-@@ -62,6 +63,8 @@ from quack.tile_scheduler import (
- from ..tensor_hash_plus_stats._blake3_ops import SINGLE_BLOCK_KEYED_FLAGS, compress
- from ._lottery import _SEXT_PAD, LANES, R2, _fold_word, _HitPublishMixin, _quad_transpose
- 
-+_WRITE_TILE_HASHES = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
-+
- LTILE_ROWS = 4  # the only register-accumulator lottery tile row count
- WG_THREADS = 128
- # sExt capacity, in lottery messages per consumer warpgroup: each
-@@ -236,25 +239,31 @@ class _RegisterAccFusedGemm(_HitPublishMixin):
+     # Quack's stage-count hook requires the full signature; this epilogue
+     # only needs its fused shared-memory byte count.
+@@ -236,25 +238,31 @@ class _RegisterAccFusedGemm(_HitPublishMixin):
                  64,
                  SINGLE_BLOCK_KEYED_FLAGS,
              )
@@ -107,7 +114,7 @@ index eb3f66f9..2b073c5a 100644
 -                local_hit,
 -                hit_group,
 -            )
-+            if const_expr(_WRITE_TILE_HASHES):
++            if const_expr(self.write_digests):
 +                if in_bounds & is_message:
 +                    offset = (tile_row * (self.problem_n // self.ltile_cols) + tile_column) * 8
 +                    for i in cutlass.range_constexpr(8):
@@ -135,32 +142,177 @@ index eb3f66f9..2b073c5a 100644
          cute.arch.barrier_arrive(
              barrier_id=int(_NamedBarrier.LOTTERY_BUFFER_FREE_WG0) + warp_group_idx,
              number_of_threads=WG_THREADS + cute.arch.WARP_SIZE,
-diff --git a/miner/vllm-miner/src/vllm_miner/pipeline.py b/miner/vllm-miner/src/vllm_miner/pipeline.py
-index bbc3dfd9..fb02c31e 100644
---- a/miner/vllm-miner/src/vllm_miner/pipeline.py
-+++ b/miner/vllm-miner/src/vllm_miner/pipeline.py
-@@ -961,6 +961,7 @@ def warmup_layer_variants(state: LayerState) -> bool:
- 
- _GRAPH_REPLAY = os.environ.get("MINER_GRAPH_REPLAY") == "1"
- _GRAPH_STATS = os.environ.get("MINER_GRAPH_STATS")
-+_WRITE_TILE_HASHES = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
- _stage_buffers: dict = {}
- _graphs: dict = {}
- _graph_counts = {"recorded": 0, "record_failed": 0, "replayed": 0, "launched": 0}
-@@ -1006,6 +1007,8 @@ class _StageBuffers:
-         self.a_prime = zeros((m, k), torch.float8_e4m3fn)
-         self.a_peel = zeros((m, 2 * R), torch.bfloat16)
-         self.c = zeros((m, n), torch.bfloat16)
-+        # One 32-byte hash per 4 x 64 tile of the output, row by row.
-+        self.digests = zeros((m // 4) * (n // 64) * 32, torch.uint8) if _WRITE_TILE_HASHES else None
- 
- 
- def _shared_stage_buffers(buffers: LayerBuffers, config: "MiningConfiguration", m: int) -> _StageBuffers:
-@@ -1048,6 +1051,7 @@ def _run_stages(
-         s.a_prime, buffers.b_prime, s.a_peel, buffers.b_peel, s.alpha_a, buffers.inv_alpha_b,
-         s.a_keys[64:96], buffers.threshold_dev, s.c, hit_signal, s.codes, s.scales,
-         buffers.seed_b_dev, config=gemm_cfg, layer_id=layer_id, record_hits=record_hits,
-+        digests=s.digests,
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/kept_launch.py b/miner/vllm-miner/src/vllm_miner/mining/kept_launch.py
+new file mode 100644
+index 00000000..db421430
+--- /dev/null
++++ b/miner/vllm-miner/src/vllm_miner/mining/kept_launch.py
+@@ -0,0 +1,72 @@
++"""The newest captured launch of each dense layer, kept for commitments: its committed planes,
++their Merkle roots and every tile's hash.
++
++A captured launch's own tensors live in vLLM's graph pool, where the next layer's launch
++reuses them. ``MINER_WRITE_TILE_HASHES=1`` gives each layer buffers of its own, allocated at
++load, before vLLM sizes the KV cache. One graph replays per step, so a layer's graphs share
++them. Read them after the step's replay and before the next one.
++"""
++
++import os
++from dataclasses import dataclass
++from typing import TYPE_CHECKING
++
++import torch
++
++from . import graphs
++from .lottery import select_tile
++
++if TYPE_CHECKING:
++    from ..layer_state import LayerState
++
++ENABLED = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
++_HASH_BYTES = 32
++_kept: dict[int, "KeptLaunch"] = {}
++
++
++@dataclass(frozen=True)
++class KeptLaunch:
++    codes: torch.Tensor  # (m, k) int8
++    scales: torch.Tensor  # (m, k/8) bfloat16
++    root_codes: torch.Tensor  # (32,) uint8
++    root_scales: torch.Tensor  # (32,) uint8
++    digests: torch.Tensor  # 32 bytes per tile of the (m, n) output, row by row
++
++    def rows(self, m: int) -> "KeptLaunch":
++        """The buffers of a launch of ``m`` rows: the start of each."""
++        hashes = self.digests.numel() // self.codes.shape[0] * m
++        return KeptLaunch(
++            self.codes[:m],
++            self.scales[:m],
++            self.root_codes,
++            self.root_scales,
++            self.digests[:hashes],
++        )
++
++
++def allocate(state: "LayerState") -> None:
++    """Allocate ``state``'s buffers for its largest captured launch."""
++    buckets = graphs.layer_buckets(state)
++    if not ENABLED or state.experts or not buckets:
++        return
++    tile = select_tile(state.n, state.k, device=state.committed_device)
++    assert tile is not None
++    m, device = max(buckets), state.weight.device
++    with torch.inference_mode(False):
++        _kept[state.layer_id] = KeptLaunch(
++            codes=torch.zeros(m, state.k, dtype=torch.int8, device=device),
++            scales=torch.zeros(m, state.k // 8, dtype=torch.bfloat16, device=device),
++            root_codes=torch.zeros(_HASH_BYTES, dtype=torch.uint8, device=device),
++            root_scales=torch.zeros(_HASH_BYTES, dtype=torch.uint8, device=device),
++            digests=torch.zeros(
++                (m // tile.rows) * (state.n // tile.cols) * _HASH_BYTES,
++                dtype=torch.uint8,
++                device=device,
++            ),
++        )
++
++
++def kept_launch(state: "LayerState", m: int) -> KeptLaunch | None:
++    """Where an ``m``-row launch of ``state`` leaves what a commitment needs, or None."""
++    kept = _kept.get(state.layer_id)
++    return None if kept is None else kept.rows(m)
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/pipeline.py b/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
+index b6ca478e..7390901d 100644
+--- a/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
++++ b/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
+@@ -39,6 +39,7 @@ from .gate import (
+     register_mining_completion,
+     report_device_oom,
+ )
++from .kept_launch import KeptLaunch, kept_launch
+ from .lottery import (
+     LotteryTileSpec,
+     activation_commit_leaf,
+@@ -348,16 +349,19 @@ def _launch_stages(
+     a_leaf: int | None = None,
+     m: int | None = None,
+     swiglu: bool = False,
++    keep: KeptLaunch | None = None,
+ ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, MoeOutput]:
+     """Launch the four stages without host synchronization; return (codes, scales, a_keys, c).
+     ``a`` is the BF16 activation or its committed planes, zero-padded to ``m`` rows (default:
+     ``a``'s); ``a_leaf`` overrides the committed A-tree leaf (the decode leaves take the
+-    single-launch commit kernel); MoE ``swiglu`` fuses the activation into the output."""
++    single-launch commit kernel); MoE ``swiglu`` fuses the activation into the output. A dense
++    launch with ``keep`` leaves its planes, roots and tile hashes there, and publishes no hit."""
+     from pearl_gemm import (
+         R,
+         mixed_gemm,
+         noisy_quant,
+         noisy_quant_workspace_shapes,
++        pre_quant,
+         tensor_hash_decode_commit_leaf,
+         tensor_hash_plus_stats,
+         tensor_hash_workspace_bytes,
+@@ -378,10 +382,16 @@ def _launch_stages(
+         device_config_name(device), m, lottery_n, k, device=config.device, a_leaf=a_leaf
      )
  
++    if keep is not None:
++        pre_quant(a, keep.codes, keep.scales, config=prequant_cfg)
++        a = PlanesInput(keep.codes, keep.scales)
+     codes, scales = _prepare_planes(a, m, k, device, prequant_cfg)
  
+-    root_codes = torch.zeros(32, dtype=torch.uint8, device=device)
+-    root_scales = torch.zeros(32, dtype=torch.uint8, device=device)
++    if keep is None:
++        root_codes = torch.zeros(32, dtype=torch.uint8, device=device)
++        root_scales = torch.zeros(32, dtype=torch.uint8, device=device)
++    else:
++        root_codes, root_scales = keep.root_codes.zero_(), keep.root_scales.zero_()
+     roots = torch.zeros(
+         tensor_hash_workspace_bytes(m, k, commit_cfg), dtype=torch.uint8, device=device
+     )
+@@ -472,6 +482,7 @@ def _launch_stages(
+         config=gemm_cfg,
+         layer_id=layer_id,
+         record_hits=record_hits,
++        digests=None if keep is None else keep.digests,
+     )
+     return codes, scales, a_keys, c
+ 
+@@ -598,6 +609,7 @@ def mine_launch_captured(
+         layer_id=state.layer_id,
+         record_hits=True,
+         a_leaf=activation_commit_leaf(m_bucket, state.k, state.weight.device),
++        keep=kept_launch(state, m_bucket),
+     )
+     if bias is not None:
+         c[:m_tokens].add_(bias)
+@@ -909,6 +921,7 @@ def warmup_layer_variants(state: LayerState) -> bool:
+                 routing=routing,
+                 a_leaf=leaf,
+                 swiglu=state.swiglu,
++                keep=kept_launch(state, m_bucket),
+             )
+         except torch.cuda.OutOfMemoryError:
+             raise
+diff --git a/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py b/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
+index 5e7b3f6d..5c9b128f 100644
+--- a/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
++++ b/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
+@@ -29,6 +29,7 @@ from ..layer_state import (
+     unregister_state,
+ )
+ from ..mining import graphs
++from ..mining.kept_launch import allocate
+ from ..settings import is_layer_ignored, pinned_regeneration, runtime_settings
+ from .upcast import UpcastBudgetError, reconstruct_bf16
+ 
+@@ -212,6 +213,7 @@ class PearlLinearMethod(UnquantizedLinearMethod):
+                 plane_source=self._plane_source(layer, n, k),
+                 serve_from_published_weights=graphs.enabled(),
+             )
++            allocate(state)
+             try:
+                 state.plane_aliases = [
+                     _replace_parameter(layer, "weight", state.weight),

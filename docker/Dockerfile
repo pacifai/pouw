@@ -27,7 +27,7 @@ COPY pyproject.toml /work/pyproject.toml
 # Upstream's packages require PyTorch, which here needs only its CPU build.
 # --no-sources keeps uv from following upstream's workspace to its CUDA build
 # and to the source trees of the two wheels built above.
-RUN uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch==2.13.*" \
+RUN uv pip install --system --index-url https://download.pytorch.org/whl/cpu "torch==2.14.*" \
  && uv pip install --system --no-sources /wheels/*.whl \
       /opt/upstream/miner/miner-utils /opt/upstream/miner/pearl-gateway /opt/upstream/miner/miner-base \
       -r pyproject.toml --group dev
