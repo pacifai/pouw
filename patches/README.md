@@ -39,6 +39,10 @@ any noise. `scripts/serve.sh` sets both.
 weights, and the noise is then removed. Upstream keeps no plain copy of the
 weights unless `MINER_NO_MINING=true`.
 
+**Leaf sizes.** Upstream hashes the activations of batches under about 2^25
+values in leaves of 128, 256 or 512 bytes. The verifier takes any of them
+([record 0007](../docs/decisions/0007-one-tile-format.md)).
+
 **What `0009` keeps.** One set of buffers for each dense layer, about 10 GB for
 Llama 3.1 8B at 8,192 rows. The next forward pass overwrites them, so a
 committer copies them in between. The keys they were computed under are those

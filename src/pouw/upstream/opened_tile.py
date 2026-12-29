@@ -8,7 +8,7 @@ sides' noise and recomputes the tile's hash, bit for bit as the GPU does.
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Callable, TypeVar
 
@@ -19,11 +19,13 @@ from miner_base.protocol import MiningConfiguration, commitment_keys
 from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hash_v4
 
 from .keys import ActivationsKey, Keys, WeightsKey
-from .quantized_matrix import QuantizedMatrix
+from .quantized_matrix import LEAF_BYTES, QuantizedMatrix
 from .weight_tree import OpenedPlane, WeightTree
 
 T = TypeVar("T")
 LENGTH_BYTES = 8
+# The leaf sizes of upstream's Merkle trees, in bytes, by the name an opened tile gives them.
+LEAF_SIZES = {str(getattr(HashId, f"Blake3Chunk{size}")): size for size in (128, 256, 512, 1024)}
 
 
 class GpuType(StrEnum):
@@ -53,20 +55,26 @@ class TileFormat:
     tile: TileShape
     noise_rank: int
     quantization: str
-    # Leaf sizes of A's and of B's Merkle trees.
-    merkle_leaves: tuple[str, str]
+    # Leaf sizes of B's and of A's Merkle trees, in bytes.
+    weights_leaf: int
+    activations_leaf: int
+
+    # What the verifier fixes. The plugin picks A's leaf size by the size of the batch, and any is as good: it
+    # changes the paths that an opening shows, and not the work of the tile.
+    FIXED = ("gpu_type", "tile", "noise_rank", "quantization", "weights_leaf")
 
     def differences(self, other: TileFormat) -> list[str]:
-        return [f.name for f in fields(self) if getattr(self, f.name) != getattr(other, f.name)]
+        return [name for name in self.FIXED if getattr(self, name) != getattr(other, name)]
 
 
-# What upstream's plugin computes on an H100.
+# What upstream's plugin computes on an H100, for its largest batches.
 GPU_FORMAT = TileFormat(
     gpu_type=GpuType.H100,
     tile=TileShape(rows=4, cols=64),
     noise_rank=32,
     quantization=str(Quant.Fp8E4M3Prequant),
-    merkle_leaves=(str(HashId.Blake3Chunk1024), str(HashId.Blake3Chunk1024)),
+    weights_leaf=LEAF_BYTES,
+    activations_leaf=1024,
 )
 GPU_TILE = GPU_FORMAT.tile
 
@@ -152,14 +160,16 @@ class OpenedTile:
             tile=TileShape(a.tile_size, b.tile_size),
             noise_rank=common.r,
             quantization=str(common.quant),
-            merkle_leaves=(str(a.hash_id), str(b.hash_id)),
+            weights_leaf=LEAF_SIZES[str(b.hash_id)],
+            activations_leaf=LEAF_SIZES[str(a.hash_id)],
         )
 
     @property
     def is_padding(self) -> bool:
         """Whether every opened row of A is all zeros, as the plugin fills a batch up to its fixed number of rows."""
         _, (a_codes, *_), _ = self._split(self.plain.to_base64())
-        return not any(any(a_codes.row(row, self.plain.common.k)) for row in a_codes.rows)
+        k, leaf = self.plain.common.k, self.format.activations_leaf
+        return not any(any(a_codes.row(row, k, leaf)) for row in a_codes.rows)
 
     def recompute_hash(self, key: ActivationsKey) -> bytes | None:
         """The tile's hash, with both sides' noise rebuilt, or None if the filter ignores the tile as easy to compute.
@@ -206,6 +216,8 @@ class NoisyProduct:
             rank=format.noise_rank,
             tile_rows=format.tile.rows,
             tile_cols=format.tile.cols,
+            chunk_size=format.weights_leaf,
+            a_chunk_size=format.activations_leaf,
         )
         key_a, key_b = commitment_keys(self.activations_key.raw, self.weights_key.raw)
         self._a_tree = PrebuiltCommitment(commit_planes(self._a, key_a, self._config.a_hash_id), key_a)

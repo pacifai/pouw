@@ -73,11 +73,11 @@ class OpenedPlane:
             leaves + numbers(self.leaf_indices) + number(self.total_leaves) + self.root + siblings + numbers(self.rows)
         )
 
-    def row(self, index: int, row_bytes: int) -> bytes:
+    def row(self, index: int, row_bytes: int, leaf_bytes: int) -> bytes:
         """One opened row. A leaf can hold parts of several rows."""
         leaves, start = dict(zip(self.leaf_indices, self.leaves)), index * row_bytes
-        first, last = start // LEAF_BYTES, (start + row_bytes - 1) // LEAF_BYTES
-        return b"".join(leaves[i] for i in range(first, last + 1))[start - first * LEAF_BYTES :][:row_bytes]
+        first, last = start // leaf_bytes, (start + row_bytes - 1) // leaf_bytes
+        return b"".join(leaves[i] for i in range(first, last + 1))[start - first * leaf_bytes :][:row_bytes]
 
     def without_leaves(self) -> OpenedPlane:
         return replace(self, leaves=(), leaf_indices=(), siblings=())
