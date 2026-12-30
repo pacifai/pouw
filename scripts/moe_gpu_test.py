@@ -10,8 +10,13 @@ It serves prompts that fill a forward pass of 8,192 tokens, from which the
 plugin adds noise to the experts. For the expert layers of the first, a middle
 and the last layer, it compares what the GPU left behind with the CPU: the
 stacked weights, the Merkle roots of the activations and of the routing, and
-the hashes of some tiles. Then it opens a commitment to those layers' tiles
-to pouw's verifier. The last line says PASSED or FAILED.
+the hashes of some tiles. It also checks every choice of an expert with the
+declared router, as the verifier does for the tiles it opens. Then it opens a
+commitment to those layers' tiles to pouw's verifier. The last line says PASSED
+or FAILED.
+
+A few honest tiles can have another hash, where the GPU and upstream's library
+round a row's norm to different steps. Those are counted, and fail nothing.
 
 A model of your own has to fit on one GPU, with 1.25 bytes more for each
 weight of its experts. The plugin takes at most 64 experts on a GPU, and only
@@ -32,6 +37,10 @@ from pathlib import Path
 ROWS = 8192
 PROMPT = 1024
 PICKS, TILES_EACH = 60, 40
+# Rows per expert that went elsewhere, to see how many of them the router check would let pass for it.
+OTHER_ROWS = 200
+# How close to the middle of two steps a norm has to be for the GPU to round it another way.
+ROUNDING = 2**-16
 W_INTERVAL_S = 300
 HEADS, KEY_VALUE_HEADS, HEAD_SIZE = 16, 4, 128
 # The small model, in the smallest shape that the plugin adds noise to.
@@ -134,9 +143,9 @@ def to_fp8(weights):
     return codes, scales
 
 
-def vocabulary_of(model):
+def configured(model, name):
     config = json.loads((model / "config.json").read_text())
-    return config.get("text_config", config)["vocab_size"]
+    return config.get("text_config", config)[name]
 
 
 def expert_layers(model):
@@ -159,12 +168,12 @@ def weight_files(model):
         return dict.fromkeys(f.keys(), model / "model.safetensors")
 
 
-def declared_experts(model, layers, power_of_two_scales):
-    """The stacked experts of these layers, as the verifier declares them."""
+def declared_experts(model, layers, power_of_two_scales, experts_per_row):
+    """The stacked experts of these layers and their routers, as the verifier declares them."""
     from safetensors import safe_open
 
     from pouw.setup.block_fp8 import decode
-    from pouw.setup.declared_weights import BLOCK_SCALES, EXPERT_PART, DeclaredWeights
+    from pouw.setup.declared_weights import BLOCK_SCALES, EXPERT_PART, ROUTER, DeclaredWeights
 
     files, tensors = weight_files(model), {}
 
@@ -173,14 +182,56 @@ def declared_experts(model, layers, power_of_two_scales):
             return f.get_tensor(name)
 
     for name in files:
-        if EXPERT_PART.match(name) and int(name.split(".")[2]) in layers:
+        if (EXPERT_PART.match(name) or ROUTER.match(name)) and int(name.split(".")[2]) in layers:
             tensors[name] = read(name)
             if name + BLOCK_SCALES in files:
                 tensors[name] = decode(tensors[name], read(name + BLOCK_SCALES), power_of_two_scales)
-    return DeclaredWeights.quantize(tensors)
+    return DeclaredWeights.quantize(tensors, experts_per_row=experts_per_row)
 
 
-def check_layer(name, matrix, keys, key_age, kept, leaf):
+def check_router(name, router, rows, routing):
+    """Whether the declared router chooses each expert that the GPU sent a row to, as far as 8 bits can tell."""
+    import numpy as np
+
+    from pouw.setup.router import TOLERANCE
+    from pouw.upstream import QuantizedMatrix
+
+    def behind(expert, some):
+        return router.behind(QuantizedMatrix(rows.codes[some], rows.scales[some]), expert)
+
+    everyone = range(rows.shape[0])
+    others = [sorted(set(everyone) - set(chosen)) for chosen in routing]
+    others = [random.sample(rest, min(OTHER_ROWS, len(rest))) for rest in others]
+    own, elsewhere = (
+        np.concatenate([behind(expert, some) for expert, some in enumerate(lists) if some])
+        for lists in (routing, others)
+    )
+    print(
+        f"   {name}: {len(own)} choices of an expert, {(own > 0).sum()} others in 8 bits, the farthest by"
+        f" {own.max():.2f} of the {TOLERANCE:.0f} allowed; {(elsewhere <= TOLERANCE).mean():.2%} of other experts"
+        " would pass",
+        flush=True,
+    )
+    refused = int((own > TOLERANCE).sum())
+    return [f"{name}: the router check refuses {refused} of {len(own)} choices"] if refused else []
+
+
+def rounds_either_way(opened, matrix):
+    """Whether the norm of a row in this tile is about halfway between two of the steps that it is rounded to."""
+    import numpy as np
+
+    from pouw.upstream import QuantizedMatrix
+
+    cols = opened.rows[1]
+    for rows in (opened.activations, QuantizedMatrix(matrix.codes[cols], matrix.scales[cols])):
+        # In units of a bf16 value's last place, from 128 to 256. It is rounded to bf16, and then to a multiple of 4.
+        norms = np.frexp(np.sqrt((rows.values() ** 2).mean(axis=1)))[0] * 256
+        if (np.abs((norms + 0.5) % 4 - 2) < ROUNDING * norms).any():
+            return True
+    return False
+
+
+def check_layer(name, matrix, router, keys, key_age, kept, leaf):
     """The layer's multiplication again on the CPU, the GPU's tile hashes, and what differs between the two."""
     import numpy as np
     import torch
@@ -192,15 +243,16 @@ def check_layer(name, matrix, keys, key_age, kept, leaf):
     table = kept.tokens.cpu().tolist()
     routing = [table[start:end] for start, end in zip(starts, starts[1:])]
     scales = kept.scales.cpu().view(torch.int16).numpy().view(np.uint16)
+    rows = QuantizedMatrix(kept.codes.cpu().numpy(), scales)
     product = NoisyProduct(
         keys,
-        QuantizedMatrix(kept.codes.cpu().numpy(), scales),
+        rows,
         matrix,
         replace(EXPERT_FORMAT, activations_leaf=leaf),
         key_age,
         routing,
     )
-    problems = []
+    problems = check_router(name, router, rows, routing)
     if (bytes(kept.root_codes.cpu().numpy()), bytes(kept.root_scales.cpu().numpy())) != product.a_roots:
         problems.append(f"{name}: the GPU's Merkle roots of the activations differ")
     if bytes(kept.commitments[:32].cpu().numpy()) != product.routing.root:
@@ -211,12 +263,20 @@ def check_layer(name, matrix, keys, key_age, kept, leaf):
     if len(own) != claim.tiles:
         return claim, product, own, [*problems, f"{name}: {len(own)} hashes for {claim.tiles} tiles"]
     tiles = random.sample(range(claim.tiles), min(TILES_EACH, claim.tiles))
-    wrong = filtered = 0
+    wrong = filtered = rounded = 0
     for tile in tiles:
-        recomputed = product.open(*claim.corner(tile)).recompute_hash(keys.activations_key)
+        opened = product.open(*claim.corner(tile))
+        recomputed = opened.recompute_hash(keys.activations_key)
         filtered += recomputed is None
-        wrong += recomputed not in (None, own[tile])
-    print(f"   {name}: {len(tiles)} of {claim.tiles} tiles, {filtered} filtered, {wrong} with another hash", flush=True)
+        if recomputed not in (None, own[tile]):
+            either = rounds_either_way(opened, matrix)
+            rounded += either
+            wrong += not either
+    print(
+        f"   {name}: {len(tiles)} of {claim.tiles} tiles, {filtered} filtered, {wrong} with another hash,"
+        f" {rounded} more that rounding explains",
+        flush=True,
+    )
     if wrong:
         problems.append(f"{name}: {wrong} of {len(tiles)} tiles have another hash")
     return claim, product, own, problems
@@ -226,26 +286,32 @@ def check_commitment(verifier, keys, products, hashes):
     """One commitment to every tile of the layers, and the openings of the tiles that its hash picks."""
     from pouw.commitment import Commitment
     from pouw.merkle_tree import MerkleTree
+    from pouw.verifier.check import Check
 
     tree = MerkleTree(hashes)
     commitment = Commitment(keys.activations_key, tree.root, tuple(products))
     committed = verifier.commit({"keys": keys.message(), **commitment.to_dict()}, now=keys.issued_at + 1)
     if not committed.accepted:
         return [f"the verifier refused the commitment: {committed.reason}"]
-    problems, credit = [], None
+    problems, credit, rounded = [], None, 0
     for tile in commitment.picks(PICKS):
         claim, *corner = commitment.tile(tile)
+        opened = products[claim].open(*corner)
         opening = {
             "commitment": commitment.digest.hex(),
             "tile": tile,
-            "opened_tile": products[claim].open(*corner).encode(),
+            "opened_tile": opened.encode(),
             "tile_hash": hashes[tile].hex(),
             "path": [node.hex() for node in tree.path(tile)],
         }
         verdict = verifier.open(opening)
         credit = verdict.credit if verdict.credit is not None else credit
-        if not verdict.accepted:
+        if verdict.check == Check.TILE_HASH and rounds_either_way(opened, verifier.weights.matrices[verdict.matrix]):
+            rounded += 1
+        elif not verdict.accepted:
             problems.append(f"the verifier refused tile {tile} of {verdict.matrix}: {verdict.reason}")
+    if rounded:
+        print(f"   no credit, as the verifier here takes only its own rounding, which {rounded} picks differ from")
     if credit is not None:
         print(f"   the commitment earned {credit / commitment.work:.1%} of its work, at {PICKS} picks", flush=True)
     return problems
@@ -278,7 +344,9 @@ def check_pass(verifier, states, keys):
         key_age = [key.raw for key in keys.weights_keys].index(bytes(state.job_ctx.b_proof.ancestor_header))
         leaf = activation_commit_leaf(ROWS, state.k, state.weight.device)
         kept = kept_launch(state, ROWS)
-        claim, product, own, found = check_layer(name, matrix, keys, key_age, kept, leaf)
+        claim, product, own, found = check_layer(
+            name, matrix, verifier.weights.routers[name], keys, key_age, kept, leaf
+        )
         problems += found
         products[claim] = product
         hashes += own
@@ -306,7 +374,7 @@ def run(model, moe_backend, **options):
     from pouw.verifier.key_source import IssuedKeys
 
     layers = expert_layers(model)
-    weights = declared_experts(model, layers, moe_backend == "deep_gemm")
+    weights = declared_experts(model, layers, moe_backend == "deep_gemm", configured(model, "num_experts_per_tok"))
     print(f"declared {', '.join(weights.matrices)}", flush=True)
     sizes = [1, 8, 64, 512, 1024, 2048, 4096, ROWS]
     llm = LLM(
@@ -326,7 +394,7 @@ def run(model, moe_backend, **options):
     verifier = Verifier(IssuedKeys(issuer), weights, PICKS, max_key_age_s=60)
     states = {f"{state.layer_name}.gate_up_proj.weight": state for state in all_states()}
     manager = try_get_async_manager()
-    vocabulary, problems = vocabulary_of(model), []
+    vocabulary, problems = configured(model, "vocab_size"), []
     # The second jump replaces every weights key.
     for keys_are, later_s in (("the first keys", 0), ("a new activations key", 5), ("new keys", 5 * W_INTERVAL_S)):
         now += later_s

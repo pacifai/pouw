@@ -37,6 +37,8 @@ class Settings:
     tensor_parallel: int = 1
     # Whether the server multiplies an fp8 checkpoint with DeepGEMM's kernels on a B200, which change its weights.
     power_of_two_scales: bool = False
+    # How many experts a mixture-of-experts model's router sends each row of activations to.
+    experts_per_row: int = 8
 
     def __post_init__(self) -> None:
         for f in fields(self):

@@ -42,9 +42,8 @@ All of it ran against the CPU prover. No GPU has opened an expert's tile here.
 
 ## Consequences
 
-- The credit shows that the work was done, not that the model's router chose
-  the experts. A prover that sends rows to other experts does as much work and
-  earns as much.
+- The credit shows that the work was done. That the model's router chose the
+  experts is checked too, by [0017](0017-router-check.md).
 - Most of these models are published in fp8. The verifier turns such a
   checkpoint into bf16 as the plugin does, and `power_of_two_scales` has to say
   whether the server's kernels quantize it again first.

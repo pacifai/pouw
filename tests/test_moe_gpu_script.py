@@ -7,9 +7,10 @@ from itertools import accumulate
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
-from helpers import K, M, expert_weights, issue, new_verifier, random_routing
+from helpers import EXPERTS_PER_ROW, K, M, chosen_routing, expert_weights, issue, new_verifier, random_routing
 from safetensors.torch import save_file
 
 from pouw.commitment import Claim
@@ -48,7 +49,7 @@ def test_declares_the_experts_of_three_layers(script, tmp_path):
     tensors = _checkpoint(tmp_path, range(2, 7))
     layers = script.expert_layers(tmp_path)
     assert layers == [2, 4, 6]
-    declared = script.declared_experts(tmp_path, layers, False).matrices
+    declared = script.declared_experts(tmp_path, layers, False, EXPERTS_PER_ROW).matrices
     expected = new_verifier(tensors).weights.matrices
     assert set(declared) == {f"model.layers.{layer}.mlp.experts.gate_up_proj.weight" for layer in layers}
     assert all((matrix.codes == expected[name].codes).all() for name, matrix in declared.items())
@@ -57,10 +58,10 @@ def test_declares_the_experts_of_three_layers(script, tmp_path):
 def test_the_small_model_is_one_that_the_plugin_and_the_verifier_read(script, tmp_path):
     config = script.SMALL | {"num_hidden_layers": 1, "num_experts": 8, "vocab_size": 128}
     script.write_small_model(tmp_path, config)
-    ((name, matrix),) = script.declared_experts(tmp_path, script.expert_layers(tmp_path), False).matrices.items()
+    ((name, matrix),) = script.declared_experts(tmp_path, [0], False, 8).matrices.items()
     assert name == "model.layers.0.mlp.experts.gate_up_proj.weight"
     assert (matrix.experts, *matrix.shape) == (8, 8 * 2 * 1024, 2048)
-    assert script.vocabulary_of(tmp_path) == 128
+    assert script.configured(tmp_path, "vocab_size") == 128
     # The plugin takes experts of a power of two, at least 1,024 wide, and at most 64 on a GPU.
     inner = script.SMALL["moe_intermediate_size"]
     assert inner >= 1024 and inner & (inner - 1) == 0 and script.SMALL["num_experts"] <= 64
@@ -76,7 +77,8 @@ def test_a_true_pass_is_credited_and_a_wrong_hash_or_routing_is_reported(script,
     monkeypatch.setattr(script, "PICKS", 20)
     verifier = new_verifier(expert_weights(EXPERTS))
     ((name, matrix),) = verifier.weights.matrices.items()
-    keys, routing = Keys.read(issue(verifier)), random_routing(EXPERTS)
+    router = verifier.weights.routers[name]
+    keys, routing = Keys.read(issue(verifier)), chosen_routing(EXPERTS)
     A = random_activations(M, K, 7)
     format = replace(EXPERT_FORMAT, activations_leaf=LEAF)
     product = NoisyProduct(keys, A, matrix, format, routing=routing)
@@ -101,18 +103,38 @@ def test_a_true_pass_is_credited_and_a_wrong_hash_or_routing_is_reported(script,
         tile_hashes=lambda tile_rows: tensor(b"".join(hashes)).view(-1, 32),
     )
 
-    again, same, own, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    again, same, own, problems = script.check_layer(name, matrix, router, keys, 0, kept, LEAF)
     assert again == claim and own == hashes and not problems
     assert not script.check_commitment(verifier, keys, {again: same}, own)
     assert "of its work" in capsys.readouterr().out
 
     kept.commitments = tensor(bytes(64))
-    *_, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    *_, problems = script.check_layer(name, matrix, router, keys, 0, kept, LEAF)
     assert problems == [f"{name}: the GPU's Merkle root of the routing differs"]
     kept.commitments, true = tensor(product.routing.root + bytes(32)), list(hashes)
     hashes[:] = [bytes([i % 256]) * 32 for i in range(claim.tiles)]
-    *_, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    *_, problems = script.check_layer(name, matrix, router, keys, 0, kept, LEAF)
     assert len(problems) == 1 and problems[0].endswith("tiles have another hash")
     hashes[:] = true[:-1]
-    *_, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    *_, problems = script.check_layer(name, matrix, router, keys, 0, kept, LEAF)
     assert problems == [f"{name}: {claim.tiles - 1} hashes for {claim.tiles} tiles"]
+
+
+def test_a_choice_that_the_router_would_not_make_is_reported(script, capsys):
+    verifier = new_verifier(expert_weights(EXPERTS))
+    ((name, router),) = verifier.weights.routers.items()
+    A = random_activations(M, K, 7)
+    assert not script.check_router(name, router, A, chosen_routing(EXPERTS))
+    assert "0 others in 8 bits" in capsys.readouterr().out
+    made_up = script.check_router(name, router, A, random_routing(EXPERTS))
+    assert len(made_up) == 1 and "the router check refuses" in made_up[0]
+
+
+def test_only_a_norm_between_two_steps_can_round_either_way(script):
+    verifier = new_verifier(expert_weights(EXPERTS))
+    ((name, matrix),) = verifier.weights.matrices.items()
+    # Rows whose values are all the same, so that their norm is that value: 129.5 units in the last place, or 130.
+    for norm, either in ((129.5 / 128, True), (130.0 / 128, False), (131.5 / 128, False), (133.5 / 128, True)):
+        opened = SimpleNamespace(activations=SimpleNamespace(values=lambda norm=norm: np.full((4, K), norm)))
+        opened.rows = ([], [])
+        assert script.rounds_either_way(opened, matrix) == either

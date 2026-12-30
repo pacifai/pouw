@@ -28,6 +28,10 @@ tensor_parallel = 1
 # the block again, so the declared weights have to be rounded the same way.
 power_of_two_scales = false
 
+# How many experts take each row of activations in a mixture-of-experts model.
+# It is num_experts_per_tok in the model's config.json. Dense models ignore it.
+experts_per_row = 8
+
 # The checkpoint that setup_pod.sh downloads and fetch-tensors reads, pinned
 # to one commit of its Hugging Face repository.
 [model]

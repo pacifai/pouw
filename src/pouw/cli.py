@@ -98,7 +98,9 @@ def print_settings(args: argparse.Namespace) -> None:
 
 
 def _declared(paths: list[Path], settings: Settings) -> DeclaredWeights:
-    return DeclaredWeights.from_safetensors(paths, settings.tensor_parallel, settings.power_of_two_scales)
+    return DeclaredWeights.from_safetensors(
+        paths, settings.tensor_parallel, settings.power_of_two_scales, settings.experts_per_row
+    )
 
 
 def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifier:

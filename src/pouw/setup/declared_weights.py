@@ -18,6 +18,7 @@ from safetensors import safe_open
 
 from ..upstream import LISTED_WEIGHTS_KEYS, QuantizedMatrix, WeightsKey, WeightTree
 from . import block_fp8
+from .router import Router
 
 # Projections vLLM fuses into one tensor, with the parts' rows stacked in this order.
 FUSED = {
@@ -27,6 +28,8 @@ FUSED = {
 # The part of a mixture-of-experts layer that the plugin adds noise to, and the matrix that it stacks its parts into.
 EXPERT_PART = re.compile(r"^(model\.layers\.\d+\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj)\.weight$")
 STACKED_EXPERTS = "gate_up_proj"
+# The matrix that chooses the experts of each row. The plugin adds no noise to it.
+ROUTER = re.compile(r"^(model\.layers\.\d+\.mlp)\.gate\.weight$")
 # Projections vLLM splits along their inputs across tensor-parallel GPUs. It splits the others along their outputs.
 SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
 # Openings come for ten minutes after their commitment, and two more weights keys are issued meanwhile.
@@ -34,6 +37,8 @@ LIVE_WEIGHTS_KEYS = LISTED_WEIGHTS_KEYS + 3
 BF16, FP8 = "BF16", "F8_E4M3"
 # What a checkpoint in 8 bits calls the scales of a matrix, after the matrix's own name.
 BLOCK_SCALES = "_scale_inv"
+# Settings gives the number for the served model.
+EXPERTS_PER_ROW = 8
 T = TypeVar("T")
 
 
@@ -74,30 +79,48 @@ class DeclaredWeights:
 
     LAYER = re.compile(r"^(model\.layers\.\d+)\.(.+)\.weight$")
 
-    def __init__(self, matrices: dict[str, QuantizedMatrix]):
+    def __init__(self, matrices: dict[str, QuantizedMatrix], routers: dict[str, Router] | None = None):
+        """Raises ValueError for experts without the router of their layer, by the layer's name in the checkpoint."""
         self.matrices = matrices
+        self.routers = {name: self._router_of(name, m, routers or {}) for name, m in matrices.items() if m.experts}
         self._shapes = {m.shape for m in matrices.values()}
         # The names of the matrices of a shape, by their Merkle roots.
         self._names = BuiltOnce(self._names_by_roots)
         # A matrix's Merkle trees, built when first opened. They hold hashes only, a sixteenth of the matrix's bytes.
         self._trees = BuiltOnce(lambda key, name: WeightTree(self.matrices[name], key))
 
+    @staticmethod
+    def _router_of(name: str, matrix: QuantizedMatrix, routers: dict[str, Router]) -> Router:
+        layer = name.split(".experts.")[0]
+        if layer not in routers:
+            raise ValueError(f"{layer} has experts, and the files hold no {layer}.gate.weight that chooses them")
+        router = routers[layer]
+        if len(router.weights) != matrix.experts:
+            raise ValueError(f"the router of {layer} chooses among {len(router.weights)} experts, not {matrix.experts}")
+        return router
+
     @classmethod
-    def quantize(cls, tensors: dict[str, object], tensor_parallel: int = 1) -> DeclaredWeights:
+    def quantize(
+        cls, tensors: dict[str, object], tensor_parallel: int = 1, experts_per_row: int = EXPERTS_PER_ROW
+    ) -> DeclaredWeights:
         """Declares float matrices, as NumPy arrays or PyTorch tensors, by their names in a checkpoint."""
-        return cls(
-            cls.split_like_vllm({name: QuantizedMatrix.quantize(t) for name, t in tensors.items()}, tensor_parallel)
-        )
+        routers = {m[1]: Router.declare(t, experts_per_row) for name, t in tensors.items() if (m := ROUTER.match(name))}
+        matrices = {name: QuantizedMatrix.quantize(t) for name, t in tensors.items() if not ROUTER.match(name)}
+        return cls(cls.split_like_vllm(matrices, tensor_parallel), routers)
 
     @classmethod
     def from_safetensors(
-        cls, paths: list[Path], tensor_parallel: int = 1, power_of_two_scales: bool = False
+        cls,
+        paths: list[Path],
+        tensor_parallel: int = 1,
+        power_of_two_scales: bool = False,
+        experts_per_row: int = EXPERTS_PER_ROW,
     ) -> DeclaredWeights:
         """Declares a checkpoint's matrices. An fp8 matrix can be in another file than its scales.
 
         power_of_two_scales says that the server quantizes an fp8 checkpoint again, as DeepGEMM needs on a B200.
         """
-        matrices, scales = {}, {}
+        matrices, scales, routers = {}, {}, {}
         for path in paths:
             with safe_open(str(path), framework="pt") as f:
                 scales |= {name: f.get_tensor(name) for name in f.keys() if name.endswith(f".weight{BLOCK_SCALES}")}
@@ -107,12 +130,17 @@ class DeclaredWeights:
                     if not cls.declares(name, f.get_slice(name)):
                         continue
                     tensor = f.get_tensor(name)
+                    if router := ROUTER.match(name):
+                        if tensor.dtype != torch.bfloat16:
+                            raise ValueError(f"{name} chooses experts, and only a bf16 router can be declared")
+                        routers[router[1]] = Router.declare(tensor, experts_per_row)
+                        continue
                     if tensor.dtype == torch.float8_e4m3fn:
                         if name + BLOCK_SCALES not in scales:
                             raise ValueError(f"{name} is fp8, and the files hold no {name}{BLOCK_SCALES}")
                         tensor = block_fp8.decode(tensor, scales[name + BLOCK_SCALES], power_of_two_scales)
                     matrices[name] = QuantizedMatrix.quantize(tensor)
-        return cls(cls.split_like_vllm(matrices, tensor_parallel))
+        return cls(cls.split_like_vllm(matrices, tensor_parallel), routers)
 
     @classmethod
     def split_like_vllm(cls, matrices: dict[str, QuantizedMatrix], tensor_parallel: int) -> dict[str, QuantizedMatrix]:

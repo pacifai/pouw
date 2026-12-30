@@ -7,6 +7,7 @@ Merkle root, and the two together are the protocol's root_A or root_B.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -18,6 +19,8 @@ from .keys import WeightsKey
 
 # The leaf size of the Merkle trees over a declared matrix. A keyed BLAKE3 hash is itself such a tree.
 LEAF_BYTES = 1024
+# The largest code of a block is this or one less, unless the whole block is zero.
+LARGEST_CODE = 127
 # The plugin holds an expert's gate and up matrices as this many rows of the one, then of the other, and so on.
 EXPERT_INTERLEAVE = 16
 
@@ -79,6 +82,21 @@ class QuantizedMatrix:
     @property
     def shape(self) -> tuple[int, int]:
         return self.codes.shape
+
+    def values(self) -> np.ndarray:
+        """The matrix that the codes and scales stand for, as float64."""
+        scales = (self.scales.astype(np.uint32) << 16).view(np.float32).astype(np.float64)
+        return self.codes * np.repeat(scales, DEFAULT_BLOCK_SIZE, axis=1)
+
+    def rounding_errors(self) -> np.ndarray:
+        """The standard deviation of each value's rounding error, if the errors are spread evenly over a code's width.
+
+        A code's width follows from the block's largest value and not from its
+        scale, so that a prover can't widen it with small codes and a large scale.
+        """
+        rows, k = self.shape
+        largest = np.abs(self.values()).reshape(rows, -1, DEFAULT_BLOCK_SIZE).max(axis=2)
+        return np.repeat(largest / (LARGEST_CODE - 1) / math.sqrt(12), DEFAULT_BLOCK_SIZE, axis=1)
 
     def planes(self) -> tuple[torch.Tensor, torch.Tensor]:
         """The codes and the scales as the tensors upstream's prover takes."""

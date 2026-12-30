@@ -84,6 +84,7 @@ def test_fp8_expert_layer_is_declared_as_the_plugin_reads_it(plugin, tmp_path):
             name = f"{prefix}.{expert}.{part}.weight"
             tensors[name] = (torch.randn(128, K, generator=generator) * 20).to(torch.float8_e4m3fn)
             tensors[f"{name}_scale_inv"] = torch.rand(1, K // 128, generator=generator) * 1e-3 + 1e-5
+    tensors["model.layers.3.mlp.gate.weight"] = torch.randn(12, K, generator=generator).to(torch.bfloat16)
     # The checkpoint's files can part a matrix from its scales.
     files = {"a.safetensors": sorted(tensors)[::2], "b.safetensors": sorted(tensors)[1::2]}
     for file, names in files.items():

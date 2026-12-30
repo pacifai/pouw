@@ -13,8 +13,10 @@ from enum import StrEnum
 from itertools import accumulate, chain
 from typing import Callable, TypeVar
 
+import numpy as np
 from miner_base.block_submission import MoEBlockInfo, OpenedBlockInfo, PrebuiltCommitment, create_proof
 from miner_base.commitment import commit_planes, commit_routing
+from miner_base.prequant import DEFAULT_BLOCK_SIZE
 from miner_base.protocol import Device as ProverDevice
 from miner_base.protocol import MiningConfiguration, commitment_keys
 from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hash_v4
@@ -27,6 +29,8 @@ T = TypeVar("T")
 LENGTH_BYTES = 8
 # A row number in a routing table.
 ROW_BYTES = 4
+# A bf16 scale.
+SCALE_BYTES = 2
 # The leaf sizes of upstream's Merkle trees, in bytes, by the name an opened tile gives them.
 LEAF_SIZES = {str(getattr(HashId, f"Blake3Chunk{size}")): size for size in (128, 256, 512, 1024)}
 
@@ -211,6 +215,17 @@ class OpenedTile:
         _, (a_codes, *_), _ = self._split(self.plain.to_base64())
         k, leaf = self.plain.common.k, self.format.activations_leaf
         return not any(any(a_codes.row(row, k, leaf)) for row in a_codes.rows)
+
+    @property
+    def activations(self) -> QuantizedMatrix:
+        """The opened rows of A, in 8 bits. Recomputing the hash checks them against A's roots."""
+        _, (codes, _, scales, _), _ = self._split(self.plain.to_base64())
+        k, leaf = self.plain.common.k, self.format.activations_leaf
+        blocks = k // DEFAULT_BLOCK_SIZE
+        return QuantizedMatrix(
+            np.stack([np.frombuffer(codes.row(row, k, leaf), np.int8) for row in codes.rows]),
+            np.stack([np.frombuffer(scales.row(row, blocks * SCALE_BYTES, leaf), np.uint16) for row in scales.rows]),
+        )
 
     def recompute_hash(self, key: ActivationsKey) -> bytes | None:
         """The tile's hash, with both sides' noise rebuilt, or None if the filter ignores the tile as easy to compute.

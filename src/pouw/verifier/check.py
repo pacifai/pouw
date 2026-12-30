@@ -35,6 +35,8 @@ class Check(StrEnum):
     # Lines 5 and 6: the commitment picked the tile, and the recomputed hash is the committed one.
     PICKED_TILE = "picked_tile"
     TILE_HASH = "tile_hash"
+    # For an expert's tile alone: the declared router sends the tile's rows to that expert.
+    ROUTER = "router"
 
 
 class Rejection(Exception):
@@ -193,6 +195,8 @@ class Verifier:
         opened = self._read_opened_tile(params.get("opened_tile"), claim, v.matrix, row, col)
         tile_hash = self._recompute_hash(opened, accepted.commitment.activations_key)
         self._check_committed_hash(accepted.commitment, v.tile, tile_hash, params)
+        if claim.routing is not None:
+            self._check_router(opened, claim, v.matrix, col)
         # Line 7: the filter ignores tiles that were easy to compute, which have no hash, and tiles of padding.
         v.filtered = tile_hash is None or opened.is_padding
         v.times_picked, v.credit = self._take(accepted, v.tile, v.filtered)
@@ -247,6 +251,12 @@ class Verifier:
             raise Rejection(Check.TILE_HASH, "the tile's hash is not the recomputed one")
         if MerkleTree.root_of(tile_hash, tile, commitment.tiles, path) != commitment.root:
             raise Rejection(Check.TILE_HASH, "the tile's hash is not the committed one")
+
+    def _check_router(self, opened: OpenedTile, claim: Claim, matrix: str, col: int) -> None:
+        """The layer's router chooses the tile's expert for each of its rows, as far as their 8 bits can tell."""
+        expert = col // (claim.n // claim.experts)
+        if not self.weights.routers[matrix].chooses(opened.activations, expert):
+            raise Rejection(Check.ROUTER, f"the declared router sends a row of the tile to other experts than {expert}")
 
     def _take(self, accepted: AcceptedCommitment, tile: int, filtered: bool) -> tuple[int, float | None]:
         """How many draws picked the tile, and line 8, the commitment's credit once every pick is opened."""

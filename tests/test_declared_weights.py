@@ -5,7 +5,7 @@ import time
 import numpy as np
 import pytest
 import torch
-from helpers import EXPERTS_GATE_UP, expert_weights
+from helpers import EXPERTS_GATE_UP, ROUTER, expert_weights
 from safetensors.torch import save_file
 
 from pouw.setup import declared_weights
@@ -162,6 +162,27 @@ def test_layer_that_lacks_a_part_of_an_expert_is_refused():
         DeclaredWeights.quantize(tensors)
     with pytest.raises(ValueError, match="not a multiple of 16"):
         DeclaredWeights.quantize(expert_weights(2, rows=40))
+
+
+def test_experts_are_declared_with_the_router_of_their_layer(tmp_path):
+    tensors = expert_weights(4)
+    router = DeclaredWeights.quantize(tensors, experts_per_row=2).routers[EXPERTS_GATE_UP]
+    assert router.weights.shape == (4, 1024) and router.experts_per_row == 2
+    path, half = tmp_path / "model.safetensors", {n: torch.from_numpy(t).to(torch.bfloat16) for n, t in tensors.items()}
+    save_file(half, str(path))
+    assert np.array_equal(
+        DeclaredWeights.from_safetensors([path], experts_per_row=2).routers[EXPERTS_GATE_UP].weights, router.weights
+    )
+    save_file({**half, ROUTER: half[ROUTER].float()}, str(path))
+    with pytest.raises(ValueError, match="only a bf16"):
+        DeclaredWeights.from_safetensors([path], experts_per_row=2)
+    with pytest.raises(ValueError, match="can't choose 5"):
+        DeclaredWeights.quantize(tensors, experts_per_row=5)
+    with pytest.raises(ValueError, match="chooses among 3 experts, not 4"):
+        DeclaredWeights.quantize({**tensors, ROUTER: tensors[ROUTER][:3]}, experts_per_row=2)
+    del tensors[ROUTER]
+    with pytest.raises(ValueError, match="hold no model.layers.0.mlp.gate.weight"):
+        DeclaredWeights.quantize(tensors, experts_per_row=2)
 
 
 def test_fp8_matrix_without_fitting_scales_is_refused(tmp_path):

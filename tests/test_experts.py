@@ -1,7 +1,7 @@
 """CHECK on mixture-of-experts tiles: an honest prover earns its credit, and one that changes the routing doesn't.
 
-B stacks the gate and up matrices of four experts, and each row of A goes to
-two of them, so an expert's tiles take rows of A that needn't be neighbours.
+B stacks the gate and up matrices of four experts, and the router sends each
+row of A to two of them, so an expert's tiles take rows of A that needn't be neighbours.
 """
 
 import base64
@@ -12,10 +12,12 @@ import numpy as np
 import pytest
 from helpers import (
     EXPERTS_GATE_UP,
+    EXPERTS_PER_ROW,
     O_PROJ,
     PICKS,
     K,
     M,
+    chosen_routing,
     expert_weights,
     issue,
     multiplied,
@@ -33,7 +35,7 @@ from pouw.upstream import EXPERT_FORMAT, GPU_FORMAT, GPU_TILE, Keys, NoisyProduc
 from pouw.verifier.check import Check
 
 EXPERTS = 4
-ROUTING = random_routing(EXPERTS)
+ROUTING = chosen_routing(EXPERTS)
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +45,7 @@ def checkpoint():
 
 @pytest.fixture(scope="module")
 def declared(checkpoint):
-    return DeclaredWeights.quantize(checkpoint).matrices
+    return DeclaredWeights.quantize(checkpoint, experts_per_row=EXPERTS_PER_ROW).matrices
 
 
 @pytest.fixture
@@ -102,7 +104,8 @@ def test_every_expert_s_tiles_recompute(honest):
 
 def test_expert_and_dense_layers_share_a_commitment(verifier, declared):
     prover = multiplied(issue(verifier), declared[O_PROJ])
-    prover.multiply(random_activations(M, K, 9), declared[EXPERTS_GATE_UP], routing=ROUTING)
+    A = random_activations(M, K, 9)
+    prover.multiply(A, declared[EXPERTS_GATE_UP], routing=chosen_routing(EXPERTS, A))
     committed, opened = verifier.commit(prover.commit()), open_all(verifier, prover)
     assert committed.matrices == [O_PROJ, EXPERTS_GATE_UP]
     assert all(o.accepted for o in opened) and {o.matrix for o in opened} == {O_PROJ, EXPERTS_GATE_UP}
@@ -111,10 +114,14 @@ def test_expert_and_dense_layers_share_a_commitment(verifier, declared):
 def test_padding_that_was_routed_earns_nothing(verifier, declared):
     batch = np.random.default_rng(7).standard_normal((M, K), dtype=np.float32)
     batch[32:] = 0
-    # Every expert takes 32 rows, half of them padding.
-    routing = [list(range(expert % 2, M, 2)) for expert in range(EXPERTS)]
+    A = QuantizedMatrix.quantize(batch)
+    # Beside its own rows, every expert takes half of the padding, which the router can't tell apart.
+    routing = [
+        [row for row in rows if row < 32] + list(range(32 + expert % 2, M, 2))
+        for expert, rows in enumerate(chosen_routing(EXPERTS, A))
+    ]
     prover = Prover(issue(verifier), PICKS)
-    prover.multiply(QuantizedMatrix.quantize(batch), declared[EXPERTS_GATE_UP], routing=routing)
+    prover.multiply(A, declared[EXPERTS_GATE_UP], routing=routing)
     committed, opened = verifier.commit(prover.commit()), open_all(verifier, prover)
     assert all(o.accepted for o in opened)
     filtered = sum(o.times_picked for o in opened if o.filtered)
@@ -147,13 +154,56 @@ def test_same_experts_out_of_order_are_not_the_declared_ones(verifier, declared)
 def test_routing_is_committed_once_with_the_same_activations_and_another_routing_is_new_work(verifier, declared):
     keys, B = issue(verifier), declared[EXPERTS_GATE_UP]
     first, again = (multiplied(keys, B, routing=ROUTING) for _ in range(2))
-    other = multiplied(keys, B, routing=random_routing(EXPERTS, seed=6))
+    other = multiplied(keys, B, routing=random_routing(EXPERTS))
     # The routing enters the noise, so the other product was multiplied from the start.
     assert not set(first.tile_hashes) & set(other.tile_hashes)
     assert verifier.commit(first.commit()).accepted
     assert verifier.commit(again.commit()).check == Check.NEW_WORK
     assert verifier.commit(other.commit()).accepted
-    assert all(o.accepted for o in open_all(verifier, other))
+
+
+# The router's choice
+
+
+def test_rows_sent_to_experts_that_the_router_did_not_choose_earn_nothing(verifier, declared):
+    prover = multiplied(issue(verifier), declared[EXPERTS_GATE_UP], routing=random_routing(EXPERTS))
+    assert verifier.commit(prover.commit()).accepted
+    opened = open_all(verifier, prover)
+    refused = [o for o in opened if not o.accepted]
+    assert refused and all(o.check == Check.ROUTER for o in refused) and all(o.credit is None for o in opened)
+
+
+def test_one_row_given_to_another_expert_is_refused_where_it_is_opened(verifier, declared):
+    rows = [list(expert) for expert in ROUTING]
+    router = verifier.weights.routers[EXPERTS_GATE_UP]
+    behind = router.behind(random_activations(M, K, 7), 0)
+    moved = int(behind.argmax())
+    assert behind[moved] > 8 and moved not in rows[0]
+    source = next(rows for rows in rows[1:] if moved in rows)
+    source.remove(moved)
+    rows[0] = sorted([*rows[0], moved])
+    prover = multiplied(issue(verifier), declared[EXPERTS_GATE_UP], routing=rows)
+    prover.commit()
+    # Every pick is one of the tiles that hold the row.
+    claim = prover.commitment.claims[0]
+    per_row = claim.n // EXPERTS // GPU_TILE.cols
+    held = rows[0].index(moved) // GPU_TILE.rows * per_row
+    assert held + per_row <= claim.tiles, "the row should be in a whole tile"
+    opened = _opened(prover, held)
+    assert moved in opened.rows[0]
+    assert not router.chooses(opened.activations, 0)
+    others = _opened(prover, held - per_row if held else held + per_row)
+    assert router.chooses(others.activations, 0)
+
+
+def test_opening_shows_the_rows_of_activations(honest):
+    honest.commit()
+    A = random_activations(M, K, 7)
+    for tile in (0, honest.commitment.tiles - 1):
+        opened = _opened(honest, tile)
+        rows = opened.rows[0]
+        assert (opened.activations.codes == A.codes[rows]).all()
+        assert (opened.activations.scales == A.scales[rows]).all()
 
 
 # Lines 5 and 6: the picked tile, and its rows

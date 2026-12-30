@@ -20,3 +20,4 @@ replaces it and the old one says so.
 | [0011](0011-transcripts.md) | Transcripts checked later, with the beacon's signatures | Non-interactive verification |
 | [0012](0012-filtered-tiles-lower-the-credit.md) | Filtered tiles lower a commitment's credit | CHECK, lines 7 and 8 |
 | [0014](0014-expert-tiles.md) | Expert tiles, with the routing in the claim | SETUP, COMMIT, CHECK lines 2, 5 and 6 |
+| [0017](0017-router-check.md) | The declared router has to choose an expert tile's rows | SETUP, CHECK |

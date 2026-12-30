@@ -82,9 +82,10 @@ decision record.
   [checks these tiles](docs/decisions/0014-expert-tiles.md), and only the CPU
   prover makes them. What is left is running the patch that writes the tiles'
   hashes on one of those GPUs, declaring the part of the experts that each GPU
-  holds, proving the rows of real requests in generation too, covering the
-  second multiplication, and checking that the declared model's router chose
-  the experts.
+  holds, proving the rows of real requests in generation too, and covering the
+  second multiplication and the router's own. The
+  [router check](docs/decisions/0017-router-check.md) needs a published
+  model's activations, to measure how much its tolerance lets through there.
 
 - [ ] **Let anyone check a transcript without the weights or activations.** The
   verifier needs the declared weights, and an opening shows it four rows of
