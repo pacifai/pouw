@@ -327,6 +327,7 @@ class Committer:
         settings: Settings,
         release: Callable[[int], None],
         report: Callable[[dict], None],
+        wait_s: float | None = None,
     ):
         self._gpu, self._host, self._openers = gpu, host, openers
         self._matrices = weights.matrices
@@ -335,10 +336,11 @@ class Committer:
         self._recipient = recipient
         self._picks = picks_for(settings.proven_share)
         self._gpu_type = settings.gpu_type
-        # A quarter of the time between the next key and the deadline waits for the last pass under this one, and the
-        # rest is left to hash the tree and to send the commitment.
+        # Unless told otherwise, a quarter of the time between the next key and the deadline waits for the last pass
+        # under this one, and the rest is left to hash the tree and to send the commitment.
         self._max_key_age_s = settings.max_key_age_s
-        self._commit_after_s = settings.a_interval_s + (settings.max_key_age_s - settings.a_interval_s) / 4
+        wait_s = (settings.max_key_age_s - settings.a_interval_s) / 4 if wait_s is None else wait_s
+        self._commit_after_s = settings.a_interval_s + wait_s
         self._release = release
         self._report = report
         self._waiting: dict[str, Waiting] = {}
@@ -483,6 +485,7 @@ class Committer:
                 answer = {"error": str(e)}
             sent.append(
                 {
+                    "digest": prover.commitment.digest.hex(),
                     "tiles": prover.commitment.tiles,
                     "work": prover.commitment.work,
                     "key_age_s": round(self._key_age_s(name), 2),

@@ -95,6 +95,7 @@ def commit(args: argparse.Namespace) -> None:
             settings,
             release=_release,
             report=report,
+            wait_s=args.wait_s,
         ).run(sys.stdin)
     openers.close()
 
@@ -262,6 +263,11 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=20,
         help="for the hashes of about 20 seconds, and picked activations",
+    )
+    c.add_argument(
+        "--wait-s",
+        type=float,
+        help="seconds after the next key for the last pass under a key; a quarter of what is left",
     )
     c.add_argument("--openers", type=int, default=4, help="processes that open the picked tiles")
     _add_weights(c)

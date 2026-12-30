@@ -48,7 +48,7 @@ class VerifierService:
 
         Openings are checked at once on every core, each after its commitment.
         """
-        workers = os.cpu_count() or 1
+        workers = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
         openings: deque[Future] = deque()
         with ThreadPoolExecutor(workers) as pool:
             for method, params in records(path):
