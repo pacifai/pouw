@@ -1,0 +1,13 @@
+diff --git a/miner/pearl-gemm/src/pearl_gemm/noisy_quant/_quantization_ops.py b/miner/pearl-gemm/src/pearl_gemm/noisy_quant/_quantization_ops.py
+index 791eb0a..7129f9d 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/noisy_quant/_quantization_ops.py
++++ b/miner/pearl-gemm/src/pearl_gemm/noisy_quant/_quantization_ops.py
+@@ -161,6 +161,8 @@ def _strip_state(alpha, l2, strip_g):
+         "and.b32 m, m, 0x7F;\n\t"
+         "mov.b32 b, s;\n\t"
+         "bfe.u32 e, b, 23, 8;\n\t"
++        # Below s = 4 the exponent stops at 0. It would wrap to 15, the largest.
++        f"max.u32 e, e, {127 + STRIP_EXP_OFFSET - 7};\n\t"
+         f"sub.u32 e, e, {127 + STRIP_EXP_OFFSET - 7};\n\t"
+         "and.b32 e, e, 0xF;\n\t"
+         "shl.b32 e, e, 3;\n\t"
