@@ -34,9 +34,9 @@ from helpers import (
 from pearl_mining import CommonParams, HashId, MerkleProof, MoeParams, MoeWitness, OperandParams, PlainProofV4
 
 from pouw.commitment import Claim, Commitment, unproven_share
-from pouw.merkle_tree import MerkleTree
 from pouw.prover import FILTERED_HASH, Prover, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
+from pouw.tile_hashes import TileHashes
 from pouw.upstream import GPU_FORMAT, GPU_TILE, GpuType, Keys, NoisyProduct, OpenedTile, QuantizedMatrix, WeightsKey
 from pouw.verifier import check
 from pouw.verifier.check import MAX_REASON_CHARS, Check, Rejection, Verifier
@@ -230,11 +230,11 @@ def test_made_up_tile_hash_is_refused(verifier, honest):
 
 
 def test_true_hash_that_was_not_committed_is_refused(verifier, honest):
-    true = list(honest.tile_hashes)
-    honest.tile_hashes = [os.urandom(32) for _ in true]
+    true = TileHashes(honest.tile_hashes)
+    honest.tile_hashes = [os.urandom(32) for _ in honest.tile_hashes]
     assert verifier.commit(honest.commit()).accepted
     opening = honest.openings()[0]
-    refused = verifier.open({**opening, "tile_hash": true[opening["tile"]].hex()})
+    refused = verifier.open({**opening, **true.open(opening["tile"])})
     assert refused.check == Check.TILE_HASH and refused.reason == "the tile's hash is not the committed one"
 
 
@@ -313,7 +313,7 @@ def test_wrong_tiles_can_be_set_to_lower_the_credit_and_void_nothing(checkpoint,
     # The hash still has to be the committed one.
     prover = multiplied(issue(verifier), declared[O_PROJ], picks=picks, seed=8)
     verifier.commit(prover.commit())
-    refused = verifier.open({**prover.openings()[0], "tile_hash": "00" * 32})
+    refused = verifier.open({**prover.openings()[0], "tile_hashes": "00" * 1024})
     assert refused.reason == "the tile's hash is not the committed one"
 
 
@@ -378,8 +378,8 @@ def test_output_layer_as_large_as_llamas_is_checked_like_any_matrix():
     hashes = [bytes(32)] * claim.tiles
     last = product.open(0, 128256 - GPU_TILE.cols)
     hashes[-1] = last.recompute_hashes(product.activations_key)[0]
-    tree = MerkleTree(hashes)
-    commitment = Commitment(product.activations_key, tree.root, (claim,))
+    committed_hashes = TileHashes(hashes)
+    commitment = Commitment(product.activations_key, committed_hashes.root, (claim,))
     committed = verifier.commit({"keys": keys, **commitment.to_dict()})
     assert committed.accepted and committed.matrices == ["lm_head.weight"]
     accepted = verifier._accepted[committed.commitment]
@@ -389,8 +389,7 @@ def test_output_layer_as_large_as_llamas_is_checked_like_any_matrix():
             "commitment": committed.commitment,
             "tile": claim.tiles - 1,
             "opened_tile": last.encode(),
-            "tile_hash": hashes[-1].hex(),
-            "path": [node.hex() for node in tree.path(claim.tiles - 1)],
+            **committed_hashes.open(claim.tiles - 1),
         }
     )
     assert opened.accepted and opened.matrix == "lm_head.weight" and not opened.filtered
@@ -557,9 +556,17 @@ def test_malformed_opening_is_refused_without_building_a_weight_tree(verifier, h
 def test_malformed_path_is_refused(verifier, honest):
     verifier.commit(honest.commit())
     opening = honest.openings()[0]
-    for change in ({"path": None}, {"path": ["zz"]}, {"tile_hash": None}, {"tile_hash": "zz"}):
+    hashes, path = opening["tile_hashes"], opening["path"]
+    for change in (
+        {"path": None},
+        {"path": ["zz"]},
+        {"tile_hashes": None},
+        {"tile_hashes": "zz"},
+        {"tile_hashes": hashes[:-2]},
+    ):
         assert verifier.open({**opening, **change}).check == Check.MALFORMED
-    assert verifier.open({**opening, "path": []}).check == Check.TILE_HASH
+    for change in ([], [*path, "00" * 32], ["00"]):
+        assert verifier.open({**opening, "path": change}).check == Check.TILE_HASH
 
 
 def test_panic_in_upstream_s_library_is_a_refusal(verifier, honest, monkeypatch):

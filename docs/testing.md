@@ -13,7 +13,7 @@ weights are small and random, except where the table says otherwise.
 | SETUP: settings | Every default, and refusal of wrong or unknown values | `test_settings` | CPU |
 | ISSUE_KEYS | When keys change and expire; upstream's own client reads them; signatures | `test_beacon` | CPU; H100, 2026-12-03 |
 | NOISY_MULTIPLY | The hash of each tile that the GPU computes is the one the verifier recomputes | None on a GPU. By hand | H100, 2026-12-21 and 2026-12-22: 34,573 picked tiles, all equal |
-| COMMIT: claims and picks | Picks follow the key, the root and the claims, in proportion to the work | `test_commitment`, `test_merkle_tree` | CPU |
+| COMMIT: claims and picks | Picks follow the key, the root and the claims, in proportion to the work | `test_commitment`, `test_tile_hashes` | CPU |
 | OPEN | Weight rows left out and put back byte for byte | `test_quantized_matrix` | CPU |
 | CHECK 1: fresh key | Late, early, unknown, forged | `test_check`, `test_transcript` | CPU |
 | CHECK 2: declared weights | One changed code or scale, undeclared shape, expired or made-up weights key | `test_check` | CPU; H100, 2026-12-03, with one weight changed in each matrix |

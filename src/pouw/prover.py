@@ -13,11 +13,11 @@ from pathlib import Path
 import numpy as np
 
 from .beacon.service import TIMESTAMP_CALL
-from .commitment import HASH_BYTES, Claim, Commitment
+from .commitment import Claim, Commitment
 from .json_rpc import RpcClient
-from .merkle_tree import MerkleTree
+from .tile_hashes import TileHashes
 from .transcript import COMMIT, OPEN, TIMESTAMP, append
-from .upstream import GET_KEYS, Keys, NoisyProduct, QuantizedMatrix
+from .upstream import GET_KEYS, HASH_BYTES, Keys, NoisyProduct, QuantizedMatrix
 
 # Stands for the hash of a tile that the filter ignores, which upstream's library doesn't give. A GPU hashes every
 # tile, and the verifier takes any hash for one that it filters.
@@ -34,7 +34,7 @@ class Prover:
         self.products: dict[Claim, NoisyProduct] = {}
         self.tile_hashes: list[bytes] = []
         self.commitment: Commitment | None = None
-        self._tree: MerkleTree | None = None
+        self._committed: TileHashes | None = None
 
     def multiply(self, A: QuantizedMatrix, B: QuantizedMatrix, **options: object) -> None:
         """NOISY_MULTIPLY: computes A·Bᵀ under the keys, and keeps every tile's hash.
@@ -52,8 +52,8 @@ class Prover:
 
     def commit(self) -> dict:
         """COMMIT: one Merkle root over every tile's hash, and a claim for each multiplication."""
-        self._tree = MerkleTree(self.tile_hashes)
-        self.commitment = Commitment(self.keys.activations_key, self._tree.root, tuple(self.products))
+        self._committed = TileHashes(self.tile_hashes)
+        self.commitment = Commitment(self.keys.activations_key, self._committed.root, tuple(self.products))
         return {"keys": self.keys_message, **self.commitment.to_dict()}
 
     def open(self, tile: int) -> dict:
@@ -63,8 +63,7 @@ class Prover:
             "commitment": self.commitment.digest.hex(),
             "tile": tile,
             "opened_tile": self.products[claim].open(row, col).encode(),
-            "tile_hash": self.tile_hashes[tile].hex(),
-            "path": [node.hex() for node in self._tree.path(tile)],
+            **self._committed.open(tile),
         }
 
     def openings(self) -> list[dict]:

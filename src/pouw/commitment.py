@@ -22,9 +22,8 @@ from itertools import accumulate
 
 from blake3 import blake3
 
-from .upstream import GPU_TILE, ActivationsKey, WeightsKey
+from .upstream import GPU_TILE, HASH_BYTES, ActivationsKey, WeightsKey
 
-HASH_BYTES = 32
 SIZE_BYTES = 8
 PICK_BYTES = 16
 MAX_CLAIMS = 1 << 14
