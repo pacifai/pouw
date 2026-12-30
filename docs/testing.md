@@ -53,7 +53,7 @@ upstream's plugin.
 that the GPU hashed recompute, the output layer's included, under each leaf
 size and while the keys change; what padding holds; rows with one very large
 activation; and how far the next tokens move. `tests/test_gpu_script.py` tests
-its checks on a CPU. It hasn't run on a GPU.
+its checks on a CPU.
 
 The full session on the final code, on one H100 unless noted, should cover:
 
