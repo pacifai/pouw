@@ -5,25 +5,24 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
-import mmap
 import signal
 import sys
 import threading
+from contextlib import nullcontext
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import TextIO
-
-import numpy as np
 
 from . import prover
 from .beacon.issuer import KeyIssuer
 from .beacon.service import BeaconService
 from .beacon.signatures import BeaconKey, BeaconPublicKey
 from .commitment import picks_for
-from .committer import Committer, KeyWatcher
+from .committer import Committer, GpuMemory, HostMemory, KeyWatcher
 from .coverage import RunCoverage
 from .json_rpc import DEFAULT_SOCKET, Dispatch, RpcClient, start_server, stop_server
+from .opener import Openers
 from .setup import checkpoint_download
 from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
@@ -75,19 +74,35 @@ def commit(args: argparse.Namespace) -> None:
     settings = Settings.load(args.settings)
     if settings.tensor_parallel != 1:
         raise SystemExit("commit takes one GPU for now, not a model split across several")
+    # The process starts with the server, which takes far longer to be ready.
+    gpu = GpuMemory.shared(args.memory, sys.stdin.readline)
+    host = HostMemory(int(args.host_memory_gb * 1e9))
+    openers = Openers(args.openers, host.path)
+    openers.warm_up(args.openers)
     watcher = KeyWatcher(partial(RpcClient(args.socket, args.tcp).call, GET_KEYS))
     watcher.ask()
     threading.Thread(target=watcher.watch, daemon=True).start()
-    with _ready(args.log).open("a") if args.log else sys.stderr as log:
+    with _ready(args.log).open("a") if args.log else nullcontext(sys.stderr) as log:
+        report = partial(_log_line, log)
+        report({"openers": args.openers, "host_gb": args.host_memory_gb, "pinned": host.pinned})
         Committer(
-            np.frombuffer(mmap.mmap(args.memory, 0), np.uint8),
+            gpu,
+            host,
+            openers,
             DeclaredWeights.from_safetensors(args.weights),
             watcher,
             _recipient(args, RpcClient(args.socket, args.tcp)),
             settings,
-            release=partial(print, flush=True),
-            report=partial(_log_line, log),
+            release=_release,
+            report=report,
         ).run(sys.stdin)
+    openers.close()
+
+
+def _release(start: int) -> None:
+    """Tells the feed. One write for the line, since two threads call this."""
+    sys.stdout.write(f"{start}\n")
+    sys.stdout.flush()
 
 
 def check_transcripts(args: argparse.Namespace) -> None:
@@ -237,7 +252,18 @@ def parser() -> argparse.ArgumentParser:
 
     c = commands.add_parser("commit", help="commit to what a GPU computes; pouw.gpu_feed starts it inside the server")
     c.set_defaults(run=commit)
-    c.add_argument("--memory", type=int, required=True, help="file descriptor of the memory shared with the server")
+    c.add_argument(
+        "--memory",
+        required=True,
+        help="cuda, for the server's memory on the GPU, or in tests a file descriptor",
+    )
+    c.add_argument(
+        "--host-memory-gb",
+        type=float,
+        default=20,
+        help="for the hashes of about 20 seconds, and picked activations",
+    )
+    c.add_argument("--openers", type=int, default=4, help="processes that open the picked tiles")
     _add_weights(c)
     _add_address(c)
     _add_transcript(c)

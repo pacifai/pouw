@@ -4,7 +4,9 @@ The CPU computes what a GPU would leave, and ordinary memory stands in for the G
 """
 
 import json
+import queue
 from collections import Counter
+from concurrent.futures import Future
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -17,8 +19,8 @@ from safetensors.torch import save_file
 from pouw.beacon.issuer import KeyIssuer
 from pouw.beacon.service import BeaconService
 from pouw.beacon.signatures import BeaconKey
-from pouw.committer import Committer, KeyWatcher, Launch, Pass
-from pouw.gpu_feed import GpuFeed, Ring
+from pouw.committer import Committer, GpuMemory, HostMemory, KeyWatcher, Launch, Layout, Pass, Ring
+from pouw.gpu_feed import GpuFeed
 from pouw.json_rpc import start_server, stop_server
 from pouw.prover import FILTERED_HASH, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
@@ -93,7 +95,8 @@ def test_ring_frees_the_oldest_pieces_first():
 
 @pytest.fixture
 def no_gpu(monkeypatch):
-    monkeypatch.setattr(torch.cuda, "Event", lambda: SimpleNamespace(record=lambda: None, synchronize=lambda: None))
+    event = SimpleNamespace(record=lambda: None, synchronize=lambda: None)
+    monkeypatch.setattr(torch.cuda, "Event", lambda blocking: event)
 
 
 def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu, tmp_path):
@@ -107,6 +110,7 @@ def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu,
     try:
         keys = issuer.issue()
         options = ["--weights", weights, "--settings", settings, "--socket", sock]
+        options += ["--host-memory-gb", 0.01, "--openers", 2]
         # Room for the first two passes, and not for the third.
         feed = GpuFeed([str(each) for each in [*options, "--transcript", transcript, "--log", log]], 400_000)
         first = [_multiplied(keys, declared, O_PROJ), _multiplied(keys, declared, GATE_UP, m=32, leaf=256)]
@@ -117,11 +121,12 @@ def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu,
         assert feed.committer.wait(timeout=120) == 0
     finally:
         stop_server(server)
-    commitment, opened = map(json.loads, log.read_text().splitlines())
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    (commitment,), (opened,) = ([line for line in lines if name in line] for name in ("commitments", "commitment"))
     # The second pass repeats a multiplication of the first.
     assert (commitment["launches"], commitment["claims"]) == (4, 3)
     assert commitment["commitments"][0]["commitment"] == "stamped"
-    assert opened["opened"] > 0 and feed._left_out == 3
+    assert opened["opened"] == opened["picks"] > 0 and "error" not in opened and feed._left_out == 3
 
     verifier = Verifier(SignedKeys(key.public), declared, PICKS, MAX_KEY_AGE_S)
     (_, committed), *openings = records(transcript)
@@ -142,19 +147,29 @@ class _Commitments:
         self.claims.append([(claim.m, claim.n) for claim in prover.commitment.claims])
         return {}
 
-    def open(self, prover):
-        return {}
+    def open(self, openings):
+        return len(openings)
+
+
+def _opened(message, gpu_type, commitment, picked):
+    """Stands for the openers, which take a tile's activations as they find them."""
+    done = Future()
+    done.set_result([tile for one in picked for tile in one.tiles])
+    return done
 
 
 @pytest.fixture
 def committer(declared, monkeypatch):
     """A committer on a clock that the test moves, the memory with one pass in it, and what it committed to."""
     now, told = [10_000.0], []
-    monkeypatch.setattr("pouw.committer.time", SimpleNamespace(time=lambda: now[0], sleep=lambda _: None))
+    clock = SimpleNamespace(time=lambda: now[0], sleep=lambda _: None, perf_counter=lambda: now[0])
+    monkeypatch.setattr("pouw.committer.time", clock)
     issuer = KeyIssuer(5, W_INTERVAL_S)
     watcher = KeyWatcher(lambda: issuer.issue(now[0]).message())
     memory, taken, settings = np.zeros(1 << 20, np.uint8), _Commitments(), Settings(proven_share=0.1)
-    committer = Committer(memory, declared, watcher, taken, settings, lambda start: None, told.append)
+    gpu, host, openers = GpuMemory(torch.from_numpy(memory)), HostMemory(1 << 20), SimpleNamespace(open=_opened)
+    released = []
+    committer = Committer(gpu, host, openers, declared, watcher, taken, settings, released.append, told.append)
 
     def one_pass(*matrices, m=4, seed=0, activations_key=None):
         """A pass of made-up hashes, which only the verifier would refuse."""
@@ -163,13 +178,26 @@ def committer(declared, monkeypatch):
             Launch(name, m, *declared.matrices.get(name, declared.matrices[O_PROJ]).shape, 1024, key.raw.hex())
             for name, key in matrices
         ]
-        size = sum(size for launch in launches for size in launch.sizes)
-        memory[:size] = np.random.default_rng(seed).integers(0, 256, size, dtype=np.uint8)
-        return Pass(activations_key or keys.activations_key.raw.hex(), 0, launches)
+        layout = Layout(launches)
+        memory[: layout.size] = np.random.default_rng(seed).integers(0, 256, layout.size, dtype=np.uint8)
+        return Pass(activations_key or keys.activations_key.raw.hex(), 0, 0), layout
 
     return SimpleNamespace(
-        it=committer, issuer=issuer, watcher=watcher, now=now, one_pass=one_pass, claims=taken.claims, told=told
+        it=committer,
+        issuer=issuer,
+        watcher=watcher,
+        now=now,
+        one_pass=one_pass,
+        claims=taken.claims,
+        told=told,
+        released=released,
+        host=host,
     )
+
+
+def _lines(*passes):
+    """What the feed writes of passes that share a layout."""
+    return [passes[0][1].encode(), *(one.encode() for one, _ in passes)]
 
 
 def test_key_is_committed_once_the_next_one_has_been_out_for_a_while(committer):
@@ -178,15 +206,21 @@ def test_key_is_committed_once_the_next_one_has_been_out_for_a_while(committer):
     committed_by = {}
 
     def passes():
-        """The first is real, and the others are empty, so that the committer looks at the clock."""
+        """One pass, and then only moments in which none comes."""
         yield committer.one_pass((O_PROJ, keys.weights_keys[0]))
         for committer.now[0] in (10_005.0, 10_007.0, 10_007.5):
-            yield Pass(keys.activations_key.raw.hex(), 0, [])
+            yield queue.Empty
             committed_by[committer.now[0]] = len(committer.claims)
         yield None
 
     told = passes()
-    committer.it._commit_all(SimpleNamespace(get=lambda timeout: next(told)))
+
+    def get(timeout):
+        if (one := next(told)) is queue.Empty:
+            raise queue.Empty
+        return one
+
+    committer.it._commit_all(SimpleNamespace(get=get, qsize=lambda: 0))
     # The next key comes at 5 seconds, and the deadline at 15.
     assert committed_by == {10_005.0: 0, 10_007.0: 0, 10_007.5: 1} and committer.claims == [[(4, N)]]
 
@@ -196,15 +230,15 @@ def test_what_cannot_be_claimed_is_left_out(committer):
     keys = committer.issuer.issue(10_000)
     committer.watcher.ask()
     new = keys.weights_keys[0]
-    committer.it.run([committer.one_pass((UNDECLARED, new), (O_PROJ, old), (GATE_UP, new)).encode()])
+    committer.it.run(_lines(committer.one_pass((UNDECLARED, new), (O_PROJ, old), (GATE_UP, new))))
     assert committer.claims == [[(4, 128)]]
     # A key that the beacon was never seen to issue, and one whose time has passed.
     raw = keys.activations_key.raw
     unknown = raw[:40] + bytes([raw[40] ^ 1]) + raw[41:]
-    committer.it.run([committer.one_pass((O_PROJ, new), activations_key=unknown.hex()).encode()])
+    committer.it.run(_lines(committer.one_pass((O_PROJ, new), activations_key=unknown.hex())))
     late = committer.one_pass((O_PROJ, new), seed=1)
     committer.now[0] += 100
-    committer.it.run([late.encode()])
+    committer.it.run(_lines(late))
     assert len(committer.claims) == 1 and [line["claims"] for line in committer.told if "claims" in line] == [1, 0, 0]
 
 
@@ -214,7 +248,17 @@ def test_many_multiplications_take_several_commitments_and_none_counts_twice(com
     committer.watcher.ask()
     new = keys.weights_keys[0]
     one = committer.one_pass(*[(O_PROJ, new), (GATE_UP, new)] * 2, (O_PROJ, new))
-    committer.it.run([one.encode(), one.encode()])
+    committer.it.run(_lines(one, one))
     assert [len(claims) for claims in committer.claims] == [2, 2, 1]
-    committer.it.run([one.encode()])
+    committer.it.run(_lines(one))
     assert len(committer.claims) == 3
+    # The room that every pass took, on the GPU and on the host, is free again.
+    assert len(committer.released) == 3 and committer.host.used == 0
+
+
+def test_copies_of_many_pieces_arrive_in_order(monkeypatch):
+    monkeypatch.setattr("pouw.committer.COPY_BYTES", 100)
+    memory, to = torch.arange(1000).to(torch.uint8), torch.zeros(400, dtype=torch.uint8)
+    pieces = [(900, 30), (0, 250), (500, 70), (10, 50)]
+    GpuMemory(memory).copy(pieces, to)
+    assert torch.equal(to, torch.cat([memory[start : start + size] for start, size in pieces]))

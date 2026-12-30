@@ -16,7 +16,7 @@ from typing import BinaryIO, Callable
 
 DEFAULT_SOCKET = "/tmp/pearlgw.sock"
 # Room for a commitment to every multiplication of a busy GPU's five seconds, at about 500 bytes a claim.
-MAX_REQUEST_BYTES = 8 << 20
+MAX_REQUEST_BYTES = 64 << 20
 # Calls of one connection that are answered at once, and that a client may leave unanswered.
 MAX_PARALLEL_CALLS = 8
 # How long an answer waits for a client that has stopped reading, before the connection ends.

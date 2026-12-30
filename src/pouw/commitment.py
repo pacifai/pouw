@@ -26,7 +26,8 @@ from .upstream import GPU_TILE, HASH_BYTES, ActivationsKey, OpenableProduct, Wei
 
 SIZE_BYTES = 8
 PICK_BYTES = 16
-MAX_CLAIMS = 1 << 14
+# A busy GPU's small batches make about 100,000 multiplications in the five seconds of a key.
+MAX_CLAIMS = 1 << 17
 MAX_ROWS = 1 << 24
 # Commitments that a prover is taken to be able to try while an activations key is fresh, as a power of two.
 GRINDING_BITS = 64

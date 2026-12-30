@@ -16,7 +16,8 @@
 #   MIN_ROWS=2048 MAX_ROWS=4096 OUTPUT_LAYER=0 HASHES=0 bash scripts/serve.sh   # noise where upstream's plugin adds it by itself
 #   LOG_STEPS=0 bash scripts/serve.sh           # without the log that gives the coverage, for a timing run
 #   COMMIT=0 bash scripts/serve.sh              # without commitments
-#   MEMORY_GB=200 bash scripts/serve.sh         # more host memory for what the GPU computes until its picks are opened
+#   GPU_GB=30 bash scripts/serve.sh             # more memory on the GPU for what a pass leaves until its picks are copied
+#   HOST_GB=50 OPENERS=16 bash scripts/serve.sh # more host memory for hashes and picked activations, and more processes
 #   PROMPTS=400 INPUT_LEN=512 OUTPUT_LEN=512 RATE=3 bash scripts/serve.sh
 #   CONFIG=runs/my.toml bash scripts/serve.sh   # another config file than pouw.toml
 set -euo pipefail
@@ -59,8 +60,9 @@ wait_for $! grep -q "^listening" "$OUT/beacon.log"
 
 [ "$LOG_STEPS" = 1 ] && export MINER_LOG_STEPS="$OUT/steps.jsonl"
 if [ "$COMMIT" = 1 ]; then
-  export MINER_FEED_LAUNCHES=pouw.gpu_feed:start POUW_COMMIT_MEMORY_GB="${MEMORY_GB:-100}"
+  export MINER_FEED_LAUNCHES=pouw.gpu_feed:start POUW_COMMIT_GPU_GB="${GPU_GB:-20}"
   POUW_COMMIT="$(printf '%q ' --weights "$MODEL"/*.safetensors --settings "$CONFIG" \
+    --host-memory-gb "${HOST_GB:-20}" --openers "${OPENERS:-4}" \
     --transcript "$OUT/transcript.jsonl" --log "$OUT/commitments.jsonl")"
   export POUW_COMMIT
 fi
@@ -68,7 +70,7 @@ MINER_NO_MINING=$([ "$NOISE" = 1 ] && echo false || echo true) \
   MINER_DENSE_MIN_ROWS="${MIN_ROWS:-1}" MINER_DENSE_MAX_ROWS="${MAX_ROWS:-8192}" MINER_WRITE_TILE_HASHES="$HASHES" \
   PEARL_NOISY_OUTPUT_LAYER="$OUTPUT_LAYER" \
   vllm serve "$MODEL" --quantization pearl --port "$PORT" --max-model-len 8192 --max-num-batched-tokens 8192 \
-  --gpu-memory-utilization 0.85 --compilation-config "{\"cudagraph_capture_sizes\": [$BATCH_SIZES]}" \
+  --gpu-memory-utilization "${GPU_SHARE:-0.85}" --compilation-config "{\"cudagraph_capture_sizes\": [$BATCH_SIZES]}" \
   --tensor-parallel-size "$(python -m pouw settings tensor_parallel --settings "$CONFIG")" \
   > "$OUT/vllm.log" 2>&1 &
 pids+=($!)

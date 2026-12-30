@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Buffer, Iterator
+from collections.abc import Buffer, Iterable, Iterator
 from itertools import groupby
 from pathlib import Path
 
@@ -20,7 +20,7 @@ from .commitment import Claim, Commitment
 from .json_rpc import RpcClient
 from .tile_hashes import TileHashes
 from .transcript import COMMIT, OPEN, TIMESTAMP, append
-from .upstream import GET_KEYS, GPU_FORMAT, HASH_BYTES, Keys, NoisyProduct, OpenableProduct, QuantizedMatrix, TileFormat
+from .upstream import GET_KEYS, GPU_FORMAT, HASH_BYTES, Keys, NoisyProduct, QuantizedMatrix, TileFormat
 
 # Stands for the hash of a tile that the filter ignores, which upstream's library doesn't give. A GPU hashes every
 # tile, and the verifier takes any hash for one that it filters.
@@ -34,14 +34,15 @@ class Prover:
         self.keys_message = keys_message
         self.keys = Keys.read(keys_message)
         self.picks = picks
-        self.products: dict[Claim, OpenableProduct] = {}
+        # The committer, whose products other processes open, keeps here where it finds each.
+        self.products: dict[Claim, object] = {}
         # The hash of every tile, in the order of the claims, in pieces of any number of tiles.
         self.tile_hashes: list[Buffer] = []
         self.commitment: Commitment | None = None
         self._hashed_ahead: TileHashes | None = None
         self._committed: TileHashes | None = None
 
-    def add(self, claim: Claim, product: OpenableProduct, tile_hashes: list[Buffer]) -> None:
+    def add(self, claim: Claim, product: object, tile_hashes: list[Buffer]) -> None:
         """A multiplication that isn't in the commitment yet, since a commitment claims each once."""
         self.products[claim] = product
         self.tile_hashes += tile_hashes
@@ -74,8 +75,12 @@ class Prover:
             "commitment": self.commitment.digest.hex(),
             "tile": tile,
             "opened_tile": self.products[claim].open(row, col).encode(),
-            **self._committed.open(tile),
+            **self.tile_hash(tile),
         }
+
+    def tile_hash(self, tile: int) -> dict:
+        """The tile's hash with its path to the committed root."""
+        return self._committed.open(tile)
 
     def each_opening(self) -> Iterator[dict]:
         """The opening of every tile that the commitment picks, holding one multiplication's tree at a time."""
@@ -88,6 +93,7 @@ class Prover:
         return list(self.each_opening())
 
 
+# What takes a prover's commitments and openings has commit(prover), and open(openings), which gives their number.
 class LiveVerifier:
     """Answers a prover's calls as they come. Commitments and openings can go out at once, on a connection each."""
 
@@ -97,9 +103,9 @@ class LiveVerifier:
     def commit(self, prover: Prover) -> dict:
         return {"commitment": self._commitments.call(COMMIT, prover.commit())["reason"]}
 
-    def open(self, prover: Prover) -> dict:
-        answers = self._openings.call_each(OPEN, prover.openings())
-        return {"opened": f"{sum(answer['accepted'] for answer in answers)} of {len(answers)}"}
+    def open(self, openings: Iterable[dict]) -> int:
+        """How many the verifier accepted."""
+        return sum(answer["accepted"] for answer in self._openings.call_each(OPEN, list(openings)))
 
 
 class Transcript:
@@ -116,12 +122,12 @@ class Transcript:
         self._append(COMMIT, commitment)
         return {"commitment": "stamped"}
 
-    def open(self, prover: Prover) -> dict:
+    def open(self, openings: Iterable[dict]) -> int:
         opened = 0
-        for opening in prover.each_opening():
+        for opening in openings:
             self._append(OPEN, opening)
             opened += 1
-        return {"opened": opened}
+        return opened
 
     def _append(self, method: str, params: dict) -> None:
         with self._writing, self._path.open("a") as file:
@@ -148,4 +154,6 @@ def run(
         for B in matrices:
             prover.multiply(random_activations(m, B.shape[1]), B, format=format)
         committed = recipient.commit(prover)
-        print(json.dumps({"tiles": prover.commitment.tiles, **committed, **recipient.open(prover)}))
+        openings = prover.openings()
+        opened = f"{recipient.open(openings)} of {len(openings)}"
+        print(json.dumps({"tiles": prover.commitment.tiles, **committed, "opened": opened}))

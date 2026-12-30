@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import cached_property
 
 import numpy as np
@@ -12,6 +12,8 @@ from pearl_blake3 import MerkleProof, chunk_cvs, parent_cvs, root_cv
 HASH_BYTES = 32
 # The leaf size of the trees over a declared matrix and over the tiles' hashes.
 LEAF_BYTES = 1024
+# How much is hashed in one call.
+JOINED_BYTES = 32 << 20
 
 
 class MerkleTree:
@@ -28,8 +30,8 @@ class MerkleTree:
 
     def add(self, pieces: Iterable[np.ndarray]) -> None:
         """Hashes more data. The tree above it is built when its root or a path is first asked for."""
-        for piece in pieces:
-            self._held += piece.tobytes()
+        for held in self._joined(pieces):
+            self._held = held
             if len(self._held) > self._leaf_bytes:
                 # At least one byte stays held, since the only leaf of a tree is hashed otherwise than one of several.
                 whole = (len(self._held) - 1) // self._leaf_bytes * self._leaf_bytes
@@ -39,6 +41,18 @@ class MerkleTree:
                 self._hashed_leaves += whole // self._leaf_bytes
                 self._held = self._held[whole:]
         self.__dict__.pop("_layers", None)
+
+    def _joined(self, pieces: Iterable[np.ndarray]) -> Iterator[bytes]:
+        """What is held and the next pieces, many at once, since a call can take a millisecond to wake its threads."""
+        some, size = [], 0
+        for piece in pieces:
+            some.append(np.ascontiguousarray(piece).reshape(-1).view(np.uint8).data)
+            size += piece.nbytes
+            if size >= JOINED_BYTES:
+                yield b"".join([self._held, *some])
+                some, size = [], 0
+        if some:
+            yield b"".join([self._held, *some])
 
     @property
     def leaves(self) -> int:

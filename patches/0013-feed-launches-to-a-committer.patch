@@ -25,10 +25,10 @@ index 38569b3..4ea183b 100644
      return result
 diff --git a/miner/vllm-miner/src/vllm_miner/mining/launch_feed.py b/miner/vllm-miner/src/vllm_miner/mining/launch_feed.py
 new file mode 100644
-index 0000000..5634c89
+index 0000000..5fb5f22
 --- /dev/null
 +++ b/miner/vllm-miner/src/vllm_miner/mining/launch_feed.py
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,101 @@
 +"""Hands each forward pass's kept launches to a committer, before the next pass overwrites them.
 +
 +``MINER_FEED_LAUNCHES=module:function`` names it. The function is called once, when the worker
@@ -40,6 +40,7 @@ index 0000000..5634c89
 +import os
 +from collections.abc import Callable, Iterable
 +from dataclasses import dataclass
++from typing import Any
 +
 +from .kept_launch import KeptLaunch, kept_launch
 +from .lottery import activation_commit_leaf
@@ -64,6 +65,11 @@ index 0000000..5634c89
 +_consumer: Callable[[list[FedLaunch]], None] | None = None
 +# The rows of each layer's launch replayed since the last hand-over, by layer id.
 +_replayed: dict[int, int] = {}
++# For each batch, its layers' states and job contexts, and the launches made of them. The same
++# launches are handed over until the keys change: a pass has over a hundred, and a small batch
++# takes a few milliseconds.
++_made: dict[tuple, tuple[list, list, list[FedLaunch]]] = {}
++_KEPT_BATCHES = 4096
 +
 +
 +def start() -> None:
@@ -85,27 +91,42 @@ index 0000000..5634c89
 +
 +def hand_over() -> None:
 +    """Call it after a pass's sampling step, and before a new job's keys are published."""
-+    from ..layer_state import lookup_state_by_layer_id
-+
 +    if not _replayed:
 +        return
-+    launches = []
-+    for layer_id, m in _replayed.items():
-+        state = lookup_state_by_layer_id(layer_id)
-+        kept, ctx = kept_launch(state, m), state.job_ctx
-+        if kept is None or ctx is None:
-+            continue
-+        launches.append(
-+            FedLaunch(
-+                layer_name=state.layer_name,
-+                m=m,
-+                n=state.n,
-+                k=state.k,
-+                commit_leaf=activation_commit_leaf(m, state.k, state.weight.device),
-+                incomplete_header=bytes(ctx.job.incomplete_header_bytes),
-+                ancestor_header=bytes(ctx.b_proof.ancestor_header),
-+                kept=kept,
-+            )
-+        )
++    batch = tuple(_replayed.items())
 +    _replayed.clear()
++    states, contexts, launches = _made.get(batch) or _make(batch)
++    if any(state.job_ctx is not context for state, context in zip(states, contexts, strict=True)):
++        _, _, launches = _make(batch)
 +    _consumer(launches)
++
++
++def _make(batch: tuple[tuple[int, int], ...]) -> tuple[list, list, list[FedLaunch]]:
++    from ..layer_state import lookup_state_by_layer_id
++
++    states = [lookup_state_by_layer_id(layer_id) for layer_id, _ in batch]
++    contexts = [state.job_ctx for state in states]
++    launches = []
++    for state, context, (_, m) in zip(states, contexts, batch, strict=True):
++        if (launch := _launch(state, context, m)) is not None:
++            launches.append(launch)
++    if len(_made) >= _KEPT_BATCHES:
++        _made.clear()
++    _made[batch] = states, contexts, launches
++    return _made[batch]
++
++
++def _launch(state: Any, context: Any, m: int) -> FedLaunch | None:
++    kept = kept_launch(state, m)
++    if kept is None or context is None:
++        return None
++    return FedLaunch(
++        layer_name=state.layer_name,
++        m=m,
++        n=state.n,
++        k=state.k,
++        commit_leaf=activation_commit_leaf(m, state.k, state.weight.device),
++        incomplete_header=bytes(context.job.incomplete_header_bytes),
++        ancestor_header=bytes(context.b_proof.ancestor_header),
++        kept=kept,
++    )

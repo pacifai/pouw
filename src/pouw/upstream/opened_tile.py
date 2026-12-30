@@ -303,6 +303,11 @@ class KeptProduct(OpenableProduct):
         super().__init__(keys, A, n, format, key_age)
         self.a_roots, self.b_roots = a_roots, b_roots
 
+    @property
+    def holds_its_activations(self) -> bool:
+        """Whether the activations have the Merkle roots that the GPU gave them."""
+        return self._roots(self._a_tree) == self.a_roots
+
     @cached_property
     def _b_tree(self) -> PlanarCommitment:
         _, n, k = self.shape
