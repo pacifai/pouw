@@ -77,7 +77,8 @@ python -m pouw credit runs/log.jsonl
 ### GPU
 
 Upstream's kernels need a Hopper GPU, such as an H100, and a driver that
-supports CUDA 13. Copy the repository to the host and run:
+supports CUDA 13. Upstream's plugin also runs on a B200 or a B300, where the
+patches write no hashes. Copy the repository to the host and run:
 
 ```bash
 bash scripts/setup_pod.sh     # builds upstream with the patches, and downloads the model

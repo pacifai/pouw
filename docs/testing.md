@@ -24,6 +24,7 @@ weights are small and random, except where the table says otherwise.
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
 | Coverage report | Work split by operation and reason, on made-up logs | `test_coverage` | CPU |
+| The patched plugin | Its batch sizes, its step log, and what each layer keeps for a commitment, with stand-ins for the kernels | `test_plugin_patches` | CPU |
 
 [patches/README.md](../patches/README.md) says the same for each patch to
 upstream's plugin.
@@ -31,9 +32,11 @@ upstream's plugin.
 ## Not tested
 
 - **The code here against a GPU.** The H100 sessions ran earlier versions of
-  the verifier. The final code has only met the CPU prover.
-- **Patches `0003`, `0004` and `0008` to `0010`** have no automated test. They
-  need a GPU.
+  the verifier, and upstream's plugin of 2026-11-30. The final code has only
+  met the CPU prover, and the plugin at the pinned commit hasn't run with the
+  patches on any GPU.
+- **The kernel's part of patch `0009`, and the hook of `0004` into vLLM**, have
+  no automated test. They need a GPU.
 - **The GPU's commitments** came from a script that is not in this repository.
 
 ## The next GPU session
@@ -42,8 +45,9 @@ One session on the final code, on one H100 unless noted, should cover:
 
 1. **The whole protocol at the default settings.** The GPU commits under each
    key and opens every pick. Every commitment is credited.
-2. **Keys that change while vLLM replays its graphs** (`0010`), with no
-   multiplication from Python in between.
+2. **Keys that change while vLLM replays its graphs.** Upstream writes the
+   current keys to the GPU before each forward pass. Every tile recomputes
+   under the key that its commitment names.
 3. **Padding.** At a light load, the credit leaves the padding out and agrees
    with the coverage report.
 4. **The strongest cheater.** A prover that serves and does other work on the
