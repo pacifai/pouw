@@ -66,8 +66,22 @@ until curl -sf -o /dev/null "localhost:$PORT/health"; do
   sleep 2
 done
 date +%s.%N > "$OUT/ready"
-! grep -m1 "failed to compile" "$OUT/vllm.log" >&2 || echo "$CONFIG: some batch sizes run without noise" >&2
 
+# The server serves on without noise or without its committer, and then its speed says nothing. So each load needs both.
+fail() { echo "$CONFIG FAILED: $1; see $OUT/vllm.log" >&2; exit 1; }
+committer() { pgrep -f "pouw commit .*$SOCKET" > /dev/null; }
+healthy() {
+  case $CONFIG in bf16|plain) return ;; esac
+  ! grep -m3 -E "mining disabled|failed to compile|publication failed" "$OUT/vllm.log" | cut -c1-400 >&2 || fail "a layer runs without noise"
+  [ "$CONFIG" = commit ] || return 0
+  ! grep -m1 "The committer stopped" "$OUT/vllm.log" >&2 || fail "its committer died"
+  committer || fail "no committer runs"
+}
+healthy
+if [ "$CONFIG" = commit ]; then  # It writes its first line once it has its memory and its openers.
+  for _ in $(seq 60); do [ ! -s "$OUT/commitments.jsonl" ] || break; sleep 2; done
+  [ -s "$OUT/commitments.jsonl" ] || fail "the committer never started"
+fi
 caught_up() { python "$HERE/tally.py" --wait "$OUT/commitments.jsonl" 150 || echo "$CONFIG: $1 wasn't all opened in time" >&2; }
 [ "$CONFIG" != commit ] || caught_up "the warm-up"
 for load in "$@"; do
@@ -89,16 +103,21 @@ for load in "$@"; do
     --seed 0 --percentile-metrics ttft,tpot,itl --metric-percentiles 50,90,99 --save-result --result-dir "$OUT/$load" \
     --result-filename bench.json > "$OUT/$load/bench.log" 2>&1 || { echo "$CONFIG $load failed" >&2; tail -5 "$OUT/$load/bench.log" >&2; }
   date +%s.%N > "$OUT/$load/until"
+  [ -s "$OUT/$load/bench.json" ] || fail "the $load load gave no result"
   # What the GPU still holds has to be opened before the server stops, or the next load begins.
   [ "$CONFIG" != commit ] || caught_up "$load"
+  healthy
+  [ "$CONFIG" != commit ] || grep -q '"commitments"' "$OUT/commitments.jsonl" || fail "nothing was committed under $load"
 done
 stop; trap - EXIT
 [ "$CONFIG" = commit ] || exit 0
 for _ in $(seq 60); do pgrep -f "$SOCKET" > /dev/null || break; sleep 1; done
+[ -s "$OUT/transcript.jsonl" ] || fail "there is no transcript"
 key=$(sed -n 's/^public key: //p' "$OUT/beacon.log")
 date +%s.%N > "$OUT/check-since"
 python -m pouw check-transcripts "$OUT/transcript.jsonl" --weights "$MODEL"/*.safetensors --settings "$OUT/settings.toml" \
-  --beacon-key "$key" --log "$OUT/verdicts.jsonl" > /dev/null 2> "$OUT/check.log" || tail -3 "$OUT/check.log" >&2
+  --beacon-key "$key" --log "$OUT/verdicts.jsonl" > /dev/null 2> "$OUT/check.log" || { tail -3 "$OUT/check.log" >&2; fail "the check of the transcript stopped"; }
 date +%s.%N > "$OUT/check-until"
 python "$HERE/tally.py" "$OUT" | tee "$OUT/tables.txt"
+grep -q '"accepted": true.*"tile": [0-9]' "$OUT/verdicts.jsonl" || fail "no opening was accepted"
 [ -n "${KEEP_TRANSCRIPT:-}" ] || rm -f "$OUT/transcript.jsonl"

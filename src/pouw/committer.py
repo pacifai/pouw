@@ -243,7 +243,8 @@ class HostMemory:
         # The system gives each page out at its first use, which is too slow to leave for later.
         self.tensor.zero_()
         self.array = self.tensor.numpy()
-        self.pinned = self._pin()
+        # What CUDA answered to pinning it: 0 if it did, 801 in confidential computing mode, None without a GPU.
+        self.pin_error = self._pin()
         self._ring = Ring(size)
         self.take, self.give_back = self._ring.take, self._ring.give_back
 
@@ -251,16 +252,18 @@ class HostMemory:
     def used(self) -> int:
         return self._ring.used
 
-    def _pin(self) -> bool:
+    def _pin(self) -> int | None:
         """Lets the GPU copy straight into it, which is several times faster, where CUDA allows it."""
         if not torch.cuda.is_available():
-            return False
-        cuda = torch.cuda.cudart()
-        if not cuda.cudaHostRegister(self.tensor.data_ptr(), self.tensor.numel(), 0):
-            return True
-        # In confidential computing mode it refuses. The error would come up again in PyTorch's next call.
-        cuda.cudaGetLastError()
-        return False
+            return None
+        error = int(torch.cuda.cudart().cudaHostRegister(self.tensor.data_ptr(), self.tensor.numel(), 0))
+        if error:
+            # CUDA keeps the error, and PyTorch raises it at its next call. This call takes it.
+            try:
+                torch.zeros(1, device="cuda").add_(1)
+            except RuntimeError:
+                pass
+        return error
 
 
 @dataclass

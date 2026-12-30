@@ -1,0 +1,34 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/b_side/prepare.py b/miner/vllm-miner/src/vllm_miner/b_side/prepare.py
+index c3cbcf3..6615756 100644
+--- a/miner/vllm-miner/src/vllm_miner/b_side/prepare.py
++++ b/miner/vllm-miner/src/vllm_miner/b_side/prepare.py
+@@ -82,7 +82,10 @@ def _enqueue_bytes(dst: torch.Tensor, payload: torch.Tensor) -> None:
+         return
+     with _key_lock:
+         if _key_rows is None:
+-            _key_rows = torch.empty((_KEY_ROWS, _KEY_BYTES), dtype=torch.uint8).pin_memory()
++            # The first upload can come from a pass that vLLM runs in inference mode, and later
++            # ones from outside it, where PyTorch refuses to write to a tensor made inside.
++            with torch.inference_mode(False):
++                _key_rows = torch.empty((_KEY_ROWS, _KEY_BYTES), dtype=torch.uint8).pin_memory()
+         row = _key_next
+         event = _key_events[row]
+         if event is not None and not event.query():
+@@ -446,7 +449,7 @@ def publish_live_job() -> None:
+             try:
+                 current_context(state, job)
+             except Exception as exc:
+-                reason = f"B publication failed ({type(exc).__name__})"
++                reason = f"B publication failed ({type(exc).__name__}: {exc})"
+                 state.disable_mining(reason)
+                 if serves_from_published_weights:
+                     state.serving_weights_corrupted = (
+@@ -505,7 +508,7 @@ def prepare_mining(job: MiningJob | None, *, keep_published: bool = False) -> bo
+             _LOGGER.warning(f"mining preparation OOM on {state.layer_name}; device cooldown")
+             ready = False
+         except Exception as exc:
+-            state.disable_mining(f"mining preparation failed ({type(exc).__name__})")
++            state.disable_mining(f"mining preparation failed ({type(exc).__name__}: {exc})")
+             ready = False
+     _LOGGER.info(
+         f"Mining preparation of {len(states)} layer(s) took {time.monotonic() - started:.1f}s "

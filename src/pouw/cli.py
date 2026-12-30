@@ -84,7 +84,7 @@ def commit(args: argparse.Namespace) -> None:
     threading.Thread(target=watcher.watch, daemon=True).start()
     with _ready(args.log).open("a") if args.log else nullcontext(sys.stderr) as log:
         report = partial(_log_line, log)
-        report({"openers": args.openers, "host_gb": args.host_memory_gb, "pinned": host.pinned})
+        report({"openers": args.openers, "host_gb": args.host_memory_gb, "pin_error": host.pin_error})
         Committer(
             gpu,
             host,

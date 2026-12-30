@@ -94,13 +94,15 @@ def test_ring_frees_the_oldest_pieces_first():
 
 
 @pytest.fixture
-def no_gpu(monkeypatch):
-    event = SimpleNamespace(record=lambda: None, synchronize=lambda: None)
-    monkeypatch.setattr(torch.cuda, "Event", lambda blocking: event)
+def gpu_or_stand_in(monkeypatch):
+    """On a machine with a GPU, the feed and the committer share its memory, as beside a server."""
+    if not torch.cuda.is_available():
+        event = SimpleNamespace(record=lambda: None, synchronize=lambda: None)
+        monkeypatch.setattr(torch.cuda, "Event", lambda blocking: event)
 
 
 @pytest.mark.parametrize("more", [[], ["--copy-all"]])
-def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu, tmp_path, more):
+def test_passes_become_a_transcript_that_earns_credit(tensors, declared, gpu_or_stand_in, tmp_path, more):
     settings, weights = tmp_path / "settings.toml", tmp_path / "weights.safetensors"
     settings.write_text(f"proven_share = 0.1\nmax_key_age_s = {MAX_KEY_AGE_S}\n")
     save_file({name: torch.from_numpy(tensor).to(torch.bfloat16) for name, tensor in tensors.items()}, str(weights))
@@ -135,6 +137,28 @@ def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu,
     assert verdict.accepted and Counter(verdict.matrices) == {O_PROJ: 2, GATE_UP: 1}
     verdicts = [verifier.open(opening) for _, opening in openings]
     assert all(v.accepted for v in verdicts) and verdicts[-1].credit > 0
+
+
+def test_feed_says_that_its_committer_died(gpu_or_stand_in, capfd):
+    feed = GpuFeed(["--no-such-option"], 400_000)
+    feed.committer.wait(timeout=60)
+    feed.reclaiming.join(timeout=60)
+    assert "The committer stopped (exit code 2)" in capfd.readouterr().err
+
+
+def test_memory_that_cuda_refuses_to_pin_is_used_unpinned(monkeypatch):
+    kernels = []
+
+    def first_kernel_after_the_refusal(*_, **__):
+        kernels.append(1)
+        raise RuntimeError("CUDA error: operation not supported")
+
+    host = HostMemory(4096)
+    assert host.pin_error is None  # No GPU was asked.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "cudart", lambda: SimpleNamespace(cudaHostRegister=lambda *_: 801))
+    monkeypatch.setattr(torch, "zeros", first_kernel_after_the_refusal)
+    assert host._pin() == 801 and kernels
 
 
 class _Commitments:

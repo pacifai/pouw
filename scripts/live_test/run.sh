@@ -6,7 +6,7 @@
 #   list 5         everything copied at once, faster keys, and weights keys that expire during the run
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"
-RUN="${RUN:-$BASE/results/live-$(date +%m%d-%H%M)}"; mkdir -p "$RUN"
+RUN="${RUN:-$BASE/results/live-$(date +%m%d-%H%M)-${SLURM_JOB_ID:-0}}"; mkdir -p "$RUN"
 IFS=, read -ra gpus <<< "${CUDA_VISIBLE_DEVICES:-0}"
 # The longest that a server has taken, with its loads and its check, and what the tables need at the end.
 SERVER_S="${SERVER_S:-1500}" END_S=300
@@ -46,5 +46,5 @@ for slot in $(seq 0 $((count - 1))); do
 done
 wait
 python "$HERE/tally.py" "$RUN" | tee "$RUN/tables.txt"
-[ ! -f "$RUN/failed.txt" ] || { echo; echo "Failed:"; cat "$RUN/failed.txt"; }
 echo "results: $RUN"
+[ ! -f "$RUN/failed.txt" ] || { echo; echo "Failed:"; cat "$RUN/failed.txt"; exit 1; }

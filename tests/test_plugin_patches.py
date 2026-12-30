@@ -385,3 +385,18 @@ def test_launch_keeps_nothing_unless_asked(plugin, monkeypatch, launch):
     kept_launch.allocate(layer())
     assert kept_launch.kept_launch(layer(), M) is None
     assert launch(None)["digests"] is None
+
+
+def test_new_keys_reach_a_layer_in_and_out_of_inference_mode(plugin, monkeypatch):
+    """vLLM's first passes run in inference mode, and the plugin's last preparation before serving outside it."""
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self)
+    monkeypatch.setattr(torch.cuda, "Event", lambda: SimpleNamespace(record=lambda: None, query=lambda: True))
+    prepare, given = plugin("b_side.prepare"), []
+    on_gpu = SimpleNamespace(is_cuda=True, copy_=lambda source, non_blocking=False: given.append(bytes(source.numpy())))
+    with torch.inference_mode():
+        made_inside = torch.empty(32, dtype=torch.uint8)
+        prepare._enqueue_bytes(on_gpu, prepare._as_bytes_tensor(b"a" * 32))
+    with pytest.raises(RuntimeError, match="inference"):
+        made_inside.zero_()
+    prepare._enqueue_bytes(on_gpu, prepare._as_bytes_tensor(b"b" * 32))
+    assert given == [b"a" * 32, b"b" * 32]

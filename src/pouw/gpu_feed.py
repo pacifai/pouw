@@ -28,6 +28,8 @@ from .committer import KEPT_LAYOUTS, Launch, Layout, Pass, Ring
 # 1.2 MB for each row of a batch, and a pass stays there until its key's commitment is made and its picks are copied.
 ARGUMENTS, MEMORY_GB = "POUW_COMMIT", "POUW_COMMIT_GPU_GB"
 DEFAULT_MEMORY_GB = 20
+# The server goes on without its committer, and says so in its log.
+STOPPED = "The committer stopped"
 
 
 class GpuFeed:
@@ -43,6 +45,7 @@ class GpuFeed:
             self._memory = torch.frombuffer(mmap.mmap(descriptor, memory_bytes), dtype=torch.uint8)
             shared, handle = str(descriptor), None
         self._ring = Ring(memory_bytes)
+        self._closed = False
         self._left_out = 0
         # What each layer leaves, as bytes, by its name and its rows. The plugin keeps it in the same place every time.
         self._parts: dict[tuple[str, int], list[torch.Tensor]] = {}
@@ -66,8 +69,9 @@ class GpuFeed:
         if handle is not None:
             self.committer.stdin.write(handle + "\n")
             self.committer.stdin.flush()
-        for target in (self._tell, self._reclaim):
-            threading.Thread(target=target, daemon=True).start()
+        threading.Thread(target=self._tell, daemon=True).start()
+        self.reclaiming = threading.Thread(target=self._reclaim, daemon=True)
+        self.reclaiming.start()
 
     def __call__(self, launches: list) -> None:
         """Enqueues the copies of one pass's launches, which the GPU makes before it runs the next pass."""
@@ -144,11 +148,14 @@ class GpuFeed:
 
     def close(self) -> None:
         """Tells the committer that no pass follows, as the end of the server's process does."""
+        self._closed = True
         self._copied.put(None)
 
     def _reclaim(self) -> None:
         for start in self.committer.stdout:
             self._ring.give_back(int(start))
+        if not self._closed:
+            print(f"{STOPPED} (exit code {self.committer.wait()}). Nothing is committed.", file=sys.stderr, flush=True)
 
 
 def start() -> GpuFeed:
