@@ -10,11 +10,15 @@
 # CONFIG names the config file, by default the repository's pouw.toml. Its
 # [model] table names the Hugging Face checkpoint to download, a bf16 one.
 #
-# Expects an nvidia/cuda:13.0.x-devel image on a host whose driver supports
-# CUDA 13, because upstream builds against PyTorch for CUDA 13.0.
+# UPSTREAM_DIR and MODEL name where upstream and the checkpoint go, for a host
+# where you aren't root.
+#
+# Expects a host whose driver supports CUDA 13, because upstream builds against
+# PyTorch for CUDA 13.0, and a root user or an installed libatomic.
 set -euo pipefail
 
-UPSTREAM_DIR=/opt/upstream
+UPSTREAM_DIR="${UPSTREAM_DIR:-/opt/upstream}"
+MODEL="${MODEL:-/root/model}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${CONFIG:-$REPO/pouw.toml}"
 
@@ -26,7 +30,7 @@ if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
 fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
 # The plugin's kernels link libatomic, which the CUDA image lacks.
-dpkg -s libatomic1 >/dev/null 2>&1 || { apt-get update -q >/dev/null && apt-get install -y -q libatomic1 >/dev/null; }
+ldconfig -p | grep -q libatomic.so.1 || { apt-get update -q >/dev/null && apt-get install -y -q libatomic1 >/dev/null; }
 
 bash "$REPO/scripts/fetch_upstream.sh" "$UPSTREAM_DIR"
 
@@ -37,7 +41,6 @@ uv python install 3.12
 uv sync --package vllm-miner --reinstall-package py-pearl-mining
 uv pip install -q --python "$UPSTREAM_DIR/.venv/bin/python" -r "$REPO/pyproject.toml"
 
-MODEL=/root/model
 model=$(PYTHONPATH="$REPO/src" "$UPSTREAM_DIR/.venv/bin/python" -m pouw settings model.repo model.revision \
   --settings "$CONFIG")
 read -r MODEL_REPO MODEL_REVISION <<< "$model"
