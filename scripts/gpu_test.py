@@ -68,6 +68,29 @@ def english(tokenizer, tokens):
     return tokenizer.encode("\n\n".join(topics[name] for name in sorted(topics)))[:tokens]
 
 
+# The keys that each layer's last launch ran under, by layer id. The plugin takes new keys before every step, and a last
+# step that computes nothing leaves a layer's own keys newer than its launch.
+LAUNCHED = {}
+
+
+def keys_of_launch(state):
+    return LAUNCHED.get(state.layer_id, state.job_ctx)
+
+
+def note_keys_at_launch():
+    from vllm_miner.layer_state import lookup_state_by_layer_id
+    from vllm_miner.mining import graph_hooks
+
+    run = graph_hooks._run_mined_replay
+
+    def noted(manifest, replay):
+        for layer_id, _ in manifest:
+            LAUNCHED[layer_id] = lookup_state_by_layer_id(layer_id).job_ctx
+        return run(manifest, replay)
+
+    graph_hooks._run_mined_replay = noted
+
+
 class Beacon:
     """Issues pouw's keys straight into the plugin, on a clock that the test moves."""
 
@@ -78,6 +101,7 @@ class Beacon:
 
         self.issuer, self.now = KeyIssuer(a_interval_s=1, w_interval_s=W_INTERVAL_S, keep_s=10**9), time.time()
         self.manager = try_get_async_manager()
+        note_keys_at_launch()
 
     def issue(self, later_s):
         """New keys, once the plugin has them. A jump past every listed weights key replaces them all."""
@@ -198,7 +222,7 @@ class TileCheck:
     def _keys(self, state):
         from pouw.upstream import ActivationsKey
 
-        return self.issuer.lookup(ActivationsKey(bytes(state.job_ctx.job.incomplete_header_bytes)))
+        return self.issuer.lookup(ActivationsKey(bytes(keys_of_launch(state).job.incomplete_header_bytes)))
 
     def _check_layer(self, state, keys, last_step):
         import numpy as np
@@ -230,7 +254,7 @@ class TileCheck:
             QuantizedMatrix(kept.codes.cpu().numpy(), scales),
             self.weights.matrices[name],
             replace(GPU_FORMAT, activations_leaf=leaf),
-            weights_keys.index(bytes(state.job_ctx.b_proof.ancestor_header)),
+            weights_keys.index(bytes(keys_of_launch(state).b_proof.ancestor_header)),
         )
         roots = bytes(kept.root_codes.cpu().numpy()), bytes(kept.root_scales.cpu().numpy())
         if roots != product.a_roots:

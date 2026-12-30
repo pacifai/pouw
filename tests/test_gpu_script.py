@@ -73,6 +73,7 @@ def after_a_pass(script, monkeypatch, tmp_path):
             proof = SimpleNamespace(ancestor_header=keys.weights_keys[key_age].raw)
             states.append(
                 SimpleNamespace(
+                    layer_id=i,
                     layer_name=name.removesuffix(".weight"),
                     n=B.shape[0],
                     k=B.shape[1],
@@ -108,6 +109,25 @@ def test_true_hashes_pass_under_a_new_and_an_older_weights_key(script, after_a_p
     keys = after_a_pass.issuer.issue(1000.0 + script.W_INTERVAL_S)
     step, _ = after_a_pass.multiply(keys, key_age=1)
     assert after_a_pass.check.run(step)["problems"] == []
+
+
+def test_a_pass_is_checked_under_the_keys_that_it_ran_with(script, after_a_pass, monkeypatch):
+    issuer = after_a_pass.issuer
+    step, _ = after_a_pass.multiply(issuer.issue(1000.0))
+    states = sys.modules["vllm_miner.layer_state"].all_states()
+    launched = {state.layer_id: state.job_ctx for state in states}
+    # Newer keys reach the layers before a step that computes nothing.
+    newer = SimpleNamespace(incomplete_header_bytes=issuer.issue(1005.0).activations_key.raw)
+    for state in states:
+        state.job_ctx = SimpleNamespace(job=newer, b_proof=state.job_ctx.b_proof)
+    confused = after_a_pass.check.run(step)
+    assert len(confused["problems"]) == len(states)
+    differ, checked = (sum(map(len, confused["differ"].values())), sum(confused["checked"].values()))
+    assert differ == checked - confused["filtered"] - confused["uneven_filtered"]
+
+    monkeypatch.setattr(script, "LAUNCHED", launched)
+    found = after_a_pass.check.run(step)
+    assert found["problems"] == [] and found["differ"] == {}
 
 
 def test_padding_is_told_by_what_it_holds(after_a_pass):

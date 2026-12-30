@@ -104,7 +104,7 @@ class RoundingCheck:
             return self.problems.append(f"{name} ran without noise")
         rows = launches[0]["rows"]
         kept = kept_launch(state, rows)
-        keys = self.issuer.lookup(ActivationsKey(bytes(state.job_ctx.job.incomplete_header_bytes)))
+        keys = self.issuer.lookup(ActivationsKey(bytes(gpu_test.keys_of_launch(state).job.incomplete_header_bytes)))
         weights_keys = [key.raw for key in keys.weights_keys]
         scales = kept.scales.cpu().view(torch.int16).numpy().view(np.uint16)
         product = NoisyProduct(
@@ -112,7 +112,7 @@ class RoundingCheck:
             QuantizedMatrix(kept.codes.cpu().numpy(), scales),
             self.matrices[name],
             replace(GPU_FORMAT, activations_leaf=activation_commit_leaf(rows, state.k, state.weight.device)),
-            weights_keys.index(bytes(state.job_ctx.b_proof.ancestor_header)),
+            weights_keys.index(bytes(gpu_test.keys_of_launch(state).b_proof.ancestor_header)),
         )
         if (bytes(kept.root_codes.cpu().numpy()), bytes(kept.root_scales.cpu().numpy())) != product.a_roots:
             self.problems.append(f"{name}: the GPU's Merkle roots of the activations differ ({rows} rows)")
