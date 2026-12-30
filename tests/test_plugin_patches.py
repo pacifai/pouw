@@ -389,9 +389,9 @@ def test_launch_keeps_nothing_unless_asked(plugin, monkeypatch, launch):
 
 def test_new_keys_reach_a_layer_in_and_out_of_inference_mode(plugin, monkeypatch):
     """vLLM's first passes run in inference mode, and the plugin's last preparation before serving outside it."""
+    prepare, given = plugin("b_side.prepare"), []
     monkeypatch.setattr(torch.Tensor, "pin_memory", lambda self: self)
     monkeypatch.setattr(torch.cuda, "Event", lambda: SimpleNamespace(record=lambda: None, query=lambda: True))
-    prepare, given = plugin("b_side.prepare"), []
     on_gpu = SimpleNamespace(is_cuda=True, copy_=lambda source, non_blocking=False: given.append(bytes(source.numpy())))
     with torch.inference_mode():
         made_inside = torch.empty(32, dtype=torch.uint8)
