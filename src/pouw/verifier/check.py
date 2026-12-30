@@ -10,8 +10,8 @@ from enum import StrEnum
 from functools import partial
 
 from ..commitment import Claim, Commitment, unproven_share
-from ..merkle_tree import MerkleTree
 from ..setup.declared_weights import DeclaredWeights
+from ..tile_hashes import TileHashes
 from ..upstream import GPU_FORMAT, GPU_TILE, ActivationsKey, Keys, OpenedTile
 from .key_source import KeySource
 
@@ -255,14 +255,14 @@ class Verifier:
         wrong_tile_voids.
         """
         try:
-            tile_hash, path = bytes.fromhex(params["tile_hash"]), [bytes.fromhex(node) for node in params["path"]]
+            tile_hash = TileHashes.committed(params, tile, commitment.tiles, commitment.root)
         except (KeyError, ValueError, TypeError) as e:
-            raise Rejection(Check.MALFORMED, "malformed tile hash or path") from e
+            raise Rejection(Check.MALFORMED, "malformed tile hashes or path") from e
+        if tile_hash is None:
+            raise Rejection(Check.TILE_HASH, "the tile's hash is not the committed one")
         right = tile_hash in recomputed
         if not right and None not in recomputed and self.wrong_tile_voids:
             raise Rejection(Check.TILE_HASH, "the tile's hash is not the recomputed one")
-        if MerkleTree.root_of(tile_hash, tile, commitment.tiles, path) != commitment.root:
-            raise Rejection(Check.TILE_HASH, "the tile's hash is not the committed one")
         return right
 
     def _take(self, accepted: AcceptedCommitment, tile: int, filtered: bool) -> tuple[int, float | None]:

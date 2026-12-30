@@ -24,6 +24,11 @@ picks itself and sends the openings with no round trip.
 - **An opening** holds the tile's rows of `A` with their Merkle paths, and the
   tile's hash with its path to the committed root. It leaves out the rows of
   `B`, 94% of the bytes, because the verifier has the declared matrix.
+- **The tree over the hashes** is a keyed BLAKE3 hash of them all, which is
+  itself a Merkle tree. A leaf holds the hashes of 32 tiles, so an opening
+  shows those next to its own too, one more kilobyte. A loaded H100 hashes up
+  to 300 million tiles in five seconds, by arithmetic, and a tree with a leaf
+  for each would take minutes to build in Python.
 - **Line 3.** A multiplication may be claimed once under a key. A commitment
   that repeats one is refused whole, so an honest prover leaves repeats out.
 - **Line 6.** The verifier recomputes the tile's hash and requires that one,

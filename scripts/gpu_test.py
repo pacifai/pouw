@@ -260,11 +260,11 @@ class TileCheck:
     def _check_commitment(self, keys):
         """The same through the protocol: one commitment to every tile, and the tiles that its hash picks."""
         from pouw.commitment import Commitment
-        from pouw.merkle_tree import MerkleTree
+        from pouw.tile_hashes import TileHashes
         from pouw.upstream import GPU_TILE
 
-        tree = MerkleTree(self.hashes)
-        commitment = Commitment(keys.activations_key, tree.root, tuple(self.products))
+        hashes = TileHashes(self.hashes)
+        commitment = Commitment(keys.activations_key, hashes.root, tuple(self.products))
         committed = self.verifier.commit({"keys": keys.message(), **commitment.to_dict()}, now=keys.issued_at + 1)
         if not committed.accepted:
             return self._problem([f"the verifier refused the commitment: {committed.reason}"])
@@ -277,8 +277,7 @@ class TileCheck:
                     "commitment": commitment.digest.hex(),
                     "tile": tile,
                     "opened_tile": opened.encode(),
-                    "tile_hash": self.hashes[tile].hex(),
-                    "path": [node.hex() for node in tree.path(tile)],
+                    **hashes.open(tile),
                 }
             )
             self.found["tiles"] += 1

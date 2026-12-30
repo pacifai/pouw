@@ -12,7 +12,7 @@ The code follows the protocol's algorithms, and uses its words.
 | 2 SETUP | `src/pouw/setup/`: `declared_weights.py`, the declared model's matrices as the GPU holds them; `settings.py`, the config file; `checkpoint_download.py` |
 | 3 ISSUE_KEYS | `src/pouw/beacon/`: `issuer.py`, fresh keys; `signatures.py`, the beacon's signatures; `service.py`, its calls |
 | 4 NOISY_MULTIPLY, 5 COMMIT, 6 OPEN | `src/pouw/prover.py`, an honest prover on the CPU. The GPU's part is upstream's plugin with `patches/` |
-| 5 COMMIT, for both sides | `src/pouw/commitment.py`: claims, the commitment's digest, its picks, and the share of work they could miss; `merkle_tree.py`, the tree over the tiles' hashes |
+| 5 COMMIT, for both sides | `src/pouw/commitment.py`: claims, the commitment's digest, its picks, and the share of work they could miss; `tile_hashes.py`, the tree over the tiles' hashes |
 | 7 CHECK | `src/pouw/verifier/`: `check.py`, one method for each line; `key_source.py`, whether the verifier is online or reads signatures; `service.py`, its calls and log; `credit.py`, a log added up |
 | Transcripts | `src/pouw/transcript.py`, the file; `verifier/service.py` reads it |
 

@@ -9,6 +9,7 @@ keys, quantized matrices, and opened tiles.
 """
 
 from .keys import GET_KEYS, LISTED_WEIGHTS_KEYS, ActivationsKey, Keys, RandomBytes, WeightsKey
+from .merkle_tree import HASH_BYTES, LEAF_BYTES, MerkleTree
 from .opened_tile import GPU_FORMAT, GPU_TILE, GpuType, NoisyProduct, OpenedTile, TileFormat, TileShape
 from .quantized_matrix import QuantizedMatrix
 from .weight_tree import WeightTree
@@ -17,10 +18,13 @@ __all__ = [
     "GET_KEYS",
     "GPU_FORMAT",
     "GPU_TILE",
+    "HASH_BYTES",
+    "LEAF_BYTES",
     "LISTED_WEIGHTS_KEYS",
     "ActivationsKey",
     "GpuType",
     "Keys",
+    "MerkleTree",
     "NoisyProduct",
     "OpenedTile",
     "QuantizedMatrix",

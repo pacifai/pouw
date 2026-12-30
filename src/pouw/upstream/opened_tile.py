@@ -19,7 +19,8 @@ from miner_base.protocol import MiningConfiguration, commitment_keys
 from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hashes_v4
 
 from .keys import ActivationsKey, Keys, WeightsKey
-from .quantized_matrix import LEAF_BYTES, QuantizedMatrix
+from .merkle_tree import LEAF_BYTES
+from .quantized_matrix import QuantizedMatrix
 from .weight_tree import OpenedPlane, WeightTree
 
 T = TypeVar("T")
