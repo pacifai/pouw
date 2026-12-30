@@ -1,4 +1,4 @@
-"""How often does an honest tile's hash differ from the verifier's, and does the either-rounding rule explain all of them?
+"""How often does an honest tile's hash differ from the verifier's, and does the either-rounding rule explain it?
 
   python rounding_test.py --model <a Llama 3.1 8B checkpoint> --out <folder> --minutes 60
 
