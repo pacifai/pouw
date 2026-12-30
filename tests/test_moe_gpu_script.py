@@ -1,0 +1,99 @@
+"""The checks of scripts/moe_gpu_test.py, on what a GPU would leave behind, computed here on the CPU."""
+
+import importlib.util
+import json
+from dataclasses import replace
+from itertools import accumulate
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import torch
+from helpers import K, M, expert_weights, issue, new_verifier, random_routing
+from safetensors.torch import save_file
+
+from pouw.commitment import Claim
+from pouw.prover import FILTERED_HASH, random_activations
+from pouw.upstream import EXPERT_FORMAT, Keys, NoisyProduct
+
+EXPERTS, LEAF = 4, 512
+
+
+@pytest.fixture(scope="module")
+def script():
+    path = Path(__file__).parent.parent / "scripts" / "moe_gpu_test.py"
+    spec = importlib.util.spec_from_file_location("moe_gpu_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _checkpoint(folder, layers):
+    """An expert layer's bf16 matrices, once for each of the layers, in two files."""
+    tensors = {
+        name.replace("layers.0", f"layers.{layer}"): torch.from_numpy(weights).to(torch.bfloat16)
+        for layer in layers
+        for name, weights in expert_weights(EXPERTS).items()
+    }
+    files = {"a.safetensors": sorted(tensors)[::2], "b.safetensors": sorted(tensors)[1::2]}
+    for file, names in files.items():
+        save_file({name: tensors[name] for name in names}, str(folder / file))
+    index = {"weight_map": {name: file for file, names in files.items() for name in names}}
+    (folder / "model.safetensors.index.json").write_text(json.dumps(index))
+    return {name: weights.float().numpy() for name, weights in tensors.items()}
+
+
+def test_declares_the_experts_of_three_layers(script, tmp_path):
+    tensors = _checkpoint(tmp_path, range(2, 7))
+    layers = script.expert_layers(tmp_path)
+    assert layers == [2, 4, 6]
+    declared = script.declared_experts(tmp_path, layers, False).matrices
+    expected = new_verifier(tensors).weights.matrices
+    assert set(declared) == {f"model.layers.{layer}.mlp.experts.gate_up_proj.weight" for layer in layers}
+    assert all((matrix.codes == expected[name].codes).all() for name, matrix in declared.items())
+
+
+def test_a_true_pass_is_credited_and_a_wrong_hash_or_routing_is_reported(script, monkeypatch, capsys):
+    monkeypatch.setattr(script, "PICKS", 20)
+    verifier = new_verifier(expert_weights(EXPERTS))
+    ((name, matrix),) = verifier.weights.matrices.items()
+    keys, routing = Keys.read(issue(verifier)), random_routing(EXPERTS)
+    A = random_activations(M, K, 7)
+    format = replace(EXPERT_FORMAT, activations_leaf=LEAF)
+    product = NoisyProduct(keys, A, matrix, format, routing=routing)
+    claim = Claim(*product.shape, product.a_roots, product.b_roots, product.weights_key, product.routing)
+    hashes = [
+        product.open(*claim.corner(tile)).recompute_hash(keys.activations_key) or FILTERED_HASH
+        for tile in range(claim.tiles)
+    ]
+
+    def tensor(raw):
+        return torch.frombuffer(bytearray(raw), dtype=torch.uint8)
+
+    codes, scales = A.planes()
+    kept = SimpleNamespace(
+        codes=codes,
+        scales=scales,
+        root_codes=tensor(product.a_roots[0]),
+        root_scales=tensor(product.a_roots[1]),
+        tokens=torch.tensor([row for rows in routing for row in rows], dtype=torch.int32),
+        m_indptr=torch.tensor([0, *accumulate(map(len, routing))], dtype=torch.int32),
+        commitments=tensor(product.routing.root + bytes(32)),
+        tile_hashes=lambda tile_rows: tensor(b"".join(hashes)).view(-1, 32),
+    )
+
+    again, same, own, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    assert again == claim and own == hashes and not problems
+    assert not script.check_commitment(verifier, keys, {again: same}, own)
+    assert "of its work" in capsys.readouterr().out
+
+    kept.commitments = tensor(bytes(64))
+    *_, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    assert problems == [f"{name}: the GPU's Merkle root of the routing differs"]
+    kept.commitments, true = tensor(product.routing.root + bytes(32)), list(hashes)
+    hashes[:] = [bytes([i % 256]) * 32 for i in range(claim.tiles)]
+    *_, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    assert len(problems) == 1 and problems[0].endswith("tiles have another hash")
+    hashes[:] = true[:-1]
+    *_, problems = script.check_layer(name, matrix, keys, 0, kept, LEAF)
+    assert problems == [f"{name}: {claim.tiles - 1} hashes for {claim.tiles} tiles"]
