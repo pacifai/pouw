@@ -9,7 +9,7 @@ Work that wasn't noisy gets one reason:
 
 | Reason | Work |
 |---|---|
-| skipped_layer | The lm_head, a weight multiplication the plugin runs without noise |
+| skipped_layer | The output layer, lm_head, when it ran without noise, as it does unless patches/0011 is turned on |
 | attention | Products of activations with activations: query-key scores and the value sum |
 | no_graph | Linear layers in a forward pass that ran outside vLLM's CUDA graphs, where the plugin adds no noise |
 | plain_in_graph | Linear layers that a graph runs plain, such as those of a batch under the plugin's minimum |
@@ -22,7 +22,6 @@ and outside the run's total.
 from __future__ import annotations
 
 import json
-import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -111,7 +110,8 @@ class RunCoverage:
         self.tallies = {op: Tally() for op in OPS}
         for step in self.steps:
             self._count_linear(step)
-            self._count_the_rest(step)
+            self._count_output_layer(step)
+            self._count_attention(step)
 
     @staticmethod
     def _read(path: Path, since: float) -> list[dict]:
@@ -135,11 +135,20 @@ class RunCoverage:
             t.noisy += covered
             t.reasons["no_graph" if step["graph"] == "NONE" else "plain_in_graph"] += total - covered
 
-    def _count_the_rest(self, step: dict) -> None:
-        """What never runs noisy: the output layer, and attention."""
-        lm_head = step["reqs"] * math.prod(self.model.nk("lm_head"))
-        self.tallies["lm_head"].total += lm_head
-        self.tallies["lm_head"].reasons["skipped_layer"] += lm_head
+    def _count_output_layer(self, step: dict) -> None:
+        """The output layer multiplies one row for each request in the pass, and needs no graph of vLLM's."""
+        t, (n, k) = self.tallies["lm_head"], self.model.nk("lm_head")
+        rows = sum(
+            launch["rows"] * launch["launches"] for launch in step["noisy"] if (launch["n"], launch["k"]) == (n, k)
+        )
+        covered = min(rows, step["reqs"])
+        t.total += step["reqs"] * n * k
+        t.noisy += covered * n * k
+        t.padding += (rows - covered) * n * k
+        t.reasons["skipped_layer"] += (step["reqs"] - covered) * n * k
+
+    def _count_attention(self, step: dict) -> None:
+        """Never noisy: it multiplies activations by each other."""
         attention = step["pairs"] * self.model.attention_per_pair()
         self.tallies["attention"].total += attention
         self.tallies["attention"].reasons["attention"] += attention

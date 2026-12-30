@@ -82,3 +82,22 @@ def test_work_is_split_by_what_each_forward_pass_ran_noisy(tmp_path):
     assert sum(r["uncovered_share"].values()) + r["noisy_share"] == pytest.approx(1)
     table = RunCoverage.table(r)
     assert "plain_in_graph" in table and "over 3 s" in table
+
+
+def test_output_layer_is_covered_by_the_requests_it_ran_noisy(tmp_path):
+    head = (100, 64)
+    run = write_run(
+        tmp_path,
+        [
+            # One row for each request, filled up to 64, also when the pass itself ran outside a graph.
+            step(101, 1000, reqs=5, noisy=[(*head, 64, 1)]),
+            step(102, 5, reqs=5, graph="NONE", noisy=[(*head, 64, 1)]),
+            step(103, 5, reqs=5),
+        ],
+    )
+    r = RunCoverage(run).report()
+    op, total = r["ops"]["lm_head"], r["macs"]
+    assert op["macs"] == 15 * 100 * 64
+    assert op["noisy_share"] * total == pytest.approx(10 * 100 * 64)
+    assert op["padding_share"] * total == pytest.approx(2 * 59 * 100 * 64)
+    assert op["uncovered_share"]["skipped_layer"] * total == pytest.approx(5 * 100 * 64)

@@ -81,19 +81,25 @@ checks it later ([record 0011](docs/decisions/0011-transcripts.md)).
 
 ## Coverage and limits
 
-The noise covers the four weight multiplications of each transformer layer
-(`qkv_proj`, `o_proj`, `gate_up_proj`, and `down_proj`). These run without
-noise and earn no credit:
+The noise covers every multiplication by a weight matrix in a dense model: the
+four of each transformer layer (`qkv_proj`, `o_proj`, `gate_up_proj`, and
+`down_proj`), and the output layer (`lm_head`), which turns the last layer's
+output into a score for each token. Upstream's plugin leaves the output layer
+out, and a patch adds it
+([record 0013](docs/decisions/0013-cover-the-output-layer.md)). It hasn't run
+on a GPU at this upstream version. These run without noise and earn no credit:
 
-- The output layer (`lm_head`), which vLLM builds as an embedding layer.
 - Attention, which multiplies activations by each other and uses no weights.
+- An output layer that shares its weights with the embeddings, or whose
+  vocabulary isn't a multiple of 64.
 - Mixture-of-experts layers. Upstream's plugin adds noise to part of them on
   newer GPUs, and pouw doesn't verify it.
 - Batches outside the plugin's limits, 2,048 to 4,096 rows by default. A patch
-  sets them, down to 4 rows, because a tile takes 4.
+  sets them, down to a single row: a tile takes 4, and rows of zeros fill it.
 - Forward passes that vLLM runs outside its CUDA graphs. It records graphs for
   up to 512 rows on an H100 unless told otherwise, so with every default a
-  dense model runs without noise. `scripts/serve.sh` sets both limits.
+  dense model runs without noise. `scripts/serve.sh` sets both limits. The
+  output layer has graphs of its own.
 
 Other limits:
 
@@ -153,8 +159,8 @@ verifier is tuned to Llama's sizes, but another model needs:
 - A bf16 checkpoint. The plugin quantizes each weight matrix to 8-bit codes
   with one bf16 scale for eight values, and the verifier quantizes the
   declared checkpoint the same way.
-- Weight matrices named `model.layers.<n>.<name>.weight`. The verifier
-  declares those and no others.
+- Weight matrices named `model.layers.<n>.<name>.weight`, and an output layer
+  named `lm_head.weight`. The verifier declares those and no others.
 - vLLM's fused projections listed in `FUSED` in
   `src/pouw/setup/declared_weights.py`, which holds Llama's two.
 - Layers the plugin adds noise to: vLLM linear layers with an inner dimension `k`
@@ -201,8 +207,9 @@ multiplication, which a small batch spreads over less work.
 Coverage is the share of a model's multiply-adds that ran the noisy
 multiplication. It was 92% to 96% under every load. The rest is the output
 layer, up to 6% during generation, and attention, under 4%, whose share
-grows with the length of the context. Coverage was measured in vLLM's eager
-mode.
+grows with the length of the context. The output layer ran without noise in
+this session, before the patch that adds it. Coverage was measured in vLLM's
+eager mode.
 
 ![Noise overhead per layer](docs/figures/noise-overhead.png)
 

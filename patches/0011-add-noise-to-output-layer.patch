@@ -1,0 +1,363 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/graphs.py b/miner/vllm-miner/src/vllm_miner/mining/graphs.py
+index 70004c0..0fb0159 100644
+--- a/miner/vllm-miner/src/vllm_miner/mining/graphs.py
++++ b/miner/vllm-miner/src/vllm_miner/mining/graphs.py
+@@ -17,7 +17,7 @@ import torch
+ from miner_utils import get_logger
+ 
+ from ..plugin import wrap_callable_once
+-from ..settings import miner_settings
++from ..settings import miner_settings, runtime_settings
+ from .gate import cuda_device_index
+ 
+ if TYPE_CHECKING:
+@@ -45,12 +45,18 @@ DENSE_MAX_BUCKET = 4096
+ MTP_MIN_TOKENS = 1024
+ # Per-step graph completions in flight.
+ COMPLETION_INFLIGHT_LIMIT = 2
++# The model's output layer, which vLLM multiplies outside its graphs. PEARL_NOISY_OUTPUT_LAYER
++# gives it graphs of its own (``output_layer``), for up to this many rows each.
++OUTPUT_LAYER = "lm_head"
++OUTPUT_LAYER_MAX_ROWS = 1024
+ 
+ _local = threading.local()
+ _lock = threading.Lock()
+ # Both set by :func:`detect_graph_capture` at weight loading.
+ _captures_graphs = False
+ _mtp_first_layer: int | None = None
++# The requests that one forward pass can sample for: the output layer's rows.
++_max_requests = 0
+ _LAYER_INDEX = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+ # Replay credit keyed by the identity of the job sampled at each replay's
+ # enqueue. Values are [credit, job]: the job reference keeps its id from being
+@@ -94,7 +100,7 @@ def detect_graph_capture() -> None:
+     start (call under vLLM's config)."""
+     from vllm.config import get_current_vllm_config_or_none
+ 
+-    global _captures_graphs, _mtp_first_layer
++    global _captures_graphs, _mtp_first_layer, _max_requests
+     try:
+         from vllm.config import get_current_vllm_config
+         from vllm.config.compilation import CUDAGraphMode
+@@ -110,6 +116,7 @@ def detect_graph_capture() -> None:
+         _captures_graphs = False
+     vllm_config = get_current_vllm_config_or_none()
+     _mtp_first_layer = None if vllm_config is None else mtp_first_layer(vllm_config)
++    _max_requests = 0 if vllm_config is None else vllm_config.scheduler_config.max_num_seqs
+ 
+ 
+ def enabled() -> bool:
+@@ -141,6 +148,9 @@ def capture_bounds(kind: LaunchKind, layer_name: str = "") -> tuple[int, int]:
+     within. An MTP draft layer's decode pad launch has its own floor, above the decode
+     ceiling: the drafter mines only through its gathered prefill rows."""
+     if kind == "dense":
++        if layer_name == OUTPUT_LAYER:
++            rows = min(_max_requests, OUTPUT_LAYER_MAX_ROWS)
++            return 1, next(bucket for bucket in BUCKETS if rows <= bucket)
+         return DENSE_MIN_TOKENS, DENSE_MAX_BUCKET
+     if kind == "moe_rows":
+         return MOE_ROWS_MIN_TOKENS, MOE_ROWS_MAX_BUCKET
+@@ -159,7 +169,7 @@ def layer_buckets(state: "LayerState") -> tuple[int, ...]:
+     if not enabled():
+         return ()
+     if not state.experts:
+-        return mined_buckets("dense")
++        return mined_buckets("dense", state.layer_name)
+     from ..moe.decode_pad import linked_down
+ 
+     return mined_buckets("moe_rows") if linked_down(state) is not None else ()
+@@ -167,7 +177,18 @@ def layer_buckets(state: "LayerState") -> tuple[int, ...]:
+ 
+ def hit_signal_rows() -> int:
+     """Rows a dense hit payload can reach: the hit signal's capacity."""
+-    return max(mined_buckets("dense"))
++    buckets = mined_buckets("dense")
++    if runtime_settings().noisy_output_layer:
++        buckets += mined_buckets("dense", OUTPUT_LAYER)
++    return max(buckets)
++
++
++def serving_buckets(state: "LayerState") -> tuple[int, ...]:
++    """The row counts ``state`` can serve without noise. The output layer's are few, since a row
++    of its output is as wide as the vocabulary."""
++    if state.layer_name == OUTPUT_LAYER:
++        return mined_buckets("dense", OUTPUT_LAYER)
++    return BUCKETS
+ 
+ 
+ @contextlib.contextmanager
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/output_layer.py b/miner/vllm-miner/src/vllm_miner/mining/output_layer.py
+new file mode 100644
+index 0000000..0fd9fca
+--- /dev/null
++++ b/miner/vllm-miner/src/vllm_miner/mining/output_layer.py
+@@ -0,0 +1,102 @@
++"""CUDA graphs for the model's output layer.
++
++vLLM multiplies by the output layer in its sampling step, outside its own graphs, and the
++plugin adds noise only inside a graph. So the layer gets one small graph for each of its batch
++sizes, and a batch is padded with zero rows to the next size. A replay is credited, and its
++hits are checked, like that of vLLM's graphs.
++"""
++
++from dataclasses import dataclass
++from functools import partial
++
++import torch
++from miner_utils import get_logger
++
++from ..layer_state import LayerState, all_states
++from . import graphs
++
++_LOGGER = get_logger(__name__)
++_captured: dict[int, "OutputLayerGraphs"] = {}
++
++
++@dataclass(frozen=True)
++class OutputLayerGraphs:
++    inputs: torch.Tensor  # (largest bucket, k) bfloat16, which every graph reads the start of
++    # Each bucket's graph, its output, and the noisy launches in it. The graphs share one pool,
++    # so an output lasts until the next replay.
++    by_rows: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor, graphs.Manifest]]
++
++    def run(self, x2d: torch.Tensor) -> torch.Tensor:
++        from .graph_hooks import _run_mined_replay
++
++        rows = x2d.shape[0]
++        bucket = min(b for b in self.by_rows if rows <= b)
++        graph, output, manifest = self.by_rows[bucket]
++        self.inputs[:rows].copy_(x2d)
++        self.inputs[rows:bucket].zero_()
++        if manifest:
++            _run_mined_replay(manifest, graph.replay)
++        else:
++            graph.replay()
++        return output[:rows].clone()
++
++
++def _record(state: LayerState) -> OutputLayerGraphs:
++    from vllm.utils.torch_utils import weak_ref_tensor
++
++    from .graph_hooks import _record_capture
++
++    buckets = graphs.layer_buckets(state)
++    with torch.inference_mode(False):
++        inputs = torch.zeros(
++            max(buckets), state.k, dtype=torch.bfloat16, device=state.weight.device
++        )
++    pool = torch.cuda.graph_pool_handle()
++
++    def multiply(graph: torch.cuda.CUDAGraph, rows: int) -> torch.Tensor:
++        with torch.cuda.graph(graph, pool=pool):
++            return weak_ref_tensor(torch.ops.pearl.apply_linear(inputs[:rows], state.weight, None))
++
++    by_rows = {}
++    # Largest first, so that the smaller graphs fit in its memory.
++    for bucket in reversed(buckets):
++        graph = torch.cuda.CUDAGraph()
++        output, manifest = _record_capture(False, partial(multiply, graph, bucket))
++        by_rows[bucket] = (graph, output, manifest)
++    return OutputLayerGraphs(inputs, by_rows)
++
++
++@torch.inference_mode()
++def capture() -> None:
++    """Record the output layer's graphs. Call it inside the capture window, after vLLM's own
++    capture, with the layer's kernels compiled and its B published."""
++    for state in all_states():
++        if state.layer_name != graphs.OUTPUT_LAYER:
++            continue
++        # Earlier graphs would keep their memory.
++        _captured.pop(state.layer_id, None)
++        recorded = _captured[state.layer_id] = _record(state)
++        plain = [rows for rows, (_, _, manifest) in recorded.by_rows.items() if not manifest]
++        if plain:
++            _LOGGER.warning(f"{state.layer_name}: batches padded to {plain} rows run without noise")
++        else:
++            sizes = sorted(recorded.by_rows)
++            _LOGGER.info(f"{state.layer_name}: runs with noise, in batches of {sizes} rows")
++
++
++def forward(state: LayerState, x: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor:
++    """``x @ W^T (+ bias)``: noisy once :func:`capture` has run, and before that without noise.
++    A batch larger than every graph takes several replays."""
++    captured = _captured.get(state.layer_id)
++    if captured is None:
++        largest = graphs.OUTPUT_LAYER_MAX_ROWS
++        run = lambda rows: torch.ops.pearl.apply_linear(rows, state.weight, None)  # noqa: E731
++    else:
++        largest, run = captured.inputs.shape[0], captured.run
++    parts = [run(rows) for rows in x.reshape(-1, state.k).split(largest) if len(rows)]
++    if not parts:
++        return x.new_empty(*x.shape[:-1], state.n)
++    out = parts[0] if len(parts) == 1 else torch.cat(parts)
++    if bias is not None:
++        out.add_(bias)
++    return out.reshape(*x.shape[:-1], state.n)
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/pipeline.py b/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
+index b6ca478..f1a2be5 100644
+--- a/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
++++ b/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
+@@ -766,7 +766,7 @@ def warm_unmined_gemm(state: LayerState) -> bool:
+     from ..serving import unmined_dense_forward
+ 
+     device = state.weight.device
+-    for m_bucket in graphs.BUCKETS:
++    for m_bucket in graphs.serving_buckets(state):
+         if fallback_ready(m_bucket, state):
+             continue
+         if not mining_producer_admission_open():
+diff --git a/miner/vllm-miner/src/vllm_miner/plugin/memory.py b/miner/vllm-miner/src/vllm_miner/plugin/memory.py
+index 97eb543..3613adb 100644
+--- a/miner/vllm-miner/src/vllm_miner/plugin/memory.py
++++ b/miner/vllm-miner/src/vllm_miner/plugin/memory.py
+@@ -122,6 +122,7 @@ def estimate_peak_mining_bytes() -> int:
+     unprofiled = [
+         (state, m)
+         for state in states
++        if state.layer_name != graphs.OUTPUT_LAYER
+         for m in graphs.layer_buckets(state)
+         if not profiled or (state.layer_id, m) not in profiled
+     ]
+@@ -140,6 +141,12 @@ def estimate_peak_mining_bytes() -> int:
+         ),
+         default=0,
+     )
++    # The output layer's graphs have a pool of their own, which its largest launch fills.
++    output_layer = sum(
++        launch_bytes(max(graphs.layer_buckets(state)), state.n, state.k, state.weight.device)
++        for state in states
++        if state.layer_name == graphs.OUTPUT_LAYER
++    )
+     from ..moe.decode_pad import pad_reserve_bytes  # decode_pad imports pipeline
+ 
+     # Captured launches live in vLLM's graph pool and replay one at a time; CPU B uploads
+@@ -149,6 +156,7 @@ def estimate_peak_mining_bytes() -> int:
+         + signal_bytes
+         + owned_hit_bytes
+         + max_launch
++        + output_layer
+         + moe_tail
+         + pad_reserve_bytes(states)
+         + _moe_graph_bytes(states)
+diff --git a/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py b/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
+index 5e7b3f6..fc71d45 100644
+--- a/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
++++ b/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
+@@ -19,6 +19,7 @@ from vllm.model_executor.layers.quantization.base_config import (
+     QuantizeMethodBase,
+ )
+ from vllm.model_executor.layers.quantization.fp8 import Fp8Config, Fp8MoEMethod
++from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead
+ 
+ from ..layer_state import (
+     LayerState,
+@@ -271,6 +272,62 @@ class PearlLinearMethod(UnquantizedLinearMethod):
+         return super().apply(layer, x, bias)
+ 
+ 
++class PearlOutputLayerMethod(PearlLinearMethod):
++    """Runs an untied BF16 output layer as a dense layer, in CUDA graphs of its own. What it
++    can't run, it refuses at load, so that the layer never silently runs without noise."""
++
++    @override
++    def create_weights(
++        self,
++        layer: torch.nn.Module,
++        input_size_per_partition: int,
++        output_partition_sizes: list[int],
++        input_size: int,
++        output_size: int,
++        params_dtype: torch.dtype,
++        **extra_weight_attrs: Any,
++    ) -> None:
++        from vllm.config import get_current_vllm_config
++
++        # Another head_dtype makes vLLM multiply by ``layer.weight`` itself, which holds codes.
++        head_dtype = get_current_vllm_config().model_config.head_dtype
++        if (params_dtype, head_dtype) != (torch.bfloat16, torch.bfloat16):
++            raise ValueError("pearl: a noisy output layer needs bfloat16 weights and head_dtype")
++        # vLLM fills the added rows with zeros, so they aren't the checkpoint's matrix.
++        if layer.num_embeddings_padded != layer.org_vocab_size:
++            raise ValueError("pearl: a noisy output layer can't have a padded or added vocabulary")
++        super().create_weights(
++            layer,
++            input_size_per_partition,
++            output_partition_sizes,
++            input_size,
++            output_size,
++            params_dtype,
++            **extra_weight_attrs,
++        )
++
++    @override
++    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
++        from .runtime import mining_disabled_by_runtime_failure
++
++        super().process_weights_after_loading(layer)
++        if self._state is None and not mining_disabled_by_runtime_failure():
++            raise RuntimeError(f"pearl: the output layer (n={self._n}, k={self._k}) can't be noisy")
++
++    @override
++    def apply(
++        self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None
++    ) -> torch.Tensor:
++        if self._state is None:
++            return super().apply(layer, x, bias)
++        from ..mining import output_layer
++
++        return output_layer.forward(self._state, x, bias)
++
++    def tie_weights(self, layer: torch.nn.Module, embed_tokens: torch.nn.Module) -> None:
++        raise ValueError("pearl: an output layer tied to the embeddings can't be noisy")
++
++
+ def _checkpoint_location() -> tuple[str, str | None]:
+     from vllm.config import get_current_vllm_config_or_none
+ 
+@@ -415,6 +472,14 @@ class PearlConfig(QuantizationConfig):
+     def _non_linear_method(
+         self, layer: torch.nn.Module, prefix: str, source_method: QuantizeMethodBase | None
+     ) -> QuantizeMethodBase | None:
++        if isinstance(layer, ParallelLMHead) and runtime_settings().noisy_output_layer:
++            ignored = is_layer_ignored(prefix, runtime_settings().ignored_layers)
++            if self.source_config is not None or prefix != graphs.OUTPUT_LAYER or ignored:
++                raise ValueError(
++                    "pearl: PEARL_NOISY_OUTPUT_LAYER needs an unquantized checkpoint and an output "
++                    f"layer named {graphs.OUTPUT_LAYER} that isn't ignored, not {prefix!r}"
++                )
++            return PearlOutputLayerMethod(prefix)
+         block_fp8 = isinstance(source_method, Fp8MoEMethod) and isinstance(
+             self.source_config, Fp8Config
+         )
+diff --git a/miner/vllm-miner/src/vllm_miner/plugin/runtime.py b/miner/vllm-miner/src/vllm_miner/plugin/runtime.py
+index 736e6a1..3e8efad 100644
+--- a/miner/vllm-miner/src/vllm_miner/plugin/runtime.py
++++ b/miner/vllm-miner/src/vllm_miner/plugin/runtime.py
+@@ -334,7 +334,12 @@ def _capture_model(original: Callable, self: object, *args: object, **kwargs: ob
+         else contextlib.nullcontext()
+     )
+     with mining_suspended_for_capture(entry_point), window:
+-        return original(self, *args, **kwargs)
++        result = original(self, *args, **kwargs)
++        if mined:
++            from ..mining import output_layer
++
++            output_layer.capture()
++        return result
+ 
+ 
+ def _profile(entry_point: str) -> Callable:
+diff --git a/miner/vllm-miner/src/vllm_miner/settings.py b/miner/vllm-miner/src/vllm_miner/settings.py
+index b773f80..3806762 100644
+--- a/miner/vllm-miner/src/vllm_miner/settings.py
++++ b/miner/vllm-miner/src/vllm_miner/settings.py
+@@ -34,6 +34,8 @@ class RuntimeSettings(BaseSettings):
+     cpu_b_prepare_threads: int = Field(default=8, ge=1)
+     cpu_b_prepare_cpus: Annotated[tuple[int, ...] | Literal["auto"], NoDecode] = ()
+     cpu_b_replace_lead: int = Field(default=1, ge=1, le=3)
++    # Add noise to the model's output layer too, in CUDA graphs of its own.
++    noisy_output_layer: bool = False
+ 
+     @field_validator("ignored_layers", mode="before")
+     @classmethod

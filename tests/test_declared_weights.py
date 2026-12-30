@@ -83,11 +83,13 @@ def test_only_bf16_layer_matrices_are_declared(tmp_path):
     layer = "model.layers.0.self_attn.o_proj"
     tensors = {
         f"{layer}.weight": torch.zeros(8, 16, dtype=torch.bfloat16),
+        "lm_head.weight": torch.zeros(8, 16, dtype=torch.bfloat16),
         f"{layer}.bias": torch.zeros(8, dtype=torch.bfloat16),
         "model.embed_tokens.weight": torch.zeros(8, 16, dtype=torch.bfloat16),
     }
     save_file(tensors, str(tmp_path / "model.safetensors"))
-    assert list(DeclaredWeights.from_safetensors([tmp_path / "model.safetensors"]).matrices) == [f"{layer}.weight"]
+    declared = DeclaredWeights.from_safetensors([tmp_path / "model.safetensors"]).matrices
+    assert set(declared) == {f"{layer}.weight", "lm_head.weight"}
 
     tensors[f"{layer}.weight"] = tensors[f"{layer}.weight"].to(torch.float32)
     save_file(tensors, str(tmp_path / "float32.safetensors"))
@@ -113,6 +115,7 @@ def _as_vllm_shards(checkpoint, gpu, count):
         f"{layer}.mlp.gate_up_proj.weight": np.concatenate([outputs("mlp.gate_proj"), outputs("mlp.up_proj")]),
         f"{layer}.self_attn.o_proj.weight": inputs("self_attn.o_proj"),
         f"{layer}.mlp.down_proj.weight": inputs("mlp.down_proj"),
+        "lm_head.weight": checkpoint["lm_head.weight"][gpu * 96 // count : (gpu + 1) * 96 // count],
     }
 
 
@@ -125,8 +128,9 @@ def test_each_tensor_parallel_shard_is_declared_as_vllm_cuts_it(count):
     checkpoint = {
         f"model.layers.0.{name}.weight": rng.standard_normal(shape, dtype=np.float32) for name, shape in shapes.items()
     }
+    checkpoint["lm_head.weight"] = rng.standard_normal((96, 128), dtype=np.float32)
     declared = DeclaredWeights.quantize(checkpoint, tensor_parallel=count).matrices
-    assert len(declared) == 4 * count
+    assert len(declared) == 5 * count
     for gpu in range(count):
         for name, shard in _as_vllm_shards(checkpoint, gpu, count).items():
             held = declared[f"{name}, shard {gpu + 1} of {count}"]

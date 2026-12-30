@@ -7,6 +7,7 @@ compiler of its mixture-of-experts code. What the kernels compute needs a GPU.
 import importlib
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -43,7 +44,14 @@ def plugin(monkeypatch):
 def layer(n=N, k=K, layer_id=1):
     weight = torch.empty(0)
     return SimpleNamespace(
-        n=n, k=k, lottery_n=n, experts=0, layer_id=layer_id, weight=weight, committed_device=Device.HOPPER
+        layer_name=f"layer {layer_id}",
+        n=n,
+        k=k,
+        lottery_n=n,
+        experts=0,
+        layer_id=layer_id,
+        weight=weight,
+        committed_device=Device.HOPPER,
     )
 
 
@@ -56,6 +64,172 @@ def test_batch_sizes_that_run_noisy_follow_the_environment(plugin, monkeypatch, 
     assert list(graphs.mined_buckets("dense")) == sizes
 
 
+@pytest.mark.parametrize("requests, sizes", [(1, [64]), (100, [64, 128]), (5000, [64, 128, 256, 384, 512, 768, 1024])])
+def test_output_layer_has_a_batch_size_for_every_number_of_requests(plugin, monkeypatch, requests, sizes):
+    monkeypatch.setenv("PEARL_NOISY_OUTPUT_LAYER", "1")
+    graphs = plugin("mining.graphs")
+    monkeypatch.setattr(graphs, "_max_requests", requests)
+    monkeypatch.setattr(graphs, "_captures_graphs", True)
+    head = SimpleNamespace(layer_name="lm_head", experts=0)
+    assert list(graphs.layer_buckets(head)) == sizes == list(graphs.serving_buckets(head))
+    # The other layers keep their own limits, and a hit's buffer holds the larger of the two.
+    assert list(graphs.layer_buckets(SimpleNamespace(layer_name="model.layers.0", experts=0))) == [2048, 3072, 4096]
+    monkeypatch.setattr(graphs, "DENSE_MIN_TOKENS", 1)
+    monkeypatch.setattr(graphs, "DENSE_MAX_BUCKET", 64)
+    assert graphs.hit_signal_rows() == max(sizes)
+
+
+@pytest.fixture
+def output_layer(plugin, monkeypatch):
+    """The output layer's graphs over a fake CUDA graph, which records its products and repeats them when replayed."""
+    recording, replays = [], []
+
+    class Graph:
+        def __init__(self):
+            self.products = []
+
+        def replay(self):
+            for x, out in self.products:
+                out.copy_(x @ head.weight.T)
+
+    @contextmanager
+    def record(graph, pool):
+        recording.append(graph)
+        yield
+        recording.pop()
+
+    def apply_linear(x, weight, bias):
+        out = x @ weight.T
+        if recording:
+            recording[-1].products.append((x, out))
+        return out
+
+    def run_mined_replay(manifest, replay):
+        replays.append(manifest)
+        replay()
+
+    hooks, vllm = ModuleType("vllm_miner.mining.graph_hooks"), ModuleType("vllm.utils.torch_utils")
+    hooks._record_capture = lambda full, run: (run(), ((head.layer_id, 1),))
+    hooks._run_mined_replay = run_mined_replay
+    vllm.weak_ref_tensor = lambda tensor: tensor
+    monkeypatch.setitem(sys.modules, "vllm", ModuleType("vllm"))
+    monkeypatch.setitem(sys.modules, "vllm.utils", ModuleType("vllm.utils"))
+    monkeypatch.setitem(sys.modules, "vllm.utils.torch_utils", vllm)
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Graph)
+    monkeypatch.setattr(torch.cuda, "graph", record)
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: None)
+    monkeypatch.setattr(torch.ops, "pearl", SimpleNamespace(apply_linear=apply_linear), raising=False)
+
+    module, graphs = plugin("mining.output_layer"), plugin("mining.graphs")
+    monkeypatch.setitem(sys.modules, "vllm_miner.mining.graph_hooks", hooks)
+    monkeypatch.setattr(graphs, "_max_requests", 100)
+    monkeypatch.setattr(graphs, "_captures_graphs", True)
+    weight = torch.randint(-1, 2, (N, 64)).to(torch.bfloat16)
+    head = SimpleNamespace(layer_name="lm_head", layer_id=7, n=N, k=64, experts=0, weight=weight)
+    monkeypatch.setattr(module, "all_states", lambda: [head])
+    return SimpleNamespace(module=module, head=head, replays=replays)
+
+
+@torch.inference_mode()
+def test_output_layer_runs_noisy_at_every_batch_size(output_layer):
+    module, head = output_layer.module, output_layer.head
+    # 300 rows are more than the largest graph takes, so they need three. An empty batch needs none.
+    for rows, replays in ((100, 1), (1, 1), (65, 1), (300, 3), (0, 0)):
+        x = torch.randint(-1, 2, (rows, 64)).to(torch.bfloat16)
+        plain = module.forward(head, x, None)
+        assert not output_layer.replays, "the layer has no graph to run noisy in yet"
+        module.capture()
+        noisy = module.forward(head, x, torch.ones(N, dtype=torch.bfloat16))
+        assert output_layer.replays == [((head.layer_id, 1),)] * replays
+        assert noisy.shape == (rows, N) and torch.equal(noisy, plain + 1)
+        output_layer.replays.clear()
+        module._captured.clear()
+
+
+@torch.inference_mode()
+def test_output_layer_keeps_no_rows_of_the_batch_before(output_layer):
+    module, head = output_layer.module, output_layer.head
+    module.capture()
+    x = torch.randint(1, 3, (60, 64)).to(torch.bfloat16)
+    first = module.forward(head, x, None)
+    before = first.clone()
+    second = module.forward(head, x[:3] * 2, None)
+    graphs = module._captured[head.layer_id]
+    # What a commitment hashes: this batch's rows, then zeros.
+    assert torch.equal(graphs.inputs[:3], x[:3] * 2) and not graphs.inputs[3:64].any()
+    assert torch.equal(first, before) and torch.equal(second, before[:3] * 2)
+
+
+class AnyModule(ModuleType):
+    """Stands for a module of vLLM: every name in it is an empty class of its own."""
+
+    __path__ = ()
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        setattr(self, name, type(name, (), {}))
+        return getattr(self, name)
+
+
+@pytest.fixture
+def quant_method(plugin, monkeypatch):
+    """The plugin's module that picks how each layer multiplies, without vLLM."""
+    layers = "vllm.model_executor.layers"
+    names = ["vllm", "vllm.config", "vllm.model_executor", layers]
+    names += [f"{layers}.{name}" for name in ("fused_moe", "fused_moe.activation", "fused_moe.config", "linear")]
+    names += [f"{layers}.{name}" for name in ("quantization", "quantization.base_config", "quantization.fp8")]
+    names += [f"{layers}.vocab_parallel_embedding"]
+    for name in names:
+        monkeypatch.setitem(sys.modules, name, AnyModule(name))
+    config = SimpleNamespace(model_config=SimpleNamespace(head_dtype=torch.bfloat16))
+    sys.modules["vllm.config"].get_current_vllm_config = lambda: config
+    linear = sys.modules[f"{layers}.linear"].UnquantizedLinearMethod
+    linear.create_weights = lambda self, layer, *sizes, **attributes: setattr(layer, "sizes", sizes)
+    sys.modules[f"{layers}.quantization.base_config"].QuantizationConfig._ignore_unexpected_suffixes = ()
+    monkeypatch.setenv("PEARL_NOISY_OUTPUT_LAYER", "1")
+    module = plugin("plugin.quant_method")
+
+    def head(vocabulary=N, padded=N, head_dtype=torch.bfloat16, prefix="lm_head", source=None):
+        config.model_config.head_dtype = head_dtype
+        layer = module.ParallelLMHead()
+        layer.org_vocab_size, layer.num_embeddings_padded = vocabulary, padded
+        method = module.PearlConfig(source)._non_linear_method(layer, prefix, None)
+        if method is not None:
+            method.create_weights(layer, K, [padded], K, padded, torch.bfloat16)
+        return method, layer
+
+    return SimpleNamespace(module=module, head=head)
+
+
+def test_output_layer_is_quantized_like_a_dense_layer(quant_method, monkeypatch):
+    method, layer = quant_method.head()
+    assert isinstance(method, quant_method.module.PearlLinearMethod) and (method._n, method._k) == (N, K)
+    assert layer.sizes[0] == K
+    monkeypatch.setattr(quant_method.module.runtime_settings(), "noisy_output_layer", False)
+    assert quant_method.head()[0] is None
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"vocabulary": N - 1}, "padded or added vocabulary"),
+        ({"head_dtype": torch.float32}, "bfloat16 weights and head_dtype"),
+        ({"prefix": "language_model.lm_head"}, "output layer named lm_head"),
+        ({"source": SimpleNamespace()}, "unquantized checkpoint"),
+    ],
+)
+def test_output_layer_that_cannot_run_noisy_is_refused(quant_method, changes, reason):
+    with pytest.raises(ValueError, match=reason):
+        quant_method.head(**changes)
+
+
+def test_output_layer_tied_to_the_embeddings_is_refused(quant_method):
+    method, layer = quant_method.head()
+    with pytest.raises(ValueError, match="tied to the embeddings"):
+        method.tie_weights(layer, None)
+
+
 def test_step_log_gives_the_coverage(plugin, monkeypatch, tmp_path):
     monkeypatch.setenv("MINER_LOG_STEPS", str(tmp_path / "steps.jsonl"))
     log = plugin("step_log").LOG
@@ -66,8 +240,8 @@ def test_step_log_gives_the_coverage(plugin, monkeypatch, tmp_path):
         "intermediate_size": 128,
         "vocab_size": 100,
     }
-    qkv_proj, o_proj = layer(192, 64, layer_id=1), layer(64, 64, layer_id=2)
-    monkeypatch.setattr(plugin("layer_state"), "lookup_state_by_layer_id", {1: qkv_proj, 2: o_proj}.__getitem__)
+    layers = {1: layer(192, 64, layer_id=1), 2: layer(64, 64, layer_id=2), 3: layer(100, 64, layer_id=3)}
+    monkeypatch.setattr(plugin("layer_state"), "lookup_state_by_layer_id", layers.__getitem__)
     log.add_replay([(1, 128 * 192 * 64), (2, 128 * 64 * 64)])
     batch = SimpleNamespace(
         scheduled_new_reqs=[SimpleNamespace(req_id="a", num_computed_tokens=0)],
@@ -75,8 +249,12 @@ def test_step_log_gives_the_coverage(plugin, monkeypatch, tmp_path):
         num_scheduled_tokens={"a": 99, "b": 1},
         total_num_scheduled_tokens=100,
     )
-    log.add_step(batch, SimpleNamespace(num_tokens=128, cg_mode=SimpleNamespace(name="PIECEWISE")))
-    log.flush()
+    log.open_step(batch, SimpleNamespace(num_tokens=128, cg_mode=SimpleNamespace(name="PIECEWISE")))
+    # The sampling step, after the forward pass, multiplies by the output layer.
+    log.add_replay([(3, 64 * 100 * 64)])
+    log.close_step()
+    log.add_replay([(1, 128 * 192 * 64)])
+    log.close()
 
     (tmp_path / "config.json").write_text(json.dumps(config))
     (tmp_path / "serving_since").write_text("0")
@@ -84,6 +262,8 @@ def test_step_log_gives_the_coverage(plugin, monkeypatch, tmp_path):
     assert report["ops"]["qkv_proj"]["noisy_share"] * report["macs"] == pytest.approx(100 * 192 * 64)
     assert report["ops"]["o_proj"]["padding_share"] * report["macs"] == pytest.approx(28 * 64 * 64)
     assert report["ops"]["down_proj"]["noisy_share"] == 0
+    assert report["ops"]["lm_head"]["noisy_share"] * report["macs"] == pytest.approx(2 * 100 * 64)
+    assert report["noisy_launches"] == 3
     assert report["ops"]["attention"]["macs"] == (99 * 100 // 2 + 1 * 7 + 1) * 2 * 64
 
 
