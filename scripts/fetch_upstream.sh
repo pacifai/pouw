@@ -4,8 +4,8 @@
 #
 # Usage: fetch_upstream.sh <dir>
 #
-# Rerunning it discards changes to upstream's tracked files first, so the
-# patches apply to clean files.
+# Rerunning it discards changes to upstream's tracked files and removes the
+# files that the patches add, so the patches apply to clean files.
 set -euo pipefail
 
 DIR="$1"
@@ -18,4 +18,7 @@ if [ ! -d "$DIR/.git" ]; then
 fi
 git -C "$DIR" fetch -q --depth 1 origin "$COMMIT"
 git -C "$DIR" checkout -q --force FETCH_HEAD
+grep -h -A3 '^new file mode' "$PATCH_DIR"/*.patch | sed -n 's|^+++ b/||p' | while read -r added; do
+  rm -f -- "$DIR/$added"
+done
 git -C "$DIR" apply "$PATCH_DIR"/*.patch
