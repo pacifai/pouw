@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # A first run on one GPU of any kind, about 25 minutes: does the committer work beside a server, before the long run.
 set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"
+HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"; source "$HERE/gpus.sh"
 RUN="$BASE/results/live-rehearsal-$(date +%m%d-%H%M)-${SLURM_JOB_ID:-0}"; mkdir -p "$RUN"
+# With more than one GPU in the job, it takes the first that starts.
+ready_gpus "${GPU_WAIT_S:-1200}" 1 || { echo "REHEARSAL FAILED: no GPU of this job starts"; exit 1; }
+export CUDA_VISIBLE_DEVICES="${READY[0]}"
 memory=$(( $(nvidia-smi -i "${CUDA_VISIBLE_DEVICES:-0}" --query-gpu=memory.total --format=csv,noheader,nounits) / 1000 ))
 # 45 GB for the weights, their noise, what each layer keeps, and the graphs.
 export KV_GB="${KV_GB:-$(( memory > 120 ? 40 : 12 ))}"; export GPU_GB="${GPU_GB:-$(( memory - KV_GB - (memory > 120 ? 55 : 38) ))}"

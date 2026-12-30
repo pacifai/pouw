@@ -4,10 +4,13 @@
 #   lists 0 to 3   the five configurations under four loads, in different orders, so that a comparison stays on one GPU
 #   list 4         the chat load from 16 to 256 requests at once: where does the committer fall behind?
 #   list 5         everything copied at once, faster keys, and weights keys that expire during the run
+# With fewer GPUs, it takes the lists in the order of ORDER.
 set -uo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"
+HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"; source "$HERE/gpus.sh"
 RUN="${RUN:-$BASE/results/live-$(date +%m%d-%H%M)-${SLURM_JOB_ID:-0}}"; mkdir -p "$RUN"
-IFS=, read -ra gpus <<< "${CUDA_VISIBLE_DEVICES:-0}"
+# It goes on with the GPUs that start within a few minutes, and waits an hour for a first one.
+ready_gpus "${GPU_WAIT_S:-300}" || ready_gpus $(( ${GPU_WAIT_S:-300} * 11 )) 1 || { echo "FAILED: no GPU of this job starts"; exit 1; }
+gpus=("${READY[@]}")
 # The longest that a server has taken, with its loads and its check, and what the tables need at the end.
 SERVER_S="${SERVER_S:-1500}" END_S=300
 left() { echo $(( ${SLURM_JOB_END_TIME:-$(( $(date +%s) + 100000 ))} - $(date +%s) - END_S )); }
@@ -17,10 +20,11 @@ lists=(
   "bf16 plain noise hashes commit" "commit hashes noise plain bf16" "noise commit bf16 hashes plain" "hashes bf16 commit plain noise"
   "commit:sweep hashes:sweep commit:sweep hashes:sweep" "commit:copy-all commit:fast-keys commit:short-weights-keys hashes:short-weights-keys commit hashes"
 )
+ORDER=(0 4 5 1 2 3)
 cores() { python -c "import os; c = sorted(os.sched_getaffinity(0)); n = len(c) // $2; print(','.join(map(str, c[$1 * n:($1 + 1) * n])))"; }
 work() {
   local slot=$1 round=0 item config kind loads folder
-  while :; do for item in ${lists[$slot]}; do
+  while :; do for item in ${lists[${ORDER[$slot]}]}; do
     [ "$(left)" -gt "$SERVER_S" ] || return 0
     config=${item%%:*} kind=${item#"$config"} loads=$FOUR
     folder="$RUN/gpu$slot-round$round${kind/:/-}/$config"
