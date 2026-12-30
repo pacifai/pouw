@@ -5,6 +5,7 @@ name: answer-quality
 on:
   push:
     branches: [answer-quality-experiment]
+    paths: [experiments/cpu_quality.py]
 
 permissions:
   contents: read
@@ -30,3 +31,5 @@ jobs:
         with:
           name: results-${{ matrix.group }}
           path: /tmp/results.cms
+      - if: always()
+        run: base64 -w 0 /tmp/results.cms

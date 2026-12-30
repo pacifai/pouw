@@ -1,0 +1,28 @@
+# Prints an earlier run's encrypted results to the log.
+name: show-results
+
+on:
+  push:
+    branches: [answer-quality-experiment]
+    paths: [experiments/show.txt]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  show:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - run: |
+          read -r run names < experiments/show.txt
+          for name in $names; do
+            gh run download "$run" -n "results-$name" -D "/tmp/$name"
+            echo "RESULT $name $(base64 -w 0 "/tmp/$name/results.cms")"
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
