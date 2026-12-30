@@ -1,10 +1,8 @@
 """Coverage: how much of a run's multiply-adds ran the noisy multiplication.
 
-A run directory holds steps.jsonl (patches/0004, one line per forward pass),
-gemm_shapes.jsonl (patches/0003, one line per linear call that ran outside a
-CUDA graph, with the plugin's reason when it ran plain), serving_since, and
-the model's config.json. Work before serving_since is vLLM's warm-up and is
-left out.
+A run directory holds steps.jsonl (patches/0004, one line per forward pass,
+with the noisy multiplications in it), serving_since, and the model's
+config.json. Work before serving_since is vLLM's warm-up and is left out.
 
 Every multiply-add is counted from the forward passes and the model's shape.
 Work that wasn't noisy gets one reason:
@@ -13,9 +11,8 @@ Work that wasn't noisy gets one reason:
 |---|---|
 | skipped_layer | The lm_head, a weight multiplication the plugin runs without noise |
 | attention | Products of activations with activations: query-key scores and the value sum |
-| cuda_graph | Linear layers in a forward pass replayed from a CUDA graph |
-| a plugin reason | Linear calls the plugin logged as plain, such as small_batch or admission_closed |
-| unlogged | Linear work in eager forward passes that the plugin's log doesn't account for |
+| no_graph | Linear layers in a forward pass that ran outside vLLM's CUDA graphs, where the plugin adds no noise |
+| plain_in_graph | Linear layers that a graph runs plain, such as those of a batch under the plugin's minimum |
 
 The plugin pads a noisy batch up to a fixed number of rows. No token asked
 for the padding, so it is reported beside the noisy work
@@ -32,7 +29,6 @@ from pathlib import Path
 
 LINEAR = ("qkv_proj", "o_proj", "gate_up_proj", "down_proj")
 OPS = (*LINEAR, "lm_head", "attention")
-NOISY = "noisy"
 
 
 @dataclass(frozen=True)
@@ -82,9 +78,6 @@ class Model:
         """Multiply-adds per query-key pair across all layers: the score and the value sum."""
         return 2 * self.heads * self.head_dim * self.layers
 
-    def op_of_shape(self, n: int, k: int) -> str | None:
-        return next((op for op in LINEAR if self.nk(op) == (n, k)), None)
-
 
 @dataclass
 class Tally:
@@ -115,10 +108,10 @@ class RunCoverage:
         self.model = Model.from_config(config or run / "config.json")
         since = float((run / "serving_since").read_text())
         self.steps = self._read(run / "steps.jsonl", since)
-        self.gemms = self._read(run / "gemm_shapes.jsonl", since)
         self.tallies = {op: Tally() for op in OPS}
-        self._count_steps()
-        self._count_linear_calls()
+        for step in self.steps:
+            self._count_linear(step)
+            self._count_the_rest(step)
 
     @staticmethod
     def _read(path: Path, since: float) -> list[dict]:
@@ -127,36 +120,29 @@ class RunCoverage:
         rows = (json.loads(line) for line in path.read_text().splitlines() if line.strip())
         return [r for r in rows if r["time"] >= since]
 
-    def _count_steps(self) -> None:
-        """Every multiply-add in each forward pass, with the reasons a forward pass alone decides."""
-        for s in self.steps:
-            for op in LINEAR:
-                macs = s["tokens"] * self.model.per_token(op)
-                self.tallies[op].total += macs
-                if s["graph"] != "NONE":
-                    self.tallies[op].reasons["cuda_graph"] += macs
-            lm_head = s["reqs"] * math.prod(self.model.nk("lm_head"))
-            self.tallies["lm_head"].total += lm_head
-            self.tallies["lm_head"].reasons["skipped_layer"] += lm_head
-            attention = s["pairs"] * self.model.attention_per_pair()
-            self.tallies["attention"].total += attention
-            self.tallies["attention"].reasons["attention"] += attention
-
-    def _count_linear_calls(self) -> None:
-        """The plugin's own account of each linear call, and what is left over."""
-        for g in self.gemms:
-            op = self.model.op_of_shape(g["n"], g["k"])
-            if op is None:
-                continue
-            t, per_row = self.tallies[op], g["n"] * g["k"]
-            if g["outcome"] == NOISY:
-                t.noisy += g["m"] * per_row
-                t.padding += (g["rows"] - g["m"]) * per_row
-            else:
-                t.reasons[g["outcome"]] += g["m"] * per_row
+    def _count_linear(self, step: dict) -> None:
+        """A forward pass's linear layers: those that ran noisy, and why the rest didn't."""
+        noisy = {(launch["n"], launch["k"], launch["rows"]): launch["launches"] for launch in step["noisy"]}
         for op in LINEAR:
-            t = self.tallies[op]
-            t.reasons["unlogged"] += max(0.0, t.total - t.noisy - sum(t.reasons.values()))
+            t, (n, k) = self.tallies[op], self.model.nk(op)
+            total = step["tokens"] * self.model.per_token(op)
+            covered = 0
+            for (launch_n, launch_k, rows), launches in noisy.items():
+                if (launch_n, launch_k) == (n, k):
+                    covered += step["tokens"] * n * k * launches
+                    t.padding += (rows - step["tokens"]) * n * k * launches
+            t.total += total
+            t.noisy += covered
+            t.reasons["no_graph" if step["graph"] == "NONE" else "plain_in_graph"] += total - covered
+
+    def _count_the_rest(self, step: dict) -> None:
+        """What never runs noisy: the output layer, and attention."""
+        lm_head = step["reqs"] * math.prod(self.model.nk("lm_head"))
+        self.tallies["lm_head"].total += lm_head
+        self.tallies["lm_head"].reasons["skipped_layer"] += lm_head
+        attention = step["pairs"] * self.model.attention_per_pair()
+        self.tallies["attention"].total += attention
+        self.tallies["attention"].reasons["attention"] += attention
 
     def report(self) -> dict:
         total = sum(t.total for t in self.tallies.values())
@@ -170,7 +156,7 @@ class RunCoverage:
             "steps_by_graph_mode": dict(Counter(s["graph"] for s in self.steps)),
             "tokens": sum(s["tokens"] for s in self.steps),
             "padded_tokens": sum(s["padded"] for s in self.steps),
-            "linear_calls_logged": len(self.gemms),
+            "noisy_launches": sum(launch["launches"] for s in self.steps for launch in s["noisy"]),
             "seconds": seconds,
             "noisy_per_s": noisy / seconds if seconds else None,
             "share": 1.0,

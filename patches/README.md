@@ -8,53 +8,60 @@ test image, so CI fails if one doesn't apply.
 
 | Patch | What it adds | Protocol | Turned on by | Proof that it works |
 |---|---|---|---|---|
-| `0003-log-linear-calls` | One log line for each call to a linear layer: its shape, and that it ran noisy or why not | Coverage | `MINER_LOG_GEMM_SHAPES=<file>` | No automated test of the patch. `tests/test_coverage.py` tests the reader on made-up logs. Used in the H100 sessions |
-| `0004-log-forward-steps` | One log line for each forward pass, also those replayed from a CUDA graph | Coverage | `MINER_LOG_STEPS=<file>` | As `0003` |
+| `0004-log-forward-steps` | One log line for each forward pass, with the noisy multiplications of the CUDA graphs it replayed | Coverage | `MINER_LOG_STEPS=<file>` | `tests/test_plugin_patches.py` writes a log and reads it back. Its hook into vLLM needs a GPU and hasn't run |
 | `0006-return-tile-hash` | A function of the proof library that recomputes a tile and returns its hash, or nothing for a tile that the filter ignores. Other Python threads run meanwhile | CHECK, lines 5 and 7 | Always on | CI builds it, and every opening in the tests goes through it. `tests/test_gil.py` tests the threads |
-| `0008-replay-noisy-stages` | The four kernels of a noisy multiplication recorded once and replayed with one call, in place of four launches from Python | NOISY_MULTIPLY | `MINER_GRAPH_REPLAY=1` | H100, 2026-12-21: a replay's output equals a launch's bit for bit. No automated test |
-| `0009-write-tile-hashes` | The multiply kernel writes the hash of every tile, in place of reporting one winning tile | NOISY_MULTIPLY and COMMIT | `MINER_WRITE_TILE_HASHES=1` | H100, 2026-12-21: 30,864 picked tiles recomputed to the hash it wrote. No automated test |
-| `0010-run-noise-in-vllm-graphs` | Noisy multiplications inside the CUDA graphs that vLLM replays by default | NOISY_MULTIPLY | `MINER_NOISE_IN_VLLM_GRAPHS=1`, without `--enforce-eager` | H100, 2026-12-22: 3,709 picked tiles recomputed to the hash it wrote. No automated test |
+| `0009-write-tile-hashes` | The multiply kernel writes the hash of every tile, in place of reporting one winning tile, and each layer keeps its last multiplication's quantized activations, their Merkle roots, and the hashes | NOISY_MULTIPLY and COMMIT | `MINER_WRITE_TILE_HASHES=1` | `tests/test_plugin_patches.py` tests what a layer keeps, with stand-ins for the kernels. The kernel's change ran on an H100 at the earlier pin on 2026-12-21, where 30,864 picked tiles recomputed to the hash it wrote. It hasn't run at this pin |
+| `0010-set-dense-batch-sizes` | The smallest and the largest batch that run noisy, which upstream fixes at 2,048 and 4,096 rows | NOISY_MULTIPLY | `MINER_DENSE_MIN_ROWS`, `MINER_DENSE_MAX_ROWS` | `tests/test_plugin_patches.py` |
 
-`0009` builds on `0008`, and `0010` on `0003` and `0008`. A patch without an
-automated test needs a GPU, so run it there again after any change to it or to
-the pin.
+No patch builds on another. A patch that needs a GPU has to run there again
+after any change to it or to the pin.
+
+## What upstream does itself
+
+The pin moved from 2026-11-30 to 2026-12-28. Upstream rebuilt its plugin in
+between (pearl-research-labs/pearl#581), which made three patches unnecessary:
+
+| Retired | Why |
+|---|---|
+| `0003-log-linear-calls` | The plugin adds noise only inside vLLM's CUDA graphs, and keeps a list of the noisy multiplications in each graph. `0004` logs that list |
+| `0008-replay-noisy-stages` | Upstream records the four kernels in vLLM's graphs, so none is launched from Python |
+| `0010-run-noise-in-vllm-graphs` | As `0008`. Upstream also writes the current keys to the GPU before each forward pass, which the patch left to the committer |
 
 ## Notes
 
-**Logs.** `0003` gives these reasons for a multiplication that ran plain:
+**Where noise runs.** Only in a forward pass that vLLM replays from a CUDA
+graph. vLLM records graphs for up to 512 rows on an H100 unless
+`cudagraph_capture_sizes` says otherwise, and upstream adds noise to a dense
+layer from 2,048 rows. With both at their defaults, a dense model runs without
+any noise. `scripts/serve.sh` sets both.
 
-| Outcome | Reason |
-|---|---|
-| `small_batch`, `large_batch` | Fewer rows than `PEARL_MIN_MINING_TOKENS`, or more than the largest of `PEARL_M_BUCKETS` |
-| `completions_in_flight`, `winner_checks_in_flight` | Too many earlier calls are unfinished |
-| `job_changed` | The keys changed since the layer prepared for them |
-| `kernel_not_ready`, `no_job`, `device_cooldown`, `out_of_memory`, `launch_failed`, `launches_suspended`, `graph_setup`, `graph_capture`, `layer_not_mineable`, `mining_off` | Start-up, shutdown, and failure states |
-| `launch_declined` | None of the above was recorded |
+**Plain batches.** A batch that runs without noise is multiplied by the noisy
+weights, and the noise is then removed. Upstream keeps no plain copy of the
+weights unless `MINER_NO_MINING=true`.
 
-Calls that a CUDA graph replays run no Python, so `0003` misses them and
-`0004` still counts their forward pass. Leave both off for timing runs.
-`0004` wraps internals of vLLM 0.28's model runner, so a vLLM upgrade can
-break it.
+**What `0009` keeps.** One set of buffers for each dense layer, about 10 GB for
+Llama 3.1 8B at 8,192 rows. The next forward pass overwrites them, so a
+committer copies them in between. The keys they were computed under are those
+in the layer's `job_ctx`.
 
 **Hopper only.** `0009` changes the kernel for Hopper GPUs, such as the H100.
+On a B200 or a B300, layers that should write their hashes run without noise.
+
+**Mixture-of-experts layers.** No patch touches them, and the verifier refuses
+their tiles. Upstream's plugin adds noise to them on a B200 or a B300. In
+prefill, from 8,192 rows, it adds noise to the real activations of the first
+of an expert layer's two multiplications. In generation, it appends rows of
+zeros and a random number to each expert's batch, and only those rows are
+noisy and proven.
+
+**The step log.** `0004` wraps internals of vLLM 0.34's model runner, so a vLLM
+upgrade can break it. Leave it off for timing runs.
 
 **Too little noise.** One activation that holds about four fifths of a row at an
 inner dimension of 14,336 leaves the row with less noise than the filter's
 floor. The GPU hashes such a tile, and upstream's quantization raises an error
 before the filter runs. `0006` returns no hash for it, as for every tile that
 the filter ignores, so one such row doesn't void an honest commitment.
-
-**Keys in replayed graphs.** With `0010`, a replayed graph reads the
-activations key from the GPU's memory, and only upstream's Python code writes
-it there. A server whose multiplications all come from graphs could keep
-computing under an old key. Whoever commits has to update every layer's key
-when the beacon issues a new one. This comes from reading the code. The H100
-session didn't test it.
-
-**Speed.** On one H100 on 2026-12-21, outside vLLM, the four multiplications
-of one Llama 3.1 8B layer took 5.35 ms launched from Python and 4.17 ms
-replayed at 8,192 rows, and 3.01 ms and 1.29 ms at 2,048 rows. Writing the
-hashes took no longer: 4.16 ms at 8,192 rows.
 
 ## Changing a patch
 
@@ -67,11 +74,15 @@ GPU session.
 ## Archive
 
 `patches/archive/` keeps patches that v0.2.0 doesn't use. Nothing applies
-them.
+them. The earlier pin is `9785d90bd4d98a52b804d4438328bff6d6ebfc1d`, of
+2026-11-30, which the GPU results in the README ran on.
 
 | Patch | What it did | Applies to |
 |---|---|---|
 | `0001-release-gil-in-proof-trees` | Built the lottery's proofs with other threads running. Proposed as pearl-research-labs/pearl#473 | Upstream's 7-bit plugin, at `d7c517d267f10f5bcbbdc366f3e603942f9a5ab5` |
-| `0002-send-gpu-id` | Sent the GPU's self-reported ID | The pin |
+| `0002-send-gpu-id` | Sent the GPU's self-reported ID | The earlier pin |
 | `0003-log-gemm-shapes` | The 7-bit form of `0003-log-linear-calls` | As `0001` |
-| `0005-skip-proof-self-check` | Sent the lottery's proofs without checking them first | The pin, after `0002` |
+| `0003-log-linear-calls` | Logged each call to a linear layer | The earlier pin |
+| `0005-skip-proof-self-check` | Sent the lottery's proofs without checking them first | The earlier pin, after `0002` |
+| `0008-replay-noisy-stages` | Recorded the four kernels of a noisy multiplication and replayed them | The earlier pin |
+| `0010-run-noise-in-vllm-graphs` | Ran noisy multiplications inside vLLM's graphs | The earlier pin, after `0003`, `0008` and the `0009` of commit `db952d7` |

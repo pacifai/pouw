@@ -1,8 +1,8 @@
 diff --git a/py-pearl-mining/src/v4.rs b/py-pearl-mining/src/v4.rs
-index 4d604ff..f02f5e2 100644
+index 0ed2dec1..b30c3d2d 100644
 --- a/py-pearl-mining/src/v4.rs
 +++ b/py-pearl-mining/src/v4.rs
-@@ -30,6 +30,20 @@ pub fn verify_plain_proof_v4(
+@@ -33,6 +33,20 @@ pub fn verify_plain_proof_v4(
      }
  }
  
@@ -23,7 +23,7 @@ index 4d604ff..f02f5e2 100644
  /// Diagnostic report naming every jackpot policy check for a v4 plain proof.
  #[pyfunction]
  pub fn diagnose_jackpot_policy_v4(
-@@ -60,6 +74,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
+@@ -64,6 +78,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
  pub fn register_proofs(m: &Bound<'_, PyModule>) -> PyResult<()> {
      m.add_function(wrap_pyfunction!(verify_plain_proof_v4, m)?)?;
      m.add_function(wrap_pyfunction!(diagnose_jackpot_policy_v4, m)?)?;
@@ -32,7 +32,7 @@ index 4d604ff..f02f5e2 100644
      m.add_class::<PyFp8Verifier>()?;
      Ok(())
 diff --git a/zk-pow/src/v4/api/verify.rs b/zk-pow/src/v4/api/verify.rs
-index 964fdcc..3b577fe 100644
+index 964fdccf..3b577fee 100644
 --- a/zk-pow/src/v4/api/verify.rs
 +++ b/zk-pow/src/v4/api/verify.rs
 @@ -5,7 +5,7 @@ use crate::v4::api::{
