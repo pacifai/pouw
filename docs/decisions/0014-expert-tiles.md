@@ -48,5 +48,7 @@ All of it ran against the CPU prover. No GPU has opened an expert's tile here.
 - Most of these models are published in fp8. The verifier turns such a
   checkpoint into bf16 as the plugin does, and `power_of_two_scales` has to say
   whether the server's kernels quantize it again first.
+- A server with several GPUs gives each a part of the experts. The verifier
+  declares the whole stack only, so such a server can't claim its tiles yet.
 - The second multiplication of an expert, by its down matrix, isn't covered.
 - An opening shows every row number that went to the tile's expert.

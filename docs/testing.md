@@ -36,8 +36,8 @@ upstream's plugin.
   the verifier, and upstream's plugin of 2026-11-30. The final code has only
   met the CPU prover, and the plugin at the pinned commit hasn't run with the
   patches on any GPU.
-- **An expert's tile from a GPU.** Upstream's kernels for a B200 don't write
-  tile hashes yet, so only the CPU prover has made such tiles.
+- **An expert's tile from a GPU.** Patch `0009` writes the hashes of such tiles
+  on a B200, and hasn't run on one. Only the CPU prover has made them.
 - **The kernel's part of patch `0009`, and the hook of `0004` into vLLM**, have
   no automated test. They need a GPU.
 - **The GPU's commitments** came from a script that is not in this repository.

@@ -1,3 +1,166 @@
+diff --git a/miner/pearl-gemm/src/pearl_gemm/grouped_fp8_gemm/_kernel.py b/miner/pearl-gemm/src/pearl_gemm/grouped_fp8_gemm/_kernel.py
+index 28af190c..24b267d6 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/grouped_fp8_gemm/_kernel.py
++++ b/miner/pearl-gemm/src/pearl_gemm/grouped_fp8_gemm/_kernel.py
+@@ -439,7 +439,12 @@ class GroupedGemmSm100(GroupScheduleMixin, _HitPublishMixin):
+         signal_down: bool = False,
+         reduce_combine: bool = False,
+         route_rows: int = _ROUTE_ONE_BLOCK_ROWS,
++        write_digests: bool = False,
+     ):
++        # Store every lottery tile's hash where the hit record would go, and publish no hit.
++        if write_digests and (segmented or not lottery):
++            raise ValueError("write_digests needs an unsegmented lottery")
++        self.write_digests = write_digests
+         # The caller guarantees A_peel's first R columns are zero ([0 | A' F2^T]
+         # rows and zero-nonce pad planes): the peel issues only the second half
+         # of its K.
+@@ -5105,29 +5110,38 @@ class GroupedGemmSm100(GroupScheduleMixin, _HitPublishMixin):
+                 64,
+                 SINGLE_BLOCK_KEYED_FLAGS,
+             )
+-            local_hit = self._digest_below_threshold(digest, threshold) & is_message
+             in_bounds = row_ok & Boolean((tile_column + 1) * self.ltile_cols <= self.problem_n)
+             if cutlass.const_expr(publish_mbar_ptr is not None):  # noqa: SIM102 (trace-time guard over a runtime predicate)
+                 if waits_for_publish_token:
+                     cute.arch.mbarrier_wait(publish_mbar_ptr, publish_phase)
+-            self._publish_hit(
+-                publish_row,
+-                tile_column,
+-                in_bounds,
+-                key,
+-                threshold,
+-                mRecord,
+-                mLock,
+-                mHashB,
+-                None,
+-                None,
+-                None,
+-                None,
+-                layer_id,
+-                record_hits,
+-                local_hit,
+-                hit_group,
+-            )
++            if cutlass.const_expr(self.write_digests):
++                if in_bounds & is_message:
++                    # Groups start at any row, and never share a slot: a group's whole tiles
++                    # end before the slot of the row that the next one starts at.
++                    slot = m_off // self.ltile_rows + tile_row
++                    offset = (slot * (self.problem_n // self.ltile_cols) + tile_column) * 8
++                    for i in cutlass.range_constexpr(8):
++                        mRecord[offset + i] = digest[i]
++            else:
++                local_hit = self._digest_below_threshold(digest, threshold) & is_message
++                self._publish_hit(
++                    publish_row,
++                    tile_column,
++                    in_bounds,
++                    key,
++                    threshold,
++                    mRecord,
++                    mLock,
++                    mHashB,
++                    None,
++                    None,
++                    None,
++                    None,
++                    layer_id,
++                    record_hits,
++                    local_hit,
++                    hit_group,
++                )
+ 
+     @cute.jit
+     def _segment_of(self, mSeg: cute.Tensor, indptr_len: Int32, group_idx: Int32, row: Int32):
+diff --git a/miner/pearl-gemm/src/pearl_gemm/grouped_mixed_gemm/_host.py b/miner/pearl-gemm/src/pearl_gemm/grouped_mixed_gemm/_host.py
+index 24a966b9..7243e882 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/grouped_mixed_gemm/_host.py
++++ b/miner/pearl-gemm/src/pearl_gemm/grouped_mixed_gemm/_host.py
+@@ -106,9 +106,14 @@ def grouped_mixed_gemm(
+     segments: torch.Tensor | None = None,
+     store_rows: torch.Tensor | None = None,
+     prologue: Prologue | None = None,
++    digests: torch.Tensor | None = None,
+ ) -> None:
+     """Launch the MoE mining grouped GEMM into caller-owned outputs.
+ 
++    With ``digests`` (SM100, no ``segments``), 32 bytes for each lottery tile of ``cum_m`` rows, the
++    launch stores every tile's hash there and publishes no hit. Tile row ``r`` of the group that starts
++    at row ``m`` is at tile row ``m // ltile_rows + r``. The others are left as they are.
++
+     ``a`` (:class:`ASide`) holds ``cum_m`` permuted rows (or indexes them),
+     ``b`` (:class:`BSide`) the ``num_groups`` stacked ``(n, k)`` experts and
+     ``groups`` (:class:`Groups`) each expert's row block. ``out`` is the bf16
+@@ -168,6 +173,17 @@ def grouped_mixed_gemm(
+         lottery = lottery.as_lottery()
+         if segments is not None or store_rows is not None or a.zero_peel_head:
+             raise ValueError("an unmined launch takes no segments, store_rows or zero peel head")
++    if digests is not None:
++        if not sm100 or unmined or segments is not None:
++            raise ValueError("digests need a mined SM100 launch without segments")
++        require_tensor(
++            "digests",
++            digests,
++            dtype=torch.uint8,
++            shape=((cum_m // config.ltile_rows) * (n // config.ltile_cols) * 32,),
++            device=device,
++            alignment=16,
++        )
+     if not sm100:
+         _reject_sm100_features(arch, a, swiglu, combine, segments, store_rows, prologue)
+ 
+@@ -192,7 +208,7 @@ def grouped_mixed_gemm(
+     )
+     _require_segments(segments, num_groups, device)
+     _require_disjoint_operands(
+-        a, b, groups, c, lottery, swiglu, combine, segments, store_rows, prologue
++        a, b, groups, c, lottery, swiglu, combine, segments, store_rows, prologue, digests
+     )
+ 
+     # An SM90 256-row tile is one CTA, not a CTA pair.
+@@ -232,6 +248,7 @@ def grouped_mixed_gemm(
+         signal_down=route is not None and route.down_flags is not None,
+         reduce_combine=combine is not None,
+         route_rows=ROUTE_ROWS[0] if route is None else route.rows,
++        write_digests=digests is not None,
+     )
+     _compile_variant(torch.cuda.get_device_capability(device), variant)(
+         a.prime,
+@@ -245,7 +262,7 @@ def grouped_mixed_gemm(
+         b.inv_alpha.view(num_groups * n),
+         lottery.pow_key.view(torch.uint32),
+         lottery.threshold.view(torch.uint32),
+-        lottery.hit_signal.record_device_view,
++        lottery.hit_signal.record_device_view if digests is None else digests.view(torch.uint32),
+         lottery.hit_signal.lock,
+         lottery.commitment_hash_b.view(torch.uint32),
+         Int32(n),
+@@ -298,6 +315,7 @@ class _Variant:
+     signal_down: bool
+     reduce_combine: bool
+     route_rows: int
++    write_digests: bool
+ 
+ 
+ def _make_kernel(arch: Arch, v: _Variant):
+@@ -814,7 +832,7 @@ def _require_flags(name: str, flags, words: int, device) -> None:
+ 
+ 
+ def _require_disjoint_operands(
+-    a, b, groups, c, lottery, swiglu, combine, segments, store_rows, prologue
++    a, b, groups, c, lottery, swiglu, combine, segments, store_rows, prologue, digests
+ ) -> None:
+     """Every buffer the kernel writes, the signal's record (published fields; its
+     CUDA alias shares the pinned record's address) and claim latch included,
+@@ -828,6 +846,7 @@ def _require_disjoint_operands(
+         ("swiglu.scales", None if swiglu is None else swiglu.scales),
+         ("prologue.flags", None if prologue is None else prologue.flags),
+         ("hit_signal.record", lottery.hit_signal.record_device_view),
++        ("digests", digests),
+         ("hit_signal.lock", lottery.hit_signal.lock),
+     ]
+     read = [
 diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
 index 221deb61..4785d1e9 100644
 --- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
@@ -144,12 +307,12 @@ index eb3f66f9..d67ad845 100644
              number_of_threads=WG_THREADS + cute.arch.WARP_SIZE,
 diff --git a/miner/vllm-miner/src/vllm_miner/mining/kept_launch.py b/miner/vllm-miner/src/vllm_miner/mining/kept_launch.py
 new file mode 100644
-index 00000000..db421430
+index 00000000..93e703cd
 --- /dev/null
 +++ b/miner/vllm-miner/src/vllm_miner/mining/kept_launch.py
-@@ -0,0 +1,72 @@
-+"""The newest captured launch of each dense layer, kept for commitments: its committed planes,
-+their Merkle roots and every tile's hash.
+@@ -0,0 +1,105 @@
++"""The newest captured launch of each dense layer and of each expert layer's gate and up matrices, kept for
++commitments: its committed planes, their Merkle roots, its routing, and every tile's hash.
 +
 +A captured launch's own tensors live in vLLM's graph pool, where the next layer's launch
 +reuses them. ``MINER_WRITE_TILE_HASHES=1`` gives each layer buffers of its own, allocated at
@@ -158,7 +321,8 @@ index 00000000..db421430
 +"""
 +
 +import os
-+from dataclasses import dataclass
++from dataclasses import dataclass, replace
++from itertools import pairwise
 +from typing import TYPE_CHECKING
 +
 +import torch
@@ -168,6 +332,7 @@ index 00000000..db421430
 +
 +if TYPE_CHECKING:
 +    from ..layer_state import LayerState
++    from ..moe.routing import MoeRouting
 +
 +ENABLED = os.environ.get("MINER_WRITE_TILE_HASHES") == "1"
 +_HASH_BYTES = 32
@@ -181,27 +346,55 @@ index 00000000..db421430
 +    root_codes: torch.Tensor  # (32,) uint8
 +    root_scales: torch.Tensor  # (32,) uint8
 +    digests: torch.Tensor  # 32 bytes per tile of the (m, n) output, row by row
++    # An expert layer's: the rows of A that each expert takes, expert by expert, the experts'
++    # starts and the end in that table, and the table's Merkle root and its offsets'.
++    tokens: torch.Tensor | None = None  # (m * top_k,) int32
++    m_indptr: torch.Tensor | None = None  # (experts + 1,) int32
++    commitments: torch.Tensor | None = None  # (64,) uint8
 +
 +    def rows(self, m: int) -> "KeptLaunch":
 +        """The buffers of a launch of ``m`` rows: the start of each."""
-+        hashes = self.digests.numel() // self.codes.shape[0] * m
-+        return KeptLaunch(
-+            self.codes[:m],
-+            self.scales[:m],
-+            self.root_codes,
-+            self.root_scales,
-+            self.digests[:hashes],
++        rows = self.codes.shape[0]
++        return replace(
++            self,
++            codes=self.codes[:m],
++            scales=self.scales[:m],
++            digests=self.digests[: self.digests.numel() // rows * m],
++            tokens=None if self.tokens is None else self.tokens[: self.tokens.numel() // rows * m],
 +        )
++
++    def keep_routing(self, routing: "MoeRouting") -> None:
++        assert self.tokens is not None and self.m_indptr is not None
++        assert self.commitments is not None
++        self.tokens.copy_(routing.tokens)
++        self.m_indptr.copy_(routing.m_indptr)
++        self.commitments.copy_(routing.commitments)
++
++    def tile_hashes(self, tile_rows: int) -> torch.Tensor:
++        """``(tiles, 32)``: the hashes in the order of a commitment, which counts an expert
++        layer's tiles expert by expert and has none for rows that fill no whole tile."""
++        if self.m_indptr is None or self.tokens is None:
++            return self.digests.view(-1, _HASH_BYTES)
++        by_row = self.digests.view(self.tokens.numel() // tile_rows, -1, _HASH_BYTES)
++        starts = self.m_indptr.tolist()
++        kept = [
++            by_row[start // tile_rows :][: (end - start) // tile_rows]
++            for start, end in pairwise(starts)
++        ]
++        return torch.cat(kept).reshape(-1, _HASH_BYTES)
 +
 +
 +def allocate(state: "LayerState") -> None:
 +    """Allocate ``state``'s buffers for its largest captured launch."""
 +    buckets = graphs.layer_buckets(state)
-+    if not ENABLED or state.experts or not buckets:
++    if not ENABLED or not buckets:
 +        return
-+    tile = select_tile(state.n, state.k, device=state.committed_device)
++    experts, n = state.experts, state.n // (state.experts or 1)
++    tile = select_tile(n, state.k, device=state.committed_device)
 +    assert tile is not None
 +    m, device = max(buckets), state.weight.device
++    # Each row of A is multiplied by one dense matrix, or by top_k experts.
++    multiplied = m * state.top_k if experts else m
 +    with torch.inference_mode(False):
 +        _kept[state.layer_id] = KeptLaunch(
 +            codes=torch.zeros(m, state.k, dtype=torch.int8, device=device),
@@ -209,10 +402,13 @@ index 00000000..db421430
 +            root_codes=torch.zeros(_HASH_BYTES, dtype=torch.uint8, device=device),
 +            root_scales=torch.zeros(_HASH_BYTES, dtype=torch.uint8, device=device),
 +            digests=torch.zeros(
-+                (m // tile.rows) * (state.n // tile.cols) * _HASH_BYTES,
++                (multiplied // tile.rows) * (n // tile.cols) * _HASH_BYTES,
 +                dtype=torch.uint8,
 +                device=device,
 +            ),
++            tokens=torch.zeros(multiplied, dtype=torch.int32, device=device) if experts else None,
++            m_indptr=torch.zeros(experts + 1, dtype=torch.int32, device=device) if experts else None,
++            commitments=torch.zeros(64, dtype=torch.uint8, device=device) if experts else None,
 +        )
 +
 +
@@ -221,7 +417,7 @@ index 00000000..db421430
 +    kept = _kept.get(state.layer_id)
 +    return None if kept is None else kept.rows(m)
 diff --git a/miner/vllm-miner/src/vllm_miner/mining/pipeline.py b/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
-index b6ca478e..7390901d 100644
+index b6ca478e..9c82b476 100644
 --- a/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
 +++ b/miner/vllm-miner/src/vllm_miner/mining/pipeline.py
 @@ -39,6 +39,7 @@ from .gate import (
@@ -242,8 +438,8 @@ index b6ca478e..7390901d 100644
      ``a`` is the BF16 activation or its committed planes, zero-padded to ``m`` rows (default:
      ``a``'s); ``a_leaf`` overrides the committed A-tree leaf (the decode leaves take the
 -    single-launch commit kernel); MoE ``swiglu`` fuses the activation into the output."""
-+    single-launch commit kernel); MoE ``swiglu`` fuses the activation into the output. A dense
-+    launch with ``keep`` leaves its planes, roots and tile hashes there, and publishes no hit."""
++    single-launch commit kernel); MoE ``swiglu`` fuses the activation into the output. A launch
++    with ``keep`` leaves its planes, roots, routing and tile hashes there, and publishes no hit."""
      from pearl_gemm import (
          R,
          mixed_gemm,
@@ -253,13 +449,20 @@ index b6ca478e..7390901d 100644
          tensor_hash_decode_commit_leaf,
          tensor_hash_plus_stats,
          tensor_hash_workspace_bytes,
-@@ -378,10 +382,16 @@ def _launch_stages(
+@@ -378,10 +382,23 @@ def _launch_stages(
          device_config_name(device), m, lottery_n, k, device=config.device, a_leaf=a_leaf
      )
  
 +    if keep is not None:
-+        pre_quant(a, keep.codes, keep.scales, config=prequant_cfg)
++        if isinstance(a, PlanesInput):
++            codes, scales = _prepare_planes(a, m, k, device, prequant_cfg)
++            keep.codes.copy_(codes)
++            keep.scales.copy_(scales)
++        else:
++            pre_quant(a, keep.codes, keep.scales, config=prequant_cfg)
 +        a = PlanesInput(keep.codes, keep.scales)
++        if routing is not None:
++            keep.keep_routing(routing)
      codes, scales = _prepare_planes(a, m, k, device, prequant_cfg)
  
 -    root_codes = torch.zeros(32, dtype=torch.uint8, device=device)
@@ -272,7 +475,15 @@ index b6ca478e..7390901d 100644
      roots = torch.zeros(
          tensor_hash_workspace_bytes(m, k, commit_cfg), dtype=torch.uint8, device=device
      )
-@@ -472,6 +482,7 @@ def _launch_stages(
+@@ -451,6 +468,7 @@ def _launch_stages(
+             layer_id=layer_id,
+             record_hits=record_hits,
+             swiglu=swiglu,
++            digests=None if keep is None else keep.digests,
+         )
+         return codes, scales, a_keys, out
+ 
+@@ -472,6 +490,7 @@ def _launch_stages(
          config=gemm_cfg,
          layer_id=layer_id,
          record_hits=record_hits,
@@ -280,7 +491,23 @@ index b6ca478e..7390901d 100644
      )
      return codes, scales, a_keys, c
  
-@@ -598,6 +609,7 @@ def mine_launch_captured(
+@@ -505,6 +524,7 @@ def _grouped_mixed_gemm(
+     layer_id: int,
+     record_hits: bool,
+     swiglu: bool = False,
++    digests: torch.Tensor | None = None,
+ ) -> MoeOutput:
+     """The MoE tail of ``_launch_stages``: the noised A rows, read by ``routing.tokens`` in
+     expert order, against the stacked B' per expert. The tile follows the bucket's
+@@ -566,6 +586,7 @@ def _grouped_mixed_gemm(
+             record_hits=record_hits,
+         ),
+         config=config,
++        digests=digests,
+     )
+     return output if swiglu_scales is None else (output, swiglu_scales)
+ 
+@@ -598,6 +619,7 @@ def mine_launch_captured(
          layer_id=state.layer_id,
          record_hits=True,
          a_leaf=activation_commit_leaf(m_bucket, state.k, state.weight.device),
@@ -288,7 +515,15 @@ index b6ca478e..7390901d 100644
      )
      if bias is not None:
          c[:m_tokens].add_(bias)
-@@ -909,6 +921,7 @@ def warmup_layer_variants(state: LayerState) -> bool:
+@@ -844,6 +866,7 @@ def mine_moe_launch_captured(
+         a_leaf=leaf,
+         m=m_bucket,
+         swiglu=state.swiglu,
++        keep=kept_launch(state, m_bucket),
+     )
+     moe_launch_epilogue(
+         signal,
+@@ -909,6 +932,7 @@ def warmup_layer_variants(state: LayerState) -> bool:
                  routing=routing,
                  a_leaf=leaf,
                  swiglu=state.swiglu,
@@ -296,6 +531,26 @@ index b6ca478e..7390901d 100644
              )
          except torch.cuda.OutOfMemoryError:
              raise
+diff --git a/miner/vllm-miner/src/vllm_miner/moe/fp8_method.py b/miner/vllm-miner/src/vllm_miner/moe/fp8_method.py
+index 11354fe5..94c3e3bb 100644
+--- a/miner/vllm-miner/src/vllm_miner/moe/fp8_method.py
++++ b/miner/vllm-miner/src/vllm_miner/moe/fp8_method.py
+@@ -32,6 +32,7 @@ from ..layer_state import (
+ )
+ from ..mining import graphs
+ from ..mining.gate import cuda_device_index
++from ..mining.kept_launch import allocate
+ from ..mining.linear_op import captured_moe_admission, prepare_moe_planes, try_mine_moe
+ from ..mining.pipeline import MoeCapture, PlanesInput, pick_bucket
+ from ..plugin.runtime import all_ranks_agree
+@@ -444,6 +445,7 @@ class PearlFp8MoEMethod(Fp8MoEMethod):
+             self._state = self._w2_state = None
+             return
+         decode_pad.link(self._state, self._w2_state)
++        allocate(self._state)
+         if self.moe.moe_parallel_config.use_ep:
+             # vLLM's router weights are FP32.
+             self._pad_row_words = ep_dispatch.row_words(
 diff --git a/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py b/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py
 index 5e7b3f6d..5c9b128f 100644
 --- a/miner/vllm-miner/src/vllm_miner/plugin/quant_method.py

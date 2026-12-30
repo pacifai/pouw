@@ -16,10 +16,11 @@ import torch
 from miner_base.protocol import Device
 from safetensors.torch import save_file
 
+from pouw.commitment import Claim
 from pouw.coverage import RunCoverage
 from pouw.setup import block_fp8
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import QuantizedMatrix
+from pouw.upstream import QuantizedMatrix, Routing
 
 PLUGIN = Path("/opt/upstream/miner/vllm-miner/src")
 RANK, M, N, K = 32, 128, 256, 1024
@@ -213,3 +214,51 @@ def test_launch_keeps_nothing_unless_asked(plugin, monkeypatch, launch):
     kept_launch.allocate(layer())
     assert kept_launch.kept_launch(layer(), M) is None
     assert launch(None)["digests"] is None
+
+
+@pytest.fixture
+def expert_launch(plugin, monkeypatch, launch):
+    """As launch, for two experts of an expert layer, with a stand-in for the multiply kernel of such layers."""
+    pipeline, given = plugin("mining.pipeline"), {}
+    monkeypatch.setattr(pipeline, "_grouped_mixed_gemm", lambda *_, **kwargs: given.update(kwargs))
+    buffers = SimpleNamespace(b_prime=torch.empty(2 * N, K), key_a_dev=None, seed_b_dev=None, f1_hl=None, f2=None)
+    config = plugin("mining.lottery").mining_configuration(K, 2 * N, 2, device=Device.BLACKWELL)
+
+    def run(a, routing, keep):
+        pipeline._launch_stages(buffers, config, a, None, layer_id=1, record_hits=True, routing=routing, m=M, keep=keep)
+        return given
+
+    return run
+
+
+def test_expert_layer_keeps_its_routing_and_its_hashes_in_the_commitment_s_order(plugin, monkeypatch, expert_launch):
+    kept_launch = plugin("mining.kept_launch")
+    monkeypatch.setattr(kept_launch, "ENABLED", True)
+    monkeypatch.setattr(kept_launch.graphs, "layer_buckets", lambda _: (M,))
+    state = layer(n=2 * N)
+    state.experts, state.top_k, state.committed_device = 2, 1, Device.BLACKWELL
+    kept_launch.allocate(state)
+    keep = kept_launch.kept_launch(state, M)
+
+    # The first expert takes 57 of the 128 rows, so one of them fills no tile. The batch has 100 rows.
+    tokens = torch.cat([torch.arange(57), torch.arange(57, M)]).to(torch.int32)
+    routing = SimpleNamespace(tokens=tokens, m_indptr=torch.tensor([0, 57, M], dtype=torch.int32))
+    routing.commitments, routing.experts = torch.full((64,), 9, dtype=torch.uint8), 2
+    planes = plugin("mining.pipeline").PlanesInput(
+        torch.ones(100, K, dtype=torch.int8), torch.ones(100, K // 8, dtype=torch.bfloat16)
+    )
+    given = expert_launch(planes, routing, keep)
+    assert given["digests"].data_ptr() == keep.digests.data_ptr()
+    assert keep.codes[:100].all() and not keep.codes[100:].any()
+    assert torch.equal(keep.tokens, tokens) and (keep.commitments == 9).all()
+
+    claim = Claim(M, 2 * N, K, None, None, None, Routing(tuple(keep.m_indptr[1:].tolist()), bytes(32)))
+    # Where the kernel writes the hash of the tile at row r and column c of the expert that starts at row s.
+    by_row = keep.digests.view(-1, N // 64, 32)
+    for tile in range(claim.tiles):
+        entry, col = claim.corner(tile)
+        start = claim.routing.entries(col // N).start
+        by_row[start // 4 + (entry - start) // 4, col % N // 64] = tile
+    hashes = keep.tile_hashes(tile_rows=4)
+    assert hashes.shape == (claim.tiles, 32) and claim.tiles == (57 // 4 + 71 // 4) * (N // 64)
+    assert torch.equal(hashes[:, 0], torch.arange(claim.tiles, dtype=torch.uint8))
