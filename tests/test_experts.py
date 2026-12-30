@@ -29,7 +29,7 @@ from pearl_mining import MerkleProof, MoeWitness, PlainProofV4
 from pouw.commitment import Claim, unproven_share
 from pouw.prover import Prover, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
-from pouw.upstream import GPU_FORMAT, GPU_TILE, Keys, NoisyProduct, OpenedTile, QuantizedMatrix
+from pouw.upstream import EXPERT_FORMAT, GPU_FORMAT, GPU_TILE, Keys, NoisyProduct, OpenedTile, QuantizedMatrix
 from pouw.verifier.check import Check
 
 EXPERTS = 4
@@ -162,7 +162,10 @@ def test_routing_is_committed_once_with_the_same_activations_and_another_routing
 def test_tile_of_another_expert_or_of_other_rows_is_refused(verifier, honest):
     verifier.commit(honest.commit())
     opening = honest.openings()[0]
-    for tile in set(range(honest.commitment.tiles)) - {opening["tile"]}:
+    entry = honest.commitment.tile(opening["tile"])[1]
+    # An opening leaves out its rows of B, so tiles that take the same rows of A have the same one.
+    others = [tile for tile in range(honest.commitment.tiles) if honest.commitment.tile(tile)[1] != entry]
+    for tile in others:
         refused = verifier.open({**opening, "opened_tile": honest.open(tile)["opened_tile"]})
         assert refused.reason == "the opening shows another tile than the one picked"
 
@@ -243,10 +246,8 @@ def test_expert_tile_in_the_dense_format_is_refused(verifier, declared):
 def test_dense_tile_opened_for_an_expert_s_is_refused(verifier, honest, declared):
     verifier.commit(honest.commit())
     opening = honest.openings()[0]
-    claim, _, col = honest.commitment.tile(opening["tile"])
-    dense = NoisyProduct(
-        honest.keys, random_activations(M, K, 7), declared[EXPERTS_GATE_UP], format=honest.products[claim].format
-    )
+    col = honest.commitment.tile(opening["tile"])[2]
+    dense = NoisyProduct(honest.keys, random_activations(M, K, 7), declared[EXPERTS_GATE_UP], format=EXPERT_FORMAT)
     refused = verifier.open({**opening, "opened_tile": dense.open(0, col).encode()})
     assert refused.reason == "the opening shows another tile than the one picked"
 
