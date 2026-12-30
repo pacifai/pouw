@@ -50,8 +50,8 @@ def after_a_pass(script, monkeypatch, tmp_path):
     issuer = KeyIssuer(a_interval_s=1, w_interval_s=script.W_INTERVAL_S, keep_s=10**9)
     check = script.TileCheck(tmp_path, issuer, script.LAYERS)
 
-    def multiply(keys, key_age=0, real=ROWS):
-        states, kept = [], {}
+    def multiply(keys, key_age=0, real=ROWS, newer=None):
+        launches, kept = [], {}
         for i, (name, B) in enumerate(check.weights.matrices.items()):
             batch = np.random.default_rng(i).standard_normal((ROWS, B.shape[1]), dtype=np.float32)
             batch[real:] = 0
@@ -69,29 +69,27 @@ def after_a_pass(script, monkeypatch, tmp_path):
                 root_scales=as_tensor(product.a_roots[1]),
                 digests=as_tensor(b"".join(hashes)),
             )
-            job = SimpleNamespace(incomplete_header_bytes=keys.activations_key.raw)
-            proof = SimpleNamespace(ancestor_header=keys.weights_keys[key_age].raw)
-            states.append(
+            launches.append(
                 SimpleNamespace(
                     layer_name=name.removesuffix(".weight"),
+                    m=ROWS,
                     n=B.shape[0],
                     k=B.shape[1],
-                    weight=codes,
-                    job_ctx=SimpleNamespace(job=job, b_proof=proof),
+                    commit_leaf=1024,
+                    incomplete_header=keys.activations_key.raw,
+                    ancestor_header=keys.weights_keys[key_age].raw,
+                    kept=kept[name],
                 )
             )
-        stand_ins = {
-            "layer_state": {"all_states": lambda: states},
-            "mining.kept_launch": {"kept_launch": lambda state, rows: kept[f"{state.layer_name}.weight"]},
-            "mining.lottery": {"activation_commit_leaf": lambda *_: 1024},
-        }
-        for package in ("vllm_miner", "vllm_miner.mining"):
-            monkeypatch.setitem(sys.modules, package, ModuleType(package))
-        for name, contents in stand_ins.items():
-            module = ModuleType(f"vllm_miner.{name}")
-            vars(module).update(contents)
-            monkeypatch.setitem(sys.modules, module.__name__, module)
-        noisy = [{"n": n, "k": k, "rows": ROWS} for n, k in {(s.n, s.k) for s in states}]
+        script.keep_last_pass()(launches)
+        # The key that the plugin holds by the time of the check, which can be a newer one.
+        job = SimpleNamespace(incomplete_header_bytes=(newer or keys).activations_key.raw)
+        states = [SimpleNamespace(job_ctx=SimpleNamespace(job=job))]
+        layer_state = ModuleType("vllm_miner.layer_state")
+        layer_state.all_states = lambda: states
+        monkeypatch.setitem(sys.modules, "vllm_miner", ModuleType("vllm_miner"))
+        monkeypatch.setitem(sys.modules, "vllm_miner.layer_state", layer_state)
+        noisy = [{"n": n, "k": k, "rows": ROWS} for n, k in {(s.n, s.k) for s in launches}]
         return {"tokens": real, "reqs": real, "noisy": noisy}, kept
 
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
@@ -118,10 +116,10 @@ def test_padding_is_told_by_what_it_holds(after_a_pass):
     assert after_a_pass.check.run({**step, "tokens": 2})["padding_rows_not_zero"] == 8
 
 
-def test_wrong_hashes_and_a_layer_without_noise_are_reported(after_a_pass):
+def test_wrong_hashes_and_a_layer_without_noise_are_reported(script, after_a_pass):
     step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
     kept["lm_head.weight"].digests.fill_(1)
-    step["noisy"] = [launch for launch in step["noisy"] if launch["k"] == K]
+    script.LAST_PASS[:] = [launch for launch in script.LAST_PASS if launch.k == K]
     found = after_a_pass.check.run(step)
     assert "model.layers.0.mlp.down_proj.weight ran without noise" in found["problems"]
     assert not any(part in p for p in found["problems"] for part in ("qkv_proj", "o_proj", "gate_up", "lm_head"))
@@ -129,17 +127,35 @@ def test_wrong_hashes_and_a_layer_without_noise_are_reported(after_a_pass):
     assert 0 < len(found["differ"]["lm_head.weight"]) <= found["checked"]["lm_head.weight"]
 
 
-def test_a_tile_rounded_otherwise_is_counted_and_a_faulty_matrix_fails(script, after_a_pass):
-    step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
-    kept["lm_head.weight"].digests.fill_(1)
+def test_a_pass_is_checked_under_its_own_key_whatever_came_since(after_a_pass):
+    keys, newer = after_a_pass.issuer.issue(1000.0), after_a_pass.issuer.issue(1005.0)
+    step, _ = after_a_pass.multiply(keys, newer=newer)
     found = after_a_pass.check.run(step)
+    assert found["newer_key_since"] and found["problems"] == [] and found["differ"] == {}
+
+
+def test_layers_of_one_pass_under_two_keys_are_a_problem(script, after_a_pass):
+    step, _ = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
+    script.LAST_PASS[0].incomplete_header = after_a_pass.issuer.issue(1005.0).activations_key.raw
+    assert after_a_pass.check.run(step)["problems"] == ["the layers of one pass ran under 2 activations keys"]
+
+
+def test_summary_tells_steady_keys_from_changing_ones(script, after_a_pass):
+    step, _ = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
+    steady = {"keys": script.STEADY, "note": "a note", "requests": 1, "tokens": ROWS, **after_a_pass.check.run(step)}
+    step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1005.0))
+    kept["lm_head.weight"].digests.fill_(1)
+    changing = {**steady, "keys": script.CHANGING, **after_a_pass.check.run(step)}
     # The verifier refuses the same tiles, which is as it should be.
-    assert found["problems"] == []
-    round_ = {"keys": "a key", "requests": 1, "tokens": ROWS, **found}
-    assert any("lm_head.weight" in p and "too many" in p for p in script.tiles_summary([round_], ["x", 0.5])[1])
-    round_ |= {"checked": {"lm_head.weight": 100}, "differ": {"lm_head.weight": [3]}}
-    lines, problems = script.tiles_summary([round_], ["x", 0.5])
-    assert problems == [] and "   1 of 100 hashes differ" in lines
+    assert changing["problems"] == []
+    assert script.tiles_summary([steady, {**steady, "keys": script.CHANGING}], ["x", 0.5])[1] == []
+    lines, problems = script.tiles_summary([steady, changing], ["x", 0.5])
+    assert len(problems) == 1 and problems[0].startswith(f"{script.CHANGING}: ")
+    # One in a thousand passes, and more fails.
+    for wrong, fails in ((1, False), (2, True)):
+        counts = {"checked": {"lm_head.weight": 1000}, "differ": {"lm_head.weight": [3] * wrong}}
+        rounds = [steady, {**steady, "keys": script.CHANGING, **counts}]
+        assert bool(script.tiles_summary(rounds, ["x", 0.5])[1]) == fails
 
 
 def test_most_uneven_row_is_found(script, after_a_pass):
@@ -149,7 +165,7 @@ def test_most_uneven_row_is_found(script, after_a_pass):
         codes,
         scales,
     )
-    assert script.layer_with_the_most_uneven_row(step) == (31, "model.layers.31.mlp.down_proj", 1.0)
+    assert script.layer_with_the_most_uneven_row(step["tokens"]) == (31, "model.layers.31.mlp.down_proj", 1.0)
 
 
 def test_summary_names_what_failed(script):
