@@ -159,9 +159,9 @@ def test_layer_that_lacks_a_part_of_an_expert_is_refused():
     tensors = expert_weights(3)
     del tensors["model.layers.0.mlp.experts.1.up_proj.weight"]
     with pytest.raises(ValueError, match="lacks a part of an expert"):
-        DeclaredWeights.quantize(tensors)
+        DeclaredWeights.quantize(tensors, experts_per_row=2)
     with pytest.raises(ValueError, match="not a multiple of 16"):
-        DeclaredWeights.quantize(expert_weights(2, rows=40))
+        DeclaredWeights.quantize(expert_weights(2, rows=40), experts_per_row=2)
 
 
 def test_experts_are_declared_with_the_router_of_their_layer(tmp_path):

@@ -76,6 +76,8 @@ def set_environment():
         "VLLM_USE_V2_MODEL_RUNNER": "1",
         "VLLM_USE_BREAKABLE_CUDAGRAPH": "1",
         "HF_HUB_OFFLINE": "1",
+        # Its sampler is compiled when vLLM starts, and a GPU server may have no compiler.
+        "VLLM_USE_FLASHINFER_SAMPLER": "0",
         "MINER_NO_GATEWAY": "true",
         "MINER_WRITE_TILE_HASHES": "1",
         # The patch writes no hashes of dense layers on these GPUs, so noise goes to the experts alone.
