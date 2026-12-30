@@ -20,6 +20,7 @@ weights are small and random, except where the table says otherwise.
 | CHECK 3: new work | A repeat alone, beside new work, within one commitment, across transcripts | `test_check`, `test_transcript` | CPU |
 | CHECK 4 to 6: picks, hashes, paths | Made-up and uncommitted hashes, tiles not picked or opened twice, another GPU's format, every leaf size of the activations, changed activations, false tiles that the picks miss, a row that the GPU rounds otherwise, wrong tiles that void nothing if set so | `test_check` | CPU |
 | CHECK 7: filter | Easy tiles, rows with too little noise, padding, a batch of padding alone | `test_check` | CPU |
+| Very uneven rows of activations | The kernel's rule for a row's smallest codes, its instructions carried out one by one | `test_uneven_rows` | CPU |
 | The output layer | A tile of a matrix of Llama 3.1 8B's size, 128,256 by 4,096, and a batch of one request | `test_check` | CPU |
 | CHECK 8: credit | The proven share when every pick is opened, nothing when one is missing, less for filtered tiles | `test_check`, `test_commitment` | CPU |
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
