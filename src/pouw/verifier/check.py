@@ -88,11 +88,19 @@ class AcceptedCommitment:
 
 
 class Verifier:
-    def __init__(self, keys: KeySource, weights: DeclaredWeights, picks: int, max_key_age_s: float):
+    def __init__(
+        self,
+        keys: KeySource,
+        weights: DeclaredWeights,
+        picks: int,
+        max_key_age_s: float,
+        wrong_tile_voids: bool = True,
+    ):
         self.keys = keys
         self.weights = weights
         self.picks = picks
         self.max_key_age_s = max_key_age_s
+        self.wrong_tile_voids = wrong_tile_voids
         self._lock = threading.Lock()
         self._accepted: dict[str, AcceptedCommitment] = {}
         # The digests of the claims already committed under each key.
@@ -189,10 +197,10 @@ class Verifier:
         claim, row, col = accepted.commitment.tile(v.tile)
         v.matrix = accepted.matrices[claim]
         opened = self._read_opened_tile(params.get("opened_tile"), claim, v.matrix, row, col)
-        tile_hash = self._recompute_hash(opened, accepted.commitment.activations_key)
-        self._check_committed_hash(accepted.commitment, v.tile, tile_hash, params)
-        # Line 7: the filter ignores tiles that were easy to compute, which have no hash, and tiles of padding.
-        v.filtered = tile_hash is None or opened.is_padding
+        recomputed = self._recompute_hashes(opened, accepted.commitment.activations_key)
+        right = self._check_committed_hash(accepted.commitment, v.tile, recomputed, params)
+        # Line 7: the filter ignores tiles that were easy to compute, whose hash is unknown, and tiles of padding.
+        v.filtered = not right or opened.is_padding
         v.times_picked, v.credit = self._take(accepted, v.tile, v.filtered)
 
     def _picked_tile(self, name: object, tile: object) -> tuple[AcceptedCommitment, int]:
@@ -228,23 +236,34 @@ class Verifier:
             raise Rejection(Check.PICKED_TILE, "the opening shows another tile than the one picked")
         return opened
 
-    def _recompute_hash(self, opened: OpenedTile, key: ActivationsKey) -> bytes | None:
-        """Line 5: rebuilds the noise and recomputes the tile's hash. None is a tile that the filter ignores."""
+    def _recompute_hashes(self, opened: OpenedTile, key: ActivationsKey) -> list[bytes | None]:
+        """Line 5: rebuilds the noise and recomputes the tile's hash. None is a tile that the filter ignores.
+
+        There are two when a GPU may round a row's noise differently than upstream's library.
+        """
         try:
-            return opened.recompute_hash(key)
+            return opened.recompute_hashes(key)
         except ValueError as e:
             raise Rejection(Check.TILE_HASH, f"the tile doesn't recompute: {e}") from e
 
-    def _check_committed_hash(self, commitment: Commitment, tile: int, recomputed: bytes | None, params: dict) -> None:
-        """Line 6: the tile's hash is the recomputed one, and its Merkle path leads to the committed root."""
+    def _check_committed_hash(
+        self, commitment: Commitment, tile: int, recomputed: list[bytes | None], params: dict
+    ) -> bool:
+        """Line 6: the tile's hash is a recomputed one, and its Merkle path leads to the committed root.
+
+        Returns whether it is, for a tile that needn't be right: one that was easy to compute, and any tile unless
+        wrong_tile_voids.
+        """
         try:
             tile_hash, path = bytes.fromhex(params["tile_hash"]), [bytes.fromhex(node) for node in params["path"]]
         except (KeyError, ValueError, TypeError) as e:
             raise Rejection(Check.MALFORMED, "malformed tile hash or path") from e
-        if recomputed not in (None, tile_hash):
+        right = tile_hash in recomputed
+        if not right and None not in recomputed and self.wrong_tile_voids:
             raise Rejection(Check.TILE_HASH, "the tile's hash is not the recomputed one")
         if MerkleTree.root_of(tile_hash, tile, commitment.tiles, path) != commitment.root:
             raise Rejection(Check.TILE_HASH, "the tile's hash is not the committed one")
+        return right
 
     def _take(self, accepted: AcceptedCommitment, tile: int, filtered: bool) -> tuple[int, float | None]:
         """How many draws picked the tile, and line 8, the commitment's credit once every pick is opened."""
