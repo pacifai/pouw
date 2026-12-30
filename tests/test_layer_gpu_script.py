@@ -72,13 +72,13 @@ def test_true_hashes_pass(script, multiplied, gpu_type):
     multiplied.keep(gpu_type)
     found, wrong, same_roots = check(multiplied, gpu_type)
     assert same_roots and wrong == [] and found[script.SAME] > 0 and not found[script.WRONG]
-    assert script.too_many_wrong(found, script.MOST_WRONG) is None
+    assert script.too_many_wrong(found) is None
 
 
 def test_another_gpus_hashes_swapped_hashes_and_changed_activations_fail(script, multiplied):
     multiplied.keep("H100")
     found, wrong, _ = check(multiplied, "B200")
-    assert "hashes are wrong" in script.too_many_wrong(found, script.MOST_WRONG_AT_ONE_SIZE)
+    assert "hashes are wrong" in script.too_many_wrong(found)
     assert all(max(whole["found_at"]) < 0 for whole in wrong)
 
     kept = multiplied.keep("B200")

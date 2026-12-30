@@ -1,4 +1,4 @@
-"""Patch 0012, for a row of activations that one very large value dominates.
+"""Patch 0014, for a row of activations that one very large value dominates.
 
 The rule is a few GPU instructions, which the test reads and carries out one by one.
 """

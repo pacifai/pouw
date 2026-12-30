@@ -10,9 +10,8 @@ ones, and the same graphs run again.
 
 After each replay it takes some tiles, the ones at the edges among them, and
 recomputes their hashes with the verifier's library. The last line says PASSED
-or FAILED. A few wrong hashes, up to 5% of a matrix's, don't fail it: they can't
-come from a kernel that computes something else. They are counted, and --out
-keeps the first of them whole.
+or FAILED. More than one wrong hash in a thousand fails it, as in gpu_test.py.
+--out keeps the first wrong ones whole.
 """
 
 import argparse
@@ -41,8 +40,6 @@ PADDING = 5
 W_INTERVAL_S = 300
 # The plain product in 8 bits is off by 3 to 4%, and the noise adds a little.
 MOST_ERROR = 0.1
-# The largest shares of wrong hashes that pass, of a matrix's tiles and of one multiplication's.
-MOST_WRONG, MOST_WRONG_AT_ONE_SIZE = 0.05, 0.25
 KEPT_TILES = 20
 SAME, SECOND, FILTERED, WRONG = "same", "other rounding", "filtered", "WRONG"
 
@@ -185,10 +182,10 @@ class Layer:
         return Counter(kind for kind, _ in found), [whole for _, whole in found if whole], same_roots
 
 
-def too_many_wrong(found, most):
-    """What to say of so many wrong hashes, or None."""
-    tiles = sum(found.values())
-    return f"{found[WRONG]} of {tiles} hashes are wrong" if found[WRONG] > most * tiles else None
+def too_many_wrong(found):
+    """What to say of more wrong hashes than gpu_test.py passes, or None."""
+    hashes = sum(found.values()) - found[FILTERED]
+    return f"{found[WRONG]} of {hashes} hashes are wrong" if found[WRONG] > gpu_test.UNEXPLAINED * hashes else None
 
 
 def main(args):
@@ -225,16 +222,16 @@ def main(args):
                         continue
                     by_matrix[layer.name] += found
                     kept_whole += wrong
-                    said = [too_many_wrong(found, MOST_WRONG_AT_ONE_SIZE)]
-                    said += [None if same_roots else "the Merkle roots of the activations differ"]
+                    said = [None if same_roots else "the Merkle roots of the activations differ"]
                     said += [None if error <= MOST_ERROR else f"the product is off by {error:.0%}"]
                     problems += [f"{keys_are}: {where}: {problem}" for problem in said if problem]
                     counts = ", ".join(f"{count} {kind}" for kind, count in sorted(found.items()))
                     print(f"   {where}: {counts}; the product is off by {error:.1%}", flush=True)
     for name, found in by_matrix.items():
-        if problem := too_many_wrong(found, MOST_WRONG):
-            problems.append(f"{name}: {problem}")
+        if found[WRONG]:
+            print(f"{name}: {found[WRONG]} of {sum(found.values())} tiles have a wrong hash")
     total = sum(by_matrix.values(), Counter())
+    problems += filter(None, [too_many_wrong(total)])
     print(f"{sum(total.values())} tiles: " + ", ".join(f"{count} {kind}" for kind, count in sorted(total.items())))
     misplaced = sum(max(whole["found_at"]) >= 0 for whole in kept_whole)
     print(f"{misplaced} of {len(kept_whole)} wrong hashes are another tile's right one")

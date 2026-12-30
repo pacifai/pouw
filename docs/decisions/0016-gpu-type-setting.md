@@ -5,7 +5,7 @@
 ## Context
 
 Upstream adds noise to dense layers on a B200 and a B300 too, with a kernel of
-its own. `patches/0014` lets that kernel write every tile's hash, as `0009`
+its own. `patches/0015` lets that kernel write every tile's hash, as `0009`
 does for an H100's.
 
 A B200 computes other hashes than an H100 from the same matrices. It rounds the

@@ -57,7 +57,7 @@ upstream's plugin.
 that the GPU hashed recompute, the output layer's included, under each leaf
 size and while the keys change; what padding holds; rows with one very large
 activation; and how far the next tokens move. `tests/test_gpu_script.py` tests
-its checks on a CPU. It hasn't run on a GPU.
+its checks on a CPU.
 
 `scripts/layer_gpu_test.py` is shorter, and needs no model and no vLLM server: the
 hashes of Llama 3.1 8B's matrix sizes at every batch size, on an H100, a B200

@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, newest-upstream, output-layer, padding-and-rounding, b200-dense-tiles]
+    branches: [main, newest-upstream, output-layer, answer-quality, padding-and-rounding, combined, b200-dense-tiles]
   pull_request:
 
 permissions:
