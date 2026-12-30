@@ -19,7 +19,8 @@ Merkle leaves. The prover writes all of it, and upstream's library follows.
   size by the size of the batch, to hash small batches faster. The noise
   depends on the root, so the same activations in another leaf size are
   multiplied again from the start.
-- It declares the checkpoint's bf16 matrices, quantized with upstream's own
+- It declares the checkpoint's bf16 matrices, and fp8 ones turned into bf16
+  as the plugin does, quantized with upstream's own
   code and fused as vLLM fuses them.
 
 ## Evidence

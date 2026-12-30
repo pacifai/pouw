@@ -92,7 +92,7 @@ def test_only_bf16_layer_matrices_are_declared(tmp_path):
 
     tensors[f"{layer}.weight"] = tensors[f"{layer}.weight"].to(torch.float32)
     save_file(tensors, str(tmp_path / "float32.safetensors"))
-    with pytest.raises(ValueError, match="only a bf16 checkpoint"):
+    with pytest.raises(ValueError, match="only a bf16 or an fp8 checkpoint"):
         DeclaredWeights.from_safetensors([tmp_path / "float32.safetensors"])
 
 
@@ -162,3 +162,14 @@ def test_layer_that_lacks_a_part_of_an_expert_is_refused():
         DeclaredWeights.quantize(tensors)
     with pytest.raises(ValueError, match="not a multiple of 16"):
         DeclaredWeights.quantize(expert_weights(2, rows=40))
+
+
+def test_fp8_matrix_without_fitting_scales_is_refused(tmp_path):
+    name, path = "model.layers.0.self_attn.o_proj.weight", tmp_path / "model.safetensors"
+    tensors = {name: torch.zeros(256, 1024, dtype=torch.float8_e4m3fn)}
+    save_file(tensors, str(path))
+    with pytest.raises(ValueError, match=f"hold no {name}_scale_inv"):
+        DeclaredWeights.from_safetensors([path])
+    save_file({**tensors, f"{name}_scale_inv": torch.ones(2, 4)}, str(path))
+    with pytest.raises(ValueError, match="takes \\(2, 8\\) float32 scales"):
+        DeclaredWeights.from_safetensors([path])

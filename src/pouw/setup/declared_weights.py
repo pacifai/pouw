@@ -13,9 +13,11 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Generic, TypeVar
 
+import torch
 from safetensors import safe_open
 
 from ..upstream import LISTED_WEIGHTS_KEYS, QuantizedMatrix, WeightsKey, WeightTree
+from . import block_fp8
 
 # Projections vLLM fuses into one tensor, with the parts' rows stacked in this order.
 FUSED = {
@@ -29,7 +31,9 @@ STACKED_EXPERTS = "gate_up_proj"
 SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
 # Openings come for ten minutes after their commitment, and two more weights keys are issued meanwhile.
 LIVE_WEIGHTS_KEYS = LISTED_WEIGHTS_KEYS + 3
-BF16 = "BF16"
+BF16, FP8 = "BF16", "F8_E4M3"
+# What a checkpoint in 8 bits calls the scales of a matrix, after the matrix's own name.
+BLOCK_SCALES = "_scale_inv"
 T = TypeVar("T")
 
 
@@ -86,13 +90,28 @@ class DeclaredWeights:
         )
 
     @classmethod
-    def from_safetensors(cls, paths: list[Path], tensor_parallel: int = 1) -> DeclaredWeights:
-        matrices = {}
+    def from_safetensors(
+        cls, paths: list[Path], tensor_parallel: int = 1, power_of_two_scales: bool = False
+    ) -> DeclaredWeights:
+        """Declares a checkpoint's matrices. An fp8 matrix can be in another file than its scales.
+
+        power_of_two_scales says that the server quantizes an fp8 checkpoint again, as DeepGEMM needs on a B200.
+        """
+        matrices, scales = {}, {}
+        for path in paths:
+            with safe_open(str(path), framework="pt") as f:
+                scales |= {name: f.get_tensor(name) for name in f.keys() if name.endswith(f".weight{BLOCK_SCALES}")}
         for path in paths:
             with safe_open(str(path), framework="pt") as f:
                 for name in f.keys():
-                    if cls.declares(name, f.get_slice(name)):
-                        matrices[name] = QuantizedMatrix.quantize(f.get_tensor(name))
+                    if not cls.declares(name, f.get_slice(name)):
+                        continue
+                    tensor = f.get_tensor(name)
+                    if tensor.dtype == torch.float8_e4m3fn:
+                        if name + BLOCK_SCALES not in scales:
+                            raise ValueError(f"{name} is fp8, and the files hold no {name}{BLOCK_SCALES}")
+                        tensor = block_fp8.decode(tensor, scales[name + BLOCK_SCALES], power_of_two_scales)
+                    matrices[name] = QuantizedMatrix.quantize(tensor)
         return cls(cls.split_like_vllm(matrices, tensor_parallel))
 
     @classmethod
@@ -114,15 +133,15 @@ class DeclaredWeights:
     def declares(cls, name: str, tensor) -> bool:
         """Whether a checkpoint's tensor, as safetensors describes it, is a matrix of a transformer layer.
 
-        Raises ValueError for one that isn't bf16. vLLM casts such a tensor to
-        bf16 when it loads the model, and the plugin quantizes the result. The
-        verifier quantizes the file's values, so its roots match the plugin's
-        only if it repeats vLLM's cast exactly, which is untested.
+        Raises ValueError for one that is neither bf16 nor fp8. vLLM casts such
+        a tensor to bf16 when it loads the model, and the plugin quantizes the
+        result. The verifier quantizes the file's values, so its roots match
+        the plugin's only if it repeats vLLM's cast exactly, which is untested.
         """
         if not cls.LAYER.match(name) or len(tensor.get_shape()) != 2:
             return False
-        if tensor.get_dtype() != BF16:
-            raise ValueError(f"{name} is {tensor.get_dtype()}, and only a bf16 checkpoint can be declared")
+        if tensor.get_dtype() not in (BF16, FP8):
+            raise ValueError(f"{name} is {tensor.get_dtype()}, and only a bf16 or an fp8 checkpoint can be declared")
         return True
 
     @classmethod

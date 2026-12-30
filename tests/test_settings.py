@@ -43,6 +43,7 @@ def test_settings_load_with_whole_numbers_for_floats(config):
         "a_interval_s = 0",
         "w_interval_s = 0",
         "w_interval_s = 0.5",
+        "power_of_two_scales = 1",
         "proven_share = 0",
         "proven_share = 1",
         "proven_share = 0.99999",

@@ -34,6 +34,8 @@ Upstream adds this noise on a B200 or a B300 alone.
   tile, another routing, a changed table, a row listed twice for an expert, a
   made-up hash, and a dense matrix claimed as experts or the reverse are
   refused.
+- `tests/test_plugin_patches.py`: an fp8 checkpoint is declared with the same
+  values that the plugin's own code reads from it, for both kinds of scales.
 - `tests/test_commitment.py`: an expert's tiles cover its whole blocks once.
 
 All of it ran against the CPU prover. No GPU has opened an expert's tile here.
@@ -43,7 +45,8 @@ All of it ran against the CPU prover. No GPU has opened an expert's tile here.
 - The credit shows that the work was done, not that the model's router chose
   the experts. A prover that sends rows to other experts does as much work and
   earns as much.
-- Checkpoints of mixture-of-experts models are mostly published in fp8, and
-  only bf16 ones can be declared.
+- Most of these models are published in fp8. The verifier turns such a
+  checkpoint into bf16 as the plugin does, and `power_of_two_scales` has to say
+  whether the server's kernels quantize it again first.
 - The second multiplication of an expert, by its down matrix, isn't covered.
 - An opening shows every row number that went to the tile's expert.

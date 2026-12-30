@@ -53,7 +53,7 @@ def prove(args: argparse.Namespace) -> None:
     if args.m < GPU_TILE.rows:
         raise SystemExit(f"--m takes at least {GPU_TILE.rows}, the rows of a tile")
     settings = Settings.load(args.settings)
-    declared = DeclaredWeights.from_safetensors(args.weights, settings.tensor_parallel).matrices
+    declared = _declared(args.weights, settings).matrices
     matrices, picks = [declared[name] for name in args.matrix], picks_for(settings.proven_share)
     client = RpcClient(args.socket, args.tcp)
     try:
@@ -97,8 +97,12 @@ def print_settings(args: argparse.Namespace) -> None:
     print(*(values[key] for key in args.keys))
 
 
+def _declared(paths: list[Path], settings: Settings) -> DeclaredWeights:
+    return DeclaredWeights.from_safetensors(paths, settings.tensor_parallel, settings.power_of_two_scales)
+
+
 def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifier:
-    weights = DeclaredWeights.from_safetensors(paths, settings.tensor_parallel)
+    weights = _declared(paths, settings)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     return Verifier(keys, weights, picks_for(settings.proven_share), settings.max_key_age_s)

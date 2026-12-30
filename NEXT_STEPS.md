@@ -81,9 +81,9 @@ decision record.
   and in generation to rows of zeros that it appends to the batch. The verifier
   [checks these tiles](docs/decisions/0014-expert-tiles.md), and only the CPU
   prover makes them. What is left is writing the tiles' hashes in the kernel
-  for those GPUs, declaring an fp8 checkpoint, proving the rows of real
-  requests in generation too, covering the second multiplication, and checking
-  that the declared model's router chose the experts.
+  for those GPUs, proving the rows of real requests in generation too, covering
+  the second multiplication, and checking that the declared model's router chose
+  the experts.
 
 - [ ] **Let anyone check a transcript without the weights or activations.** The
   verifier needs the declared weights, and an opening shows it four rows of

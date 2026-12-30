@@ -150,9 +150,9 @@ The tests use Llama 3.1 8B from
 a copy of Meta's checkpoint that downloads with no account. Nothing in the
 verifier is tuned to Llama's sizes, but another model needs:
 
-- A bf16 checkpoint. The plugin quantizes each weight matrix to 8-bit codes
-  with one bf16 scale for eight values, and the verifier quantizes the
-  declared checkpoint the same way.
+- A bf16 checkpoint, or an fp8 one with a scale for each 128 by 128 block. The
+  plugin quantizes each weight matrix to 8-bit codes with one bf16 scale for
+  eight values, and the verifier quantizes the declared checkpoint the same way.
 - Weight matrices named `model.layers.<n>.<name>.weight`. The verifier
   declares those and no others.
 - vLLM's fused projections listed in `FUSED` in

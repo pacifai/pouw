@@ -1,4 +1,4 @@
-"""The patches to upstream's plugin, as far as a machine without a GPU can run them.
+"""The patches to upstream's plugin, and how it reads an fp8 checkpoint, as far as a machine without a GPU can run them.
 
 The plugin's own code runs here with stand-ins for its GPU kernels and for the
 compiler of its mixture-of-experts code. What the kernels compute needs a GPU.
@@ -10,11 +10,16 @@ import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 from miner_base.protocol import Device
+from safetensors.torch import save_file
 
 from pouw.coverage import RunCoverage
+from pouw.setup import block_fp8
+from pouw.setup.declared_weights import DeclaredWeights
+from pouw.upstream import QuantizedMatrix
 
 PLUGIN = Path("/opt/upstream/miner/vllm-miner/src")
 RANK, M, N, K = 32, 128, 256, 1024
@@ -38,6 +43,60 @@ def plugin(monkeypatch):
     yield lambda name: importlib.import_module(f"vllm_miner.{name}")
     for name in [name for name in sys.modules if name.partition(".")[0] == "vllm_miner"]:
         del sys.modules[name]
+
+
+@pytest.fixture
+def vllm_s_largest_fp8(monkeypatch):
+    """The one function of vLLM that the plugin's decoding calls. The test image has no vLLM."""
+    name = "vllm.model_executor.layers.quantization.utils.quant_utils"
+    parts = name.split(".")
+    for end in range(1, len(parts) + 1):
+        monkeypatch.setitem(sys.modules, ".".join(parts[:end]), ModuleType(".".join(parts[:end])))
+    largest = torch.finfo(torch.float8_e4m3fn).max
+    sys.modules[name].get_fp8_min_max = lambda: (-largest, largest)
+
+
+# Whole blocks, partial ones, and a block whose values are all tiny.
+@pytest.mark.parametrize("shape", [(256, 1024), (192, 1000), (100, 64)])
+@pytest.mark.parametrize("power_of_two_scales", [False, True])
+def test_fp8_checkpoint_decodes_as_the_plugin_decodes_it(plugin, vllm_s_largest_fp8, shape, power_of_two_scales):
+    rows = plugin("b_side.proof_rows")
+    generator = torch.Generator().manual_seed(sum(shape))
+    codes = (torch.randn(shape, generator=generator) * 20).to(torch.float8_e4m3fn)
+    blocks = [-(-size // 128) for size in shape]
+    scales = torch.rand(blocks, generator=generator) * 1e-3 + 1e-5
+    scales[0, 0] = 1e-9
+    theirs = codes, scales
+    if power_of_two_scales:
+        theirs = rows._requant_ue8m0_cpu(codes, scales, (128, 128))
+    expected = rows.BlockFp8Rows(*theirs, 128, 128)[slice(0, shape[0])]
+    decoded = block_fp8.decode(codes, scales, power_of_two_scales)
+    assert torch.equal(decoded.view(torch.int16), expected.view(torch.int16))
+
+
+def test_fp8_expert_layer_is_declared_as_the_plugin_reads_it(plugin, tmp_path):
+    rows = plugin("b_side.proof_rows")
+    prefix, generator = "model.layers.3.mlp.experts", torch.Generator().manual_seed(0)
+    tensors = {}
+    for expert in range(12):
+        for part in ("gate_proj", "up_proj"):
+            name = f"{prefix}.{expert}.{part}.weight"
+            tensors[name] = (torch.randn(128, K, generator=generator) * 20).to(torch.float8_e4m3fn)
+            tensors[f"{name}_scale_inv"] = torch.rand(1, K // 128, generator=generator) * 1e-3 + 1e-5
+    # The checkpoint's files can part a matrix from its scales.
+    files = {"a.safetensors": sorted(tensors)[::2], "b.safetensors": sorted(tensors)[1::2]}
+    for file, names in files.items():
+        save_file({name: tensors[name] for name in names}, str(tmp_path / file))
+    index = {"weight_map": {name: file for file, names in files.items() for name in names}}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+
+    read = rows.CheckpointExpertRows(prefix, range(12), 256, str(tmp_path), None, block=(128, 128), interleave=16)
+    expected = QuantizedMatrix.quantize(read(slice(0, 12 * 256)))
+    declared = DeclaredWeights.from_safetensors(sorted(tmp_path.glob("*.safetensors"))).matrices
+    assert list(declared) == [f"{prefix}.gate_up_proj.weight"]
+    (matrix,) = declared.values()
+    assert matrix.experts == 12
+    assert np.array_equal(matrix.codes, expected.codes) and np.array_equal(matrix.scales, expected.scales)
 
 
 def layer(n=N, k=K, layer_id=1):

@@ -23,6 +23,11 @@ proven_share = 0.99
 # GPUs that vLLM splits each weight matrix across.
 tensor_parallel = 1
 
+# Set to true if vLLM serves an fp8 checkpoint with DeepGEMM's kernels on a
+# B200. It then rounds each block's scale up to a power of two, and quantizes
+# the block again, so the declared weights have to be rounded the same way.
+power_of_two_scales = false
+
 # The checkpoint that setup_pod.sh downloads and fetch-tensors reads, pinned
 # to one commit of its Hugging Face repository.
 [model]
