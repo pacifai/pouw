@@ -122,10 +122,24 @@ def test_wrong_hashes_and_a_layer_without_noise_are_reported(after_a_pass):
     step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
     kept["lm_head.weight"].digests.fill_(1)
     step["noisy"] = [launch for launch in step["noisy"] if launch["k"] == K]
-    problems = after_a_pass.check.run(step)["problems"]
-    assert "model.layers.0.mlp.down_proj.weight ran without noise" in problems
-    assert any(p.startswith("lm_head.weight: tile") for p in problems)
-    assert not any(part in p for p in problems for part in ("qkv_proj", "o_proj", "gate_up"))
+    found = after_a_pass.check.run(step)
+    assert "model.layers.0.mlp.down_proj.weight ran without noise" in found["problems"]
+    assert not any(part in p for p in found["problems"] for part in ("qkv_proj", "o_proj", "gate_up", "lm_head"))
+    assert found["differ"].keys() == {"lm_head.weight"}
+    assert 0 < len(found["differ"]["lm_head.weight"]) <= found["checked"]["lm_head.weight"]
+
+
+def test_a_tile_rounded_otherwise_is_counted_and_a_faulty_matrix_fails(script, after_a_pass):
+    step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
+    kept["lm_head.weight"].digests.fill_(1)
+    found = after_a_pass.check.run(step)
+    # The verifier refuses the same tiles, which is as it should be.
+    assert found["problems"] == []
+    round_ = {"keys": "a key", "requests": 1, "tokens": ROWS, **found}
+    assert any("lm_head.weight" in p and "too many" in p for p in script.tiles_summary([round_], ["x", 0.5])[1])
+    round_ |= {"checked": {"lm_head.weight": 100}, "differ": {"lm_head.weight": [3]}}
+    lines, problems = script.tiles_summary([round_], ["x", 0.5])
+    assert problems == [] and "   1 of 100 hashes differ" in lines
 
 
 def test_most_uneven_row_is_found(script, after_a_pass):

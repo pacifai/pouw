@@ -10,10 +10,10 @@ One process for each configuration, then a summary:
   python gpu_test.py --config noisy-head --model <a Llama 3.1 8B checkpoint> --out <folder>
   python gpu_test.py --summary <folder>
 
-noisy-head also checks the tiles. pouw's own beacon code issues the keys, a
-commitment is built from the hashes that the GPU wrote, and pouw's verifier
-checks it against the checkpoint's weights. The speeds are rough, of one run
-in one process.
+noisy-head also checks the tiles, and so does noisy with --tiles. pouw's own
+beacon code issues the keys, a commitment is built from the hashes that the
+GPU wrote, and pouw's verifier checks it against the checkpoint's weights. The
+speeds are rough, of one run in one process.
 """
 
 import argparse
@@ -23,6 +23,7 @@ import random
 import sys
 import threading
 import time
+import traceback
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
@@ -41,6 +42,9 @@ PICKS, TILES_EACH = 60, 4
 ROUNDS = [(1, 12, 3), (3, 12, 3), (40, 12, 3), (200, 12, 3), (1, 300, 1), (3, 600, 1), (6, 600, 1)]
 CHANGING_ROUNDS = 5
 A_STEP_S, W_INTERVAL_S = 5, 300
+# The GPU and upstream's library can round a noise value differently, so a few honest tiles differ (NEXT_STEPS.md).
+# A matrix with a larger share of them than this has another fault.
+ROUNDING = 0.05
 
 
 def set_environment(config, out):
@@ -128,7 +132,7 @@ def layer_with_the_most_uneven_row(last_step):
 
 
 class TileCheck:
-    def __init__(self, model, issuer, layers):
+    def __init__(self, model, issuer, layers, output_layer=True):
         from safetensors import safe_open
 
         from pouw.setup.declared_weights import DeclaredWeights
@@ -139,7 +143,7 @@ class TileCheck:
         for path in sorted(Path(model).glob("*.safetensors")):
             with safe_open(str(path), framework="pt") as f:
                 for name in f.keys():
-                    named = name.startswith(wanted) or name == OUTPUT_LAYER
+                    named = name.startswith(wanted) or (output_layer and name == OUTPUT_LAYER)
                     if named and DeclaredWeights.declares(name, f.get_slice(name)):
                         tensors[name] = f.get_tensor(name)
         self.issuer = issuer
@@ -153,8 +157,15 @@ class TileCheck:
 
         torch.cuda.synchronize()
         self.found = {"problems": [], "tiles": 0, "filtered": 0, "uneven_tiles": 0, "uneven_filtered": 0}
-        self.found |= {"leaves": [], "padding_rows": 0, "padding_rows_not_zero": 0}
-        self.products, self.hashes = {}, []
+        self.found |= {
+            "leaves": [],
+            "padding_rows": 0,
+            "padding_rows_not_zero": 0,
+            "checked": {},
+            "differ": {},
+            "refused": {},
+        }
+        self.products, self.names, self.hashes = {}, {}, []
         states = [s for s in all_states() if f"{s.layer_name}.weight" in self.weights.matrices]
         names = {f"{s.layer_name}.weight" for s in states}
         self._problem(f"the plugin runs no {name}" for name in self.weights.matrices if name not in names)
@@ -168,6 +179,19 @@ class TileCheck:
 
     def _problem(self, texts):
         self.found["problems"] += texts
+
+    def _compare(self, name, column, opened, keys, own):
+        """Recomputes a tile and compares it with the GPU's hash. Returns whether it is right and whether filtered."""
+        self.found["checked"][name] = self.found["checked"].get(name, 0) + 1
+        try:
+            recomputed = opened.recompute_hash(keys.activations_key)
+        except ValueError as e:  # Upstream's library refuses to recompute some very uneven rows.
+            self.found["refused"].setdefault(name, []).append(str(e)[:200])
+            return False, False
+        if recomputed not in (None, own):
+            self.found["differ"].setdefault(name, []).append(column)
+            return False, False
+        return True, recomputed is None
 
     def _keys(self, state):
         from pouw.upstream import ActivationsKey
@@ -213,13 +237,11 @@ class TileCheck:
         digests = kept.digests.cpu().numpy().tobytes()
         own = [digests[i : i + 32] for i in range(0, len(digests), 32)]
 
-        def recompute(tile):
-            recomputed = product.open(*claim.corner(tile)).recompute_hash(keys.activations_key)
-            if recomputed not in (None, own[tile]):
-                self._problem([f"{name}: tile {tile} of {claim.tiles} ({rows} rows) has another hash"])
-            return recomputed is None
-
         columns = claim.n // GPU_TILE.cols
+
+        def recompute(tile):
+            return self._compare(name, tile % columns, product.open(*claim.corner(tile)), keys, own[tile])[1]
+
         # The first tiles hold a real request whatever the padding, and the others are anywhere.
         tiles = {0, columns - 1, *(random.randrange(claim.tiles) for _ in range(TILES_EACH - 2))}
         self.found["filtered"] += sum(map(recompute, tiles))
@@ -230,13 +252,14 @@ class TileCheck:
         tiles = {most // GPU_TILE.rows * columns + random.randrange(columns) for _ in range(2)}
         self.found["uneven_filtered"] += sum(map(recompute, tiles))
         self.found["uneven_tiles"] += len(tiles)
-        self.products[claim] = product
+        self.products[claim], self.names[claim] = product, name
         self.hashes += own
 
     def _check_commitment(self, keys):
         """The same through the protocol: one commitment to every tile, and the tiles that its hash picks."""
         from pouw.commitment import Commitment
         from pouw.merkle_tree import MerkleTree
+        from pouw.upstream import GPU_TILE
 
         tree = MerkleTree(self.hashes)
         commitment = Commitment(keys.activations_key, tree.root, tuple(self.products))
@@ -245,19 +268,21 @@ class TileCheck:
             return self._problem([f"the verifier refused the commitment: {committed.reason}"])
         for tile in commitment.picks(PICKS):
             claim, *corner = commitment.tile(tile)
+            opened = self.products[claim].open(*corner)
+            right, _ = self._compare(self.names[claim], corner[1] // GPU_TILE.cols, opened, keys, self.hashes[tile])
             verdict = self.verifier.open(
                 {
                     "commitment": commitment.digest.hex(),
                     "tile": tile,
-                    "opened_tile": self.products[claim].open(*corner).encode(),
+                    "opened_tile": opened.encode(),
                     "tile_hash": self.hashes[tile].hex(),
                     "path": [node.hex() for node in tree.path(tile)],
                 }
             )
             self.found["tiles"] += 1
             self.found["filtered"] += bool(verdict.filtered)
-            if not verdict.accepted:
-                self._problem([f"the verifier refused tile {tile}, of {verdict.matrix}: {verdict.reason}"])
+            if verdict.accepted != right:
+                self._problem([f"tile {tile} of {verdict.matrix}: accepted {verdict.accepted}, {verdict.reason}"])
 
 
 def read_steps(log):
@@ -275,7 +300,7 @@ def check_tiles(args, generate):
     generate(requests, prompt, tokens)
     layer, name, share = layer_with_the_most_uneven_row(read_steps(LOG)[-1])
     print(f"the most uneven row is in {name}: one value holds {share:.0%} of its sum of squares", flush=True)
-    check = TileCheck(args.model, beacon.issuer, {*LAYERS, layer})
+    check = TileCheck(args.model, beacon.issuer, {*LAYERS, layer}, output_layer=args.config == "noisy-head")
 
     def after(keys, requests):
         step = read_steps(LOG)[-1]
@@ -321,8 +346,12 @@ def main(args):
         prompts = [{"prompt_token_ids": text[s : s + prompt_tokens]} for s in starts]
         return llm.generate(prompts, SamplingParams(temperature=0, max_tokens=tokens, ignore_eos=True), use_tqdm=False)
 
-    if args.config == "noisy-head":
-        result |= check_tiles(args, generate)
+    if args.config == "noisy-head" or args.tiles:
+        try:
+            result |= check_tiles(args, generate)
+        except Exception:  # The rest of the test has its own answers.
+            traceback.print_exc()
+            result["error"] = traceback.format_exc().strip().splitlines()[-1]
 
     random.seed(0)
     # Generation: 32 requests of 128 tokens in and 256 out. The first run warms up.
@@ -364,6 +393,22 @@ def tiles_summary(rounds, uneven):
     rows, not_zero = (sum(r[name] for r in rounds) for name in ("padding_rows", "padding_rows_not_zero"))
     lines.append(f"   padding: {not_zero} of {rows} rows aren't zeros, so the verifier credits them as work")
     problems = [f"{r['keys']}, {r['requests']} requests: {p}" for r in rounds for p in r["problems"]]
+    checked, differ, refused = Counter(), {}, {}
+    for r in rounds:
+        checked.update(r["checked"])
+        for name, columns in r["differ"].items():
+            differ.setdefault(name, []).extend(columns)
+        for name, reasons in r["refused"].items():
+            refused.setdefault(name, []).extend(reasons)
+    lines.append(f"   {sum(map(len, differ.values()))} of {sum(checked.values())} hashes differ")
+    for name, columns in sorted(differ.items()):
+        lines.append(f"      {name}: {len(columns)} of {checked[name]}, in tile columns {sorted(set(columns))[:8]}")
+        if len(columns) > ROUNDING * checked[name]:
+            problems.append(f"{name}: {len(columns)} of {checked[name]} hashes differ, too many for rounding")
+    for name, reasons in sorted(refused.items()):
+        lines.append(f"      {name}: the library can't recompute {len(reasons)} of {checked[name]}: {reasons[0]}")
+        if len(reasons) > checked[name] / 2:
+            problems.append(f"{name}: the library can't recompute {len(reasons)} of {checked[name]} tiles")
     missing = {128, 256, 512, 1024} - {leaf for r in rounds for leaf in r["leaves"]}
     if missing:
         lines.append(f"   no batch used leaves of {sorted(missing)} bytes, so those are untested")
@@ -392,14 +437,19 @@ def summary(out):
 
     found = {c: json.loads((out / f"{c}.json").read_text()) for c in CONFIGS if (out / f"{c}.json").exists()}
     lines, failed = [], [f"{c} left no result" for c in CONFIGS if c not in found]
+    for c in ("noisy", "noisy-head"):
+        if "error" in found.get(c, {}):
+            failed.append(f"{c}: the tile check stopped: {found[c]['error']}")
+        elif "rounds" in found.get(c, {}):
+            part, problems = tiles_summary(found[c]["rounds"], found[c]["uneven"])
+            lines += [f"{c}: {part[0]}", *part[1:]]
+            failed += [f"{c}: {problem}" for problem in problems]
     if head := found.get("noisy-head"):
         layers = json.loads((out / "noisy-head-coverage" / "config.json").read_text())["num_hidden_layers"]
         steps = [json.loads(line) for line in (out / "noisy-head.steps.jsonl").read_text().splitlines()]
-        tiles = tiles_summary(head["rounds"], head["uneven"])
-        noise = noise_summary([step for step in steps if step["time"] >= head["ready"]], layers)
-        for part, problems in (tiles, noise):
-            lines += part
-            failed += problems
+        part, problems = noise_summary([step for step in steps if step["time"] >= head["ready"]], layers)
+        lines += part
+        failed += problems
     lines.append("Next tokens over an English text")
     for c, r in found.items():
         mine, same = r["next_tokens"], []
@@ -427,6 +477,7 @@ if __name__ == "__main__":
     p.add_argument("--config", choices=CONFIGS)
     p.add_argument("--model", type=Path)
     p.add_argument("--out", type=Path)
+    p.add_argument("--tiles", action="store_true", help="check the tiles of noisy too, without the output layer")
     p.add_argument("--summary", type=Path)
     args = p.parse_args()
     if args.summary:
