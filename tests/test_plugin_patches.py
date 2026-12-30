@@ -267,6 +267,28 @@ def test_step_log_gives_the_coverage(plugin, monkeypatch, tmp_path):
     assert report["ops"]["attention"]["macs"] == (99 * 100 // 2 + 1 * 7 + 1) * 2 * 64
 
 
+def test_rows_that_vllm_adds_to_a_batch_reach_the_noise_as_zeros(plugin, monkeypatch):
+    path = "vllm.model_executor.layers.fused_moe.router.base_router".split(".")
+    for end in range(1, len(path) + 1):
+        monkeypatch.setitem(sys.modules, ".".join(path[:end]), AnyModule(".".join(path[:end])))
+    added = torch.tensor([False] * 5 + [True] * 200)
+    router = sys.modules[".".join(path)]
+    router.get_moe_padding_mask = lambda rows: added[:rows]
+
+    linear_op, given = plugin("mining.linear_op"), []
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    monkeypatch.setattr(linear_op, "_captured_admission", lambda state, rows: (rows, None))
+    monkeypatch.setattr(linear_op, "mine_launch_captured", lambda state, ctx, bucket, x, bias: given.append(x))
+    batch = torch.randn(64, K).to(torch.bfloat16)
+    before = batch.clone()
+    linear_op._try_mine(layer(), batch, None)
+    assert torch.equal(given[0][:5], batch[:5]) and not given[0][5:].any() and torch.equal(batch, before)
+    # Where vLLM marks no rows, as in its sampling step, the batch stays as it is.
+    router.get_moe_padding_mask = lambda rows: None
+    linear_op._try_mine(layer(), batch, None)
+    assert torch.equal(given[1], batch)
+
+
 @pytest.fixture
 def launch(plugin, monkeypatch):
     """Runs the plugin's launch of the four kernels with stand-ins, and returns what the multiply kernel was given."""
