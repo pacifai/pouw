@@ -60,11 +60,11 @@ def test_the_small_model_is_one_that_the_plugin_and_the_verifier_read(script, tm
     script.write_small_model(tmp_path, config)
     ((name, matrix),) = script.declared_experts(tmp_path, [0], False, 8).matrices.items()
     assert name == "model.layers.0.mlp.experts.gate_up_proj.weight"
-    assert (matrix.experts, *matrix.shape) == (8, 8 * 2 * 1024, 2048)
+    assert (matrix.experts, *matrix.shape) == (8, 8 * 2 * 2048, 2048)
     assert script.configured(tmp_path, "vocab_size") == 128
-    # The plugin takes experts of a power of two, at least 1,024 wide, and at most 64 on a GPU.
-    inner = script.SMALL["moe_intermediate_size"]
-    assert inner >= 1024 and inner & (inner - 1) == 0 and script.SMALL["num_experts"] <= 64
+    # With 8 experts to a row, the plugin's kernels for generation take experts of this size alone.
+    sizes = [script.SMALL[name] for name in ("num_experts_per_tok", "moe_intermediate_size", "num_experts")]
+    assert sizes == [8, 2048, 32]
 
 
 def test_eight_bits_keep_the_small_models_weights(script):

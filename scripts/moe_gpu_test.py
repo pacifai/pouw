@@ -19,9 +19,10 @@ A few honest tiles can have another hash, where the GPU and upstream's library
 round a row's norm to different steps. Those are counted, and fail nothing.
 
 A model of your own has to fit on one GPU, with 1.25 bytes more for each
-weight of its experts. The plugin takes at most 64 experts on a GPU, and only
-experts whose inner size is a power of two and at least 1,024. DeepGEMM's
-kernels need nvcc, and triton's don't.
+weight of its experts. The plugin takes at most 64 experts on a GPU. If each
+row goes to 8 of them, their inner size has to be 2,048: its kernels for
+generation take no other, and a layer that they refuse runs without noise in
+prefill too. DeepGEMM's kernels need nvcc, and triton's don't.
 """
 
 import argparse
@@ -43,13 +44,13 @@ OTHER_ROWS = 200
 ROUNDING = 2**-16
 W_INTERVAL_S = 300
 HEADS, KEY_VALUE_HEADS, HEAD_SIZE = 16, 4, 128
-# The small model, in the smallest shape that the plugin adds noise to.
+# The small model, in the shape that upstream tests its kernels for generation with.
 SMALL = {
     "architectures": ["Qwen3MoeForCausalLM"],
     "model_type": "qwen3_moe",
     "hidden_size": 2048,
     "intermediate_size": 6144,
-    "moe_intermediate_size": 1024,
+    "moe_intermediate_size": 2048,
     "num_experts": 32,
     "num_experts_per_tok": 8,
     "num_hidden_layers": 3,
