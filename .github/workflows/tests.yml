@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, newest-upstream, output-layer]
+    branches: [main, newest-upstream, output-layer, answer-quality]
   pull_request:
 
 permissions:

@@ -13,6 +13,7 @@ test image, so CI fails if one doesn't apply.
 | `0009-write-tile-hashes` | The multiply kernel writes the hash of every tile, in place of reporting one winning tile, and each layer keeps its last multiplication's quantized activations, their Merkle roots, and the hashes | NOISY_MULTIPLY and COMMIT | `MINER_WRITE_TILE_HASHES=1` | `tests/test_plugin_patches.py` tests what a layer keeps, with stand-ins for the kernels. The kernel's change ran on an H100 at the earlier pin on 2026-12-21, where 30,864 picked tiles recomputed to the hash it wrote. It hasn't run at this pin |
 | `0010-set-dense-batch-sizes` | The smallest and the largest batch that run noisy, which upstream fixes at 2,048 and 4,096 rows | NOISY_MULTIPLY | `MINER_DENSE_MIN_ROWS`, `MINER_DENSE_MAX_ROWS` | `tests/test_plugin_patches.py` |
 | `0011-add-noise-to-output-layer` | The model's output layer runs noisy, in CUDA graphs of its own at 64 to 1,024 rows, since vLLM multiplies by it outside its graphs ([record 0013](../docs/decisions/0013-cover-the-output-layer.md)) | NOISY_MULTIPLY | `PEARL_NOISY_OUTPUT_LAYER=1` | `tests/test_plugin_patches.py`, with stand-ins for the graphs and for vLLM. It hasn't run on a GPU at this pin |
+| `0012-keep-small-codes-small` | In a row that one very large activation dominates, the kernel no longer turns the row's smallest codes into its largest ones | NOISY_MULTIPLY | Always on | `tests/test_uneven_rows.py` carries out the changed instructions. The kernel hasn't run on a GPU with it |
 
 No patch builds on another. A patch that needs a GPU has to run there again
 after any change to it or to the pin.
@@ -70,9 +71,19 @@ upgrade can break it. Leave it off for timing runs.
 
 **Too little noise.** One activation that holds about four fifths of a row at an
 inner dimension of 14,336 leaves the row with less noise than the filter's
-floor. The GPU hashes such a tile, and upstream's quantization raises an error
-before the filter runs. `0006` returns no hash for it, as for every tile that
-the filter ignores, so one such row doesn't void an honest commitment.
+floor. In Llama 3.1 8B this is the first token of a prompt, in the MLP down
+projection of the first layers. The GPU hashes such a tile, and upstream's
+quantization raises an error before the filter runs. `0006` returns no hash for
+it, as for every tile that the filter ignores, so one such row doesn't void an
+honest commitment.
+
+The model still uses that row's product. Upstream replaces the smallest codes
+of each row by smaller ones, whose exponent it derives from the row's noise. For
+such a row the exponent is -1, and the kernel kept its low four bits, which make
+15, the largest. The product was then many times too large. `0012` stops the
+exponent at 0, as upstream's CPU code for the weights has done since
+pearl-research-labs/pearl#574. No other row changes, so no hash that the
+verifier recomputes does either.
 
 ## Changing a patch
 
