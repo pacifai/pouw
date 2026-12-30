@@ -424,7 +424,7 @@ def tiles_summary(rounds, uneven):
             )
             problems += [f"{keys}, {r['requests']} requests: {problem}" for problem in r["problems"]]
         wrong, total = sum(differ.values()), sum(checked.values())
-        lines.append(f"      together: {wrong} of {total} hashes differ, and no known rounding explains them")
+        lines.append(f"      together: {wrong} of {total} hashes differ by more than the known rounding")
         lines += [f"         {name}: {differ[name]} of {checked[name]}" for name in sorted(differ)]
         lines.append(
             f"      right only with the GPU's rounding of a row's norm: {sum(r['gpu_rounding'] for r in part)}"

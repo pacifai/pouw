@@ -141,8 +141,9 @@ def test_layers_of_one_pass_under_two_keys_are_a_problem(script, after_a_pass):
 
 
 def test_summary_tells_steady_keys_from_changing_ones(script, after_a_pass):
-    step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
+    step, _ = after_a_pass.multiply(after_a_pass.issuer.issue(1000.0))
     steady = {"keys": script.STEADY, "note": "a note", "requests": 1, "tokens": ROWS, **after_a_pass.check.run(step)}
+    step, kept = after_a_pass.multiply(after_a_pass.issuer.issue(1005.0))
     kept["lm_head.weight"].digests.fill_(1)
     changing = {**steady, "keys": script.CHANGING, **after_a_pass.check.run(step)}
     # The verifier refuses the same tiles, which is as it should be.
