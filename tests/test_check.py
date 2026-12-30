@@ -32,12 +32,14 @@ from helpers import (
 )
 from pearl_mining import CommonParams, HashId, MerkleProof, MoeParams, MoeWitness, OperandParams, PlainProofV4
 
-from pouw.commitment import unproven_share
-from pouw.prover import FILTERED_HASH, Prover
+from pouw.commitment import Claim, Commitment, unproven_share
+from pouw.merkle_tree import MerkleTree
+from pouw.prover import FILTERED_HASH, Prover, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
 from pouw.upstream import GPU_FORMAT, GPU_TILE, GpuType, Keys, NoisyProduct, OpenedTile, QuantizedMatrix, WeightsKey
 from pouw.verifier import check
-from pouw.verifier.check import MAX_REASON_CHARS, Check, Rejection
+from pouw.verifier.check import MAX_REASON_CHARS, Check, Rejection, Verifier
+from pouw.verifier.key_source import IssuedKeys
 
 
 @pytest.fixture(scope="module")
@@ -296,6 +298,38 @@ def test_opening_in_another_format_is_refused_before_its_tile_is_recomputed(veri
         assert refused.reason == f"format differs from the GPU's: {field}"
 
 
+def test_output_layer_as_large_as_llamas_is_checked_like_any_matrix():
+    # 128,256 tokens by 4,096: the largest matrix a verifier for Llama 3.1 8B holds.
+    part = QuantizedMatrix.quantize(random_weights((256, 4096)))
+    whole = QuantizedMatrix(np.tile(part.codes, (501, 1)), np.tile(part.scales, (501, 1)))
+    whole.codes[-1] = part.codes[0]
+    verifier = Verifier(IssuedKeys(new_issuer()), DeclaredWeights({"lm_head.weight": whole}), PICKS, MAX_KEY_AGE_S)
+    keys = issue(verifier)
+    product = NoisyProduct(Keys.read(keys), random_activations(4, 4096, seed=7), whole)
+    claim = Claim(*product.shape, product.a_roots, product.b_roots, product.weights_key)
+    assert (claim.n, claim.tiles) == (128256, 2004)
+    # Hashing every tile would take minutes, so the test opens the last one, whichever tiles were picked.
+    hashes = [bytes(32)] * claim.tiles
+    last = product.open(0, 128256 - GPU_TILE.cols)
+    hashes[-1] = last.recompute_hash(product.activations_key)
+    tree = MerkleTree(hashes)
+    commitment = Commitment(product.activations_key, tree.root, (claim,))
+    committed = verifier.commit({"keys": keys, **commitment.to_dict()})
+    assert committed.accepted and committed.matrices == ["lm_head.weight"]
+    accepted = verifier._accepted[committed.commitment]
+    accepted.unopened[claim.tiles - 1] += 1
+    opened = verifier.open(
+        {
+            "commitment": committed.commitment,
+            "tile": claim.tiles - 1,
+            "opened_tile": last.encode(),
+            "tile_hash": hashes[-1].hex(),
+            "path": [node.hex() for node in tree.path(claim.tiles - 1)],
+        }
+    )
+    assert opened.accepted and opened.matrix == "lm_head.weight" and not opened.filtered
+
+
 @pytest.mark.parametrize("leaf", [128, 256, 512])
 def test_activations_hashed_in_smaller_leaves_earn_the_same_credit(verifier, declared, leaf):
     # The plugin hashes the activations of a smaller batch in smaller leaves. The last 32 rows are padding.
@@ -390,6 +424,17 @@ def test_padding_earns_nothing_and_the_rest_of_the_batch_is_credited(verifier, d
     filtered = sum(o.times_picked for o in opened if o.filtered)
     assert opened[-1].credit == pytest.approx(committed.work * (1 - unproven_share(filtered, PICKS)))
     assert opened[-1].credit < committed.work * (1 - filtered / PICKS)
+
+
+def test_single_row_earns_credit_for_its_tiles(verifier, declared):
+    # One request's row takes a whole tile's four rows, and the other three are zeros.
+    batch = np.zeros((GPU_TILE.rows, K), dtype=np.float32)
+    batch[0] = np.random.default_rng(7).standard_normal(K, dtype=np.float32)
+    single = Prover(issue(verifier), PICKS)
+    single.multiply(QuantizedMatrix.quantize(batch), declared[O_PROJ])
+    committed, opened = verifier.commit(single.commit()), open_all(verifier, single)
+    assert all(o.accepted and not o.filtered for o in opened)
+    assert opened[-1].credit == pytest.approx(committed.work * (1 - unproven_share(0, PICKS)))
 
 
 def test_batch_of_padding_alone_earns_nothing(verifier, declared):

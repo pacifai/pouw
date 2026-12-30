@@ -26,6 +26,8 @@ FUSED = {
 SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
 # Openings come for ten minutes after their commitment, and two more weights keys are issued meanwhile.
 LIVE_WEIGHTS_KEYS = LISTED_WEIGHTS_KEYS + 3
+# The model's output layer, which vLLM splits along its outputs too.
+OUTPUT_LAYER = "lm_head.weight"
 BF16 = "BF16"
 T = TypeVar("T")
 
@@ -58,7 +60,7 @@ class BuiltOnce(Generic[T]):
 
 
 class DeclaredWeights:
-    """The weight matrices of the model's transformer layers, quantized as the plugin holds them.
+    """The weight matrices of the model's transformer layers and its output layer, quantized as the plugin holds them.
 
     Each is stored as vLLM holds it: (output features, input features). With
     tensor parallelism, vLLM gives each GPU a shard of every matrix, and each
@@ -100,23 +102,28 @@ class DeclaredWeights:
         held = {}
         for gpu in range(tensor_parallel):
             shards = {
-                name: m.shard(gpu, tensor_parallel, cls.LAYER.match(name).group(2) in SPLIT_ALONG_INPUTS)
-                for name, m in matrices.items()
+                name: m.shard(gpu, tensor_parallel, cls._split_along_inputs(name)) for name, m in matrices.items()
             }
             for name, shard in cls.fuse_like_vllm(shards).items():
                 held[f"{name}, shard {gpu + 1} of {tensor_parallel}"] = shard
         return held
 
     @classmethod
+    def _split_along_inputs(cls, name: str) -> bool:
+        layer = cls.LAYER.match(name)
+        return layer is not None and layer.group(2) in SPLIT_ALONG_INPUTS
+
+    @classmethod
     def declares(cls, name: str, tensor) -> bool:
-        """Whether a checkpoint's tensor, as safetensors describes it, is a matrix of a transformer layer.
+        """Whether a checkpoint's tensor, as safetensors describes it, is a matrix of a transformer layer or the output
+        layer's.
 
         Raises ValueError for one that isn't bf16. vLLM casts such a tensor to
         bf16 when it loads the model, and the plugin quantizes the result. The
         verifier quantizes the file's values, so its roots match the plugin's
         only if it repeats vLLM's cast exactly, which is untested.
         """
-        if not cls.LAYER.match(name) or len(tensor.get_shape()) != 2:
+        if not (cls.LAYER.match(name) or name == OUTPUT_LAYER) or len(tensor.get_shape()) != 2:
             return False
         if tensor.get_dtype() != BF16:
             raise ValueError(f"{name} is {tensor.get_dtype()}, and only a bf16 checkpoint can be declared")

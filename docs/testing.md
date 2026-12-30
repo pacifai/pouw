@@ -9,7 +9,7 @@ weights are small and random, except where the table says otherwise.
 | Protocol | What is tested | Test file | Ran on |
 |---|---|---|---|
 | SETUP: declared weights | Quantizing, hashing and opening as upstream does; vLLM's fused layers and tensor-parallel shards | `test_quantized_matrix`, `test_declared_weights` | CPU |
-| SETUP, on a real model | Real Llama 3.1 8B matrices, one with a changed value | `test_real_weights` | CPU in CI; H100, 2026-12-03 |
+| SETUP, on a real model | Real Llama 3.1 8B matrices of the transformer layers, one with a changed value | `test_real_weights` | CPU in CI; H100, 2026-12-03 |
 | SETUP: settings | Every default, and refusal of wrong or unknown values | `test_settings` | CPU |
 | ISSUE_KEYS | When keys change and expire; upstream's own client reads them; signatures | `test_beacon` | CPU; H100, 2026-12-03 |
 | NOISY_MULTIPLY | The hash of each tile that the GPU computes is the one the verifier recomputes | None on a GPU. By hand | H100, 2026-12-21 and 2026-12-22: 34,573 picked tiles, all equal |
@@ -20,11 +20,12 @@ weights are small and random, except where the table says otherwise.
 | CHECK 3: new work | A repeat alone, beside new work, within one commitment, across transcripts | `test_check`, `test_transcript` | CPU |
 | CHECK 4 to 6: picks, hashes, paths | Made-up and uncommitted hashes, tiles not picked or opened twice, another GPU's format, every leaf size of the activations, changed activations, false tiles that the picks miss | `test_check` | CPU |
 | CHECK 7: filter | Easy tiles, rows with too little noise, padding, a batch of padding alone | `test_check` | CPU |
+| The output layer | A tile of a matrix of Llama 3.1 8B's size, 128,256 by 4,096, and a batch of one request | `test_check` | CPU |
 | CHECK 8: credit | The proven share when every pick is opened, nothing when one is missing, less for filtered tiles | `test_check`, `test_commitment` | CPU |
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
-| Coverage report | Work split by operation and reason, on made-up logs | `test_coverage` | CPU |
-| The patched plugin | Its batch sizes, its step log, and what each layer keeps for a commitment, with stand-ins for the kernels | `test_plugin_patches` | CPU |
+| Coverage report | Work split by operation and reason, the output layer's by request, on made-up logs | `test_coverage` | CPU |
+| The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |
 
 [patches/README.md](../patches/README.md) says the same for each patch to
 upstream's plugin.
@@ -35,8 +36,11 @@ upstream's plugin.
   the verifier, and upstream's plugin of 2026-11-30. The final code has only
   met the CPU prover, and the plugin at the pinned commit hasn't run with the
   patches on any GPU.
-- **The kernel's part of patch `0009`, and the hook of `0004` into vLLM**, have
-  no automated test. They need a GPU.
+- **The kernel's part of patch `0009`, and the hooks of `0004` and `0011` into
+  vLLM**, have no automated test. They need a GPU.
+- **The output layer on a GPU at this pin**: that its graphs record and replay,
+  its hashes recompute, and how far sampling from its 8-bit product changes
+  the tokens.
 - **The GPU's commitments** came from a script that is not in this repository.
 
 ## The next GPU session
@@ -60,5 +64,8 @@ One session on the final code, on one H100 unless noted, should cover:
 7. **Rows with one very large activation**, which language models are known to
    produce at their first token. How many of an honest server's tiles does the
    filter ignore, and does every other one recompute?
-8. **Two GPUs** with `tensor_parallel = 2`, and an H200, if its tiles are to
+8. **The output layer.** Every batch size runs noisy, its tiles recompute, and
+   the next tokens are compared with the bf16 layer's and with the plugin's
+   8-bit weights without noise.
+9. **Two GPUs** with `tensor_parallel = 2`, and an H200, if its tiles are to
    count.

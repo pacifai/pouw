@@ -13,7 +13,7 @@
 # Usage:
 #   bash scripts/serve.sh
 #   NOISE=0 bash scripts/serve.sh               # the same fp8 weights without noise, to compare speed
-#   MIN_ROWS=2048 MAX_ROWS=4096 HASHES=0 bash scripts/serve.sh   # noise where upstream's plugin adds it by itself
+#   MIN_ROWS=2048 MAX_ROWS=4096 OUTPUT_LAYER=0 HASHES=0 bash scripts/serve.sh   # noise where upstream's plugin adds it by itself
 #   LOG_STEPS=0 bash scripts/serve.sh           # without the log that gives the coverage, for a timing run
 #   PROMPTS=400 INPUT_LEN=512 OUTPUT_LEN=512 RATE=3 bash scripts/serve.sh
 #   CONFIG=runs/my.toml bash scripts/serve.sh   # another config file than pouw.toml
@@ -25,6 +25,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${CONFIG:-$REPO/pouw.toml}"
 NOISE="${NOISE:-1}"
 HASHES="${HASHES:-$NOISE}"
+OUTPUT_LAYER="${OUTPUT_LAYER:-1}"
 LOG_STEPS="${LOG_STEPS:-1}"
 # The plugin adds noise only inside vLLM's CUDA graphs. vLLM records none above 512 rows on an H100 unless told to.
 BATCH_SIZES="${BATCH_SIZES:-1,2,4,8,16,32,64,128,256,384,512,768,1024,2048,3072,4096,6144,8192}"
@@ -55,7 +56,8 @@ wait_for $! grep -q "^listening" "$OUT/beacon.log"
 
 [ "$LOG_STEPS" = 1 ] && export MINER_LOG_STEPS="$OUT/steps.jsonl"
 MINER_NO_MINING=$([ "$NOISE" = 1 ] && echo false || echo true) \
-  MINER_DENSE_MIN_ROWS="${MIN_ROWS:-4}" MINER_DENSE_MAX_ROWS="${MAX_ROWS:-8192}" MINER_WRITE_TILE_HASHES="$HASHES" \
+  MINER_DENSE_MIN_ROWS="${MIN_ROWS:-1}" MINER_DENSE_MAX_ROWS="${MAX_ROWS:-8192}" MINER_WRITE_TILE_HASHES="$HASHES" \
+  PEARL_NOISY_OUTPUT_LAYER="$OUTPUT_LAYER" \
   vllm serve "$MODEL" --quantization pearl --port "$PORT" --max-model-len 8192 --max-num-batched-tokens 8192 \
   --gpu-memory-utilization 0.85 --compilation-config "{\"cudagraph_capture_sizes\": [$BATCH_SIZES]}" \
   --tensor-parallel-size "$(python -m pouw settings tensor_parallel --settings "$CONFIG")" \

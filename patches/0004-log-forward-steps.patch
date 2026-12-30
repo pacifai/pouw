@@ -1,5 +1,5 @@
 diff --git a/miner/vllm-miner/src/vllm_miner/mining/graph_hooks.py b/miner/vllm-miner/src/vllm_miner/mining/graph_hooks.py
-index 38569b36..70d8ecf6 100644
+index 38569b3..70d8ecf 100644
 --- a/miner/vllm-miner/src/vllm_miner/mining/graph_hooks.py
 +++ b/miner/vllm-miner/src/vllm_miner/mining/graph_hooks.py
 @@ -21,6 +21,7 @@ from ..b_side.prepare import publish_live_job
@@ -20,7 +20,7 @@ index 38569b36..70d8ecf6 100644
  
  
 diff --git a/miner/vllm-miner/src/vllm_miner/plugin/register.py b/miner/vllm-miner/src/vllm_miner/plugin/register.py
-index f3a6ecc5..cd1a4537 100644
+index f3a6ecc..cd1a453 100644
 --- a/miner/vllm-miner/src/vllm_miner/plugin/register.py
 +++ b/miner/vllm-miner/src/vllm_miner/plugin/register.py
 @@ -41,6 +41,9 @@ def _init_runtime_if_cuda(wrapper: object) -> None:
@@ -35,15 +35,16 @@ index f3a6ecc5..cd1a4537 100644
          ensure_pearl_runtime_initialized,
 diff --git a/miner/vllm-miner/src/vllm_miner/step_log.py b/miner/vllm-miner/src/vllm_miner/step_log.py
 new file mode 100644
-index 00000000..22a41186
+index 0000000..57a9685
 --- /dev/null
 +++ b/miner/vllm-miner/src/vllm_miner/step_log.py
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,127 @@
 +"""One JSON line per forward pass, for coverage: its tokens, requests, attention size, CUDA graph
 +mode, and the dense launches that ran noisy in it.
 +
 +Set ``MINER_LOG_STEPS`` to a file path to turn it on, and leave it off for timing runs. The
-+noisy launches come from the manifests of the graphs that the pass replayed.
++noisy launches come from the manifests of the graphs that the pass replayed, its sampling step's
++included, where the output layer runs.
 +"""
 +
 +import atexit
@@ -64,9 +65,11 @@ index 00000000..22a41186
 +        # (n, k, experts, padded rows) of each noisy launch replayed since the last line. Rows
 +        # are 0 for a mixture-of-experts launch, whose rows only the GPU counts.
 +        self.launches: Counter[tuple[int, int, int, int]] = Counter()
++        # The last forward pass's line, until its sampling step has run.
++        self.open: dict | None = None
 +        # vLLM's engine is killed at shutdown, so the first line is written at once.
 +        self.flushed = float("-inf")
-+        atexit.register(self.flush)
++        atexit.register(self.close)
 +
 +    def add_replay(self, manifest: Iterable[tuple[int, int]]) -> None:
 +        from .layer_state import lookup_state_by_layer_id
@@ -76,7 +79,7 @@ index 00000000..22a41186
 +            rows = credit // (state.lottery_n * state.k)
 +            self.launches[state.lottery_n, state.k, state.experts, rows] += 1
 +
-+    def add_step(self, batch, shape) -> None:
++    def open_step(self, batch, shape) -> None:
 +        computed = {r.req_id: r.num_computed_tokens for r in batch.scheduled_new_reqs}
 +        cached = batch.scheduled_cached_reqs
 +        computed.update(zip(cached.req_ids, cached.num_computed_tokens, strict=True))
@@ -85,23 +88,33 @@ index 00000000..22a41186
 +        for req_id, q in batch.num_scheduled_tokens.items():
 +            pairs += q * computed.get(req_id, 0) + q * (q + 1) // 2
 +            decodes += q == 1
-+        self.rows.append(
-+            {
-+                "time": time.time(),
-+                "tokens": batch.total_num_scheduled_tokens,
-+                "padded": shape.num_tokens,
-+                "reqs": len(batch.num_scheduled_tokens),
-+                "decode_reqs": decodes,
-+                "pairs": pairs,
-+                "graph": shape.cg_mode.name,
-+                "noisy": [
-+                    {"n": n, "k": k, "experts": experts, "rows": rows, "launches": launches}
-+                    for (n, k, experts, rows), launches in self.launches.items()
-+                ],
-+            }
-+        )
++        self.open = {
++            "time": time.time(),
++            "tokens": batch.total_num_scheduled_tokens,
++            "padded": shape.num_tokens,
++            "reqs": len(batch.num_scheduled_tokens),
++            "decode_reqs": decodes,
++            "pairs": pairs,
++            "graph": shape.cg_mode.name,
++        }
++
++    def close_step(self) -> None:
++        """Write the open line with every noisy launch since the pass began, and start over."""
++        launches, self.launches = self.launches, Counter()
++        if self.open is None:
++            return
++        row, self.open = self.open, None
++        row["noisy"] = [
++            {"n": n, "k": k, "experts": experts, "rows": rows, "launches": count}
++            for (n, k, experts, rows), count in launches.items()
++        ]
++        self.rows.append(row)
 +        if time.monotonic() - self.flushed >= _FLUSH_EVERY_S:
 +            self.flush()
++
++    def close(self) -> None:
++        self.close_step()
++        self.flush()
 +
 +    def flush(self) -> None:
 +        self.flushed = time.monotonic()
@@ -116,8 +129,8 @@ index 00000000..22a41186
 +
 +
 +def install() -> None:
-+    """Wrap vLLM's GPU model runner so that each forward pass appends a line. Call it before the
-+    plugin's own hooks, which then wrap this one.
++    """Wrap vLLM's GPU model runner so that each forward pass, with its sampling step, appends a
++    line. Call it before the plugin's own hooks, which then wrap this one.
 +
 +    The runner decides a pass's padded size and CUDA graph mode inside execute_model, in one
 +    call whose result is caught here.
@@ -129,6 +142,7 @@ index 00000000..22a41186
 +    model_runner._step_log = log = LOG
 +    dispatch = model_runner.dispatch_cg_and_sync_dp
 +    execute_model = model_runner.GPUModelRunner.execute_model
++    sample_tokens = model_runner.GPUModelRunner.sample_tokens
 +    shape = []
 +
 +    def caught_dispatch(*args, **kwargs):
@@ -138,11 +152,17 @@ index 00000000..22a41186
 +
 +    def logged_execute_model(self, scheduler_output, *args, **kwargs):
 +        shape.clear()
-+        log.launches.clear()
++        log.close_step()
 +        output = execute_model(self, scheduler_output, *args, **kwargs)
 +        if shape and shape[0].num_tokens and not kwargs.get("dummy_run"):
-+            log.add_step(scheduler_output, shape[0])
++            log.open_step(scheduler_output, shape[0])
++        return output
++
++    def logged_sample_tokens(self, *args, **kwargs):
++        output = sample_tokens(self, *args, **kwargs)
++        log.close_step()
 +        return output
 +
 +    model_runner.dispatch_cg_and_sync_dp = caught_dispatch
 +    model_runner.GPUModelRunner.execute_model = logged_execute_model
++    model_runner.GPUModelRunner.sample_tokens = logged_sample_tokens
