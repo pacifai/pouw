@@ -101,7 +101,8 @@ def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifie
     weights = DeclaredWeights.from_safetensors(paths, settings.tensor_parallel)
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
-    return Verifier(keys, weights, picks_for(settings.proven_share), settings.max_key_age_s)
+    picks = picks_for(settings.proven_share)
+    return Verifier(keys, weights, picks, settings.max_key_age_s, settings.wrong_tile_voids)
 
 
 def _refuse_remote(args: argparse.Namespace) -> None:

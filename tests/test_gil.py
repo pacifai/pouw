@@ -44,7 +44,7 @@ def test_recomputing_a_tile_lets_other_threads_run():
     windows = []
     for _ in range(CHECKS):
         start = time.perf_counter()
-        opened.recompute_hash(keys.activations_key)
+        opened.recompute_hashes(keys.activations_key)
         windows.append((start, time.perf_counter()))
 
     stop.set()

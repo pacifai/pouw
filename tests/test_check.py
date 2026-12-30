@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import torch
 from helpers import (
     GATE_UP,
     MAX_KEY_AGE_S,
@@ -251,6 +252,71 @@ def test_false_tile_that_every_pick_misses_costs_more_credit_than_it_claims(chec
     assert 0.8 * committed.work < opened[-1].credit < committed.work * (1 - 1 / TILES)
 
 
+def _rows_next_to_a_rounding_boundary(count):
+    """Rows whose mean square is below a boundary of upstream's rounding by less than a GPU's fp32 sums can tell."""
+    boundary = (129.5 / 128) ** 2
+    rows = np.random.default_rng(0).standard_normal((1 << 12, K), dtype=np.float32)
+    rows *= np.sqrt(boundary / np.square(rows, dtype=np.float64).mean(axis=1, keepdims=True)).astype(np.float32)
+    A = QuantizedMatrix.quantize(rows)
+    codes, scales = A.codes.reshape(len(rows), -1, 8), A.scales
+    squares = np.square(codes, dtype=np.float64).sum(axis=2) * A.planes()[1].to(torch.float64).numpy() ** 2
+    chosen, gaps = [], []
+    for row in range(count):
+        # Another row's block of eight codes, in place of this row's, moves the sum closest to the boundary.
+        gap = boundary - (squares[row].sum() - squares[row] + squares) / K
+        other, block = np.unravel_index(np.where(gap > 0, gap, np.inf).argmin(), gap.shape)
+        new_codes, new_scales = codes[row].copy(), scales[row].copy()
+        new_codes[block], new_scales[block] = codes[other, block], scales[other, block]
+        chosen.append((new_codes.reshape(-1), new_scales))
+        gaps.append(gap[other, block])
+    assert max(gaps) < 2**-24
+    return chosen
+
+
+def test_tile_that_the_gpu_rounds_otherwise_is_right_with_either_hash(verifier, declared):
+    A = random_activations(M, K, seed=7)
+    for row, (codes, scales) in zip((0, 17), _rows_next_to_a_rounding_boundary(2)):
+        A.codes[row], A.scales[row] = codes, scales
+    prover = Prover(issue(verifier), PICKS)
+    prover.multiply(A, declared[O_PROJ])
+    ((claim, product),) = prover.products.items()
+    hashes = [product.open(*claim.corner(tile)).recompute_hashes(product.activations_key) for tile in range(TILES)]
+    # Each of the four tiles in either row has a hash for each rounding, unless the filter ignores it.
+    otherwise = [hashes[row // GPU_TILE.rows * (N // GPU_TILE.cols) + column] for row in (0, 17) for column in range(4)]
+    assert all(len(each) > 1 for each in otherwise) and any(len(set(each)) > 1 for each in otherwise)
+    assert sum(map(len, hashes)) < 1.6 * TILES
+    # What a GPU commits to: its own rounding of the two rows, which the library alone would refuse.
+    prover.tile_hashes = [each[-1] or FILTERED_HASH for each in hashes]
+    committed, opened = verifier.commit(prover.commit()), open_all(verifier, prover)
+    assert all(o.accepted for o in opened) and opened[-1].credit == pytest.approx(
+        committed.work * (1 - unproven_share(sum(o.times_picked for o in opened if o.filtered), PICKS))
+    )
+    # Any other hash of such a tile is still wrong.
+    prover = Prover(issue(verifier), PICKS)
+    prover.multiply(A, declared[GATE_UP])
+    prover.tile_hashes = [os.urandom(32) for _ in prover.tile_hashes]
+    verifier.commit(prover.commit())
+    assert not any(o.accepted for o in open_all(verifier, prover) if not o.filtered)
+
+
+def test_wrong_tiles_can_be_set_to_lower_the_credit_and_void_nothing(checkpoint, declared):
+    # A quarter of the tiles are false, and the credit falls below the work that was done.
+    picks = 400
+    verifier = new_verifier(checkpoint, picks=picks, wrong_tile_voids=False)
+    prover = multiplied(issue(verifier), declared[O_PROJ], picks=picks)
+    false = range(0, TILES, 4)
+    for tile in false:
+        prover.tile_hashes[tile] = os.urandom(32)
+    committed, opened = verifier.commit(prover.commit()), open_all(verifier, prover)
+    assert all(o.accepted for o in opened) and {o.tile for o in opened if o.filtered} >= {*false}
+    assert 0.3 * committed.work < opened[-1].credit < 0.75 * committed.work
+    # The hash still has to be the committed one.
+    prover = multiplied(issue(verifier), declared[O_PROJ], picks=picks, seed=8)
+    verifier.commit(prover.commit())
+    refused = verifier.open({**prover.openings()[0], "tile_hash": "00" * 32})
+    assert refused.reason == "the tile's hash is not the committed one"
+
+
 def test_only_a_picked_tile_is_opened_and_only_once(verifier, honest):
     verifier.commit(honest.commit())
     picked = honest.openings()
@@ -292,7 +358,7 @@ def test_opening_in_another_format_is_refused_before_its_tile_is_recomputed(veri
         "weights_leaf": _rebuilt(opened, b=OperandParams(b.num_rows, HashId.Blake3Chunk512, b.tile_size)).encode(),
         "tile": _rebuilt(opened, a=OperandParams(a.num_rows, a.hash_id, 2 * a.tile_size)).encode(),
     }
-    monkeypatch.setattr(OpenedTile, "recompute_hash", lambda *_: pytest.fail("recomputed the tile"))
+    monkeypatch.setattr(OpenedTile, "recompute_hashes", lambda *_: pytest.fail("recomputed the tile"))
     for field, encoded in forged.items():
         refused = verifier.open({**opening, "opened_tile": encoded})
         assert refused.reason == f"format differs from the GPU's: {field}"
@@ -311,7 +377,7 @@ def test_output_layer_as_large_as_llamas_is_checked_like_any_matrix():
     # Hashing every tile would take minutes, so the test opens the last one, whichever tiles were picked.
     hashes = [bytes(32)] * claim.tiles
     last = product.open(0, 128256 - GPU_TILE.cols)
-    hashes[-1] = last.recompute_hash(product.activations_key)
+    hashes[-1] = last.recompute_hashes(product.activations_key)[0]
     tree = MerkleTree(hashes)
     commitment = Commitment(product.activations_key, tree.root, (claim,))
     committed = verifier.commit({"keys": keys, **commitment.to_dict()})
@@ -504,7 +570,7 @@ def test_panic_in_upstream_s_library_is_a_refusal(verifier, honest, monkeypatch)
         raise PanicException("index out of bounds")
 
     verifier.commit(honest.commit())
-    monkeypatch.setattr("pouw.upstream.opened_tile.tile_hash_v4", panic)
+    monkeypatch.setattr("pouw.upstream.opened_tile.tile_hashes_v4", panic)
     refused = verifier.open(honest.openings()[0])
     assert refused.check == Check.TILE_HASH and refused.reason.endswith("upstream panicked: index out of bounds")
 

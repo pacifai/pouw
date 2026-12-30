@@ -16,7 +16,7 @@ from miner_base.block_submission import OpenedBlockInfo, PrebuiltCommitment, cre
 from miner_base.commitment import commit_planes
 from miner_base.protocol import Device as ProverDevice
 from miner_base.protocol import MiningConfiguration, commitment_keys
-from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hash_v4
+from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hashes_v4
 
 from .keys import ActivationsKey, Keys, WeightsKey
 from .quantized_matrix import LEAF_BYTES, QuantizedMatrix
@@ -171,12 +171,14 @@ class OpenedTile:
         k, leaf = self.plain.common.k, self.format.activations_leaf
         return not any(any(a_codes.row(row, k, leaf)) for row in a_codes.rows)
 
-    def recompute_hash(self, key: ActivationsKey) -> bytes | None:
+    def recompute_hashes(self, key: ActivationsKey) -> list[bytes | None]:
         """The tile's hash, with both sides' noise rebuilt, or None if the filter ignores the tile as easy to compute.
 
-        Raises ValueError if a Merkle path doesn't lead to its root, or upstream's library refuses the opening.
+        One in twenty tiles or so has a row whose noise a GPU may round differently than upstream's library. Its other
+        hash follows the library's own. Raises ValueError if a Merkle path doesn't lead to its root, or upstream's
+        library refuses the opening.
         """
-        return _guarded(tile_hash_v4, key.upstream(), self.plain)
+        return _guarded(tile_hashes_v4, key.upstream(), self.plain)
 
 
 def _guarded(fn: Callable[..., T], *args: object) -> T:
