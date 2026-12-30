@@ -72,6 +72,11 @@ decision record.
 
 ## Coverage and models
 
+- [ ] **Cover tied and padded output layers.** `patches/0011` refuses an output
+  layer that shares the embeddings' weights, as many small models' do, and one
+  whose vocabulary vLLM pads to a multiple of 64. The verifier could declare
+  the embeddings' matrix, and the checkpoint's with rows of zeros added.
+
 - [ ] **Which other GPUs compute a tile as an H100 does?** The verifier accepts
   the H100's format alone. An H200 has the same architecture, and whether its
   tiles recompute is unchecked. A B200 has a format of its own.

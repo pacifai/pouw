@@ -8,10 +8,11 @@ test image, so CI fails if one doesn't apply.
 
 | Patch | What it adds | Protocol | Turned on by | Proof that it works |
 |---|---|---|---|---|
-| `0004-log-forward-steps` | One log line for each forward pass, with the noisy multiplications of the CUDA graphs it replayed | Coverage | `MINER_LOG_STEPS=<file>` | `tests/test_plugin_patches.py` writes a log and reads it back. Its hook into vLLM needs a GPU and hasn't run |
+| `0004-log-forward-steps` | One log line for each forward pass, with the noisy multiplications of the CUDA graphs that it and its sampling step replayed | Coverage | `MINER_LOG_STEPS=<file>` | `tests/test_plugin_patches.py` writes a log and reads it back. Its hook into vLLM needs a GPU and hasn't run |
 | `0006-return-tile-hash` | A function of the proof library that recomputes a tile and returns its hash, or nothing for a tile that the filter ignores. Other Python threads run meanwhile | CHECK, lines 5 and 7 | Always on | CI builds it, and every opening in the tests goes through it. `tests/test_gil.py` tests the threads |
 | `0009-write-tile-hashes` | The multiply kernel writes the hash of every tile, in place of reporting one winning tile, and each layer keeps its last multiplication's quantized activations, their Merkle roots, and the hashes | NOISY_MULTIPLY and COMMIT | `MINER_WRITE_TILE_HASHES=1` | `tests/test_plugin_patches.py` tests what a layer keeps, with stand-ins for the kernels. The kernel's change ran on an H100 at the earlier pin on 2026-12-21, where 30,864 picked tiles recomputed to the hash it wrote. It hasn't run at this pin |
 | `0010-set-dense-batch-sizes` | The smallest and the largest batch that run noisy, which upstream fixes at 2,048 and 4,096 rows | NOISY_MULTIPLY | `MINER_DENSE_MIN_ROWS`, `MINER_DENSE_MAX_ROWS` | `tests/test_plugin_patches.py` |
+| `0011-add-noise-to-output-layer` | The model's output layer runs noisy, in CUDA graphs of its own at 64 to 1,024 rows, since vLLM multiplies by it outside its graphs ([record 0013](../docs/decisions/0013-cover-the-output-layer.md)) | NOISY_MULTIPLY | `PEARL_NOISY_OUTPUT_LAYER=1` | `tests/test_plugin_patches.py`, with stand-ins for the graphs and for vLLM. It hasn't run on a GPU at this pin |
 
 No patch builds on another. A patch that needs a GPU has to run there again
 after any change to it or to the pin.
@@ -45,8 +46,14 @@ values in leaves of 128, 256 or 512 bytes. The verifier takes any of them
 
 **What `0009` keeps.** One set of buffers for each dense layer, about 10 GB for
 Llama 3.1 8B at 8,192 rows. The next forward pass overwrites them, so a
-committer copies them in between. The keys they were computed under are those
-in the layer's `job_ctx`.
+committer copies them in between. The output layer's are written later than the
+others', in the sampling step, so copy after `sample_tokens` returns. The keys
+they were computed under are those in the layer's `job_ctx`.
+
+**The output layer.** `0011` carries over aimir's patch for the earlier
+plugin, `0011-prove-output-head` on the branch `codex/packed-qk-hopper`: its
+refusals of tied, padded and non-bf16 weights, and batch sizes of the layer's
+own. The graphs are new, since upstream now adds noise only inside graphs.
 
 **Hopper only.** `0009` changes the kernel for Hopper GPUs, such as the H100.
 On a B200 or a B300, layers that should write their hashes run without noise.
