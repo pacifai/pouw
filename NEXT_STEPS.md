@@ -19,12 +19,10 @@ decision record.
   upstream's plugin of 2026-11-30. It has since moved its kernels into vLLM's
   graphs, as our patches did, so its own overhead has changed.
 
-- [ ] **Decide what an honest rounding difference costs.** The GPU's kernels
-  and upstream's library can round a noise value differently
-  (pearl-research-labs/pearl#424). If one such tile is among the picks, an
-  honest commitment earns nothing. The verifier could count such a tile as
-  filtered, if a prover can't use that to pass false tiles. Upstream could
-  also make the two agree.
+- [ ] **Find out whether every honest tile now recomputes.** The verifier allows
+  for the one known way in which a GPU rounds otherwise than upstream's library
+  ([record 0015](docs/decisions/0015-either-rounding.md)). If a GPU session
+  shows another, `wrong_tile_voids = false` keeps it from voiding a commitment.
 
 ## Security
 

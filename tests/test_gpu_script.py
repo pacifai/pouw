@@ -59,7 +59,7 @@ def after_a_pass(script, monkeypatch, tmp_path):
             A = QuantizedMatrix.quantize(batch)
             product = NoisyProduct(keys, A, B, key_age=key_age)
             tiles = [(r, c) for r in range(0, ROWS, 4) for c in range(0, B.shape[0], 64)]
-            hashes = [product.open(*t).recompute_hash(keys.activations_key) or FILTERED_HASH for t in tiles]
+            hashes = [product.open(*t).recompute_hashes(keys.activations_key)[0] or FILTERED_HASH for t in tiles]
             as_tensor = lambda raw: torch.frombuffer(bytearray(raw), dtype=torch.uint8)  # noqa: E731
             codes, scales = A.planes()
             kept[name] = SimpleNamespace(

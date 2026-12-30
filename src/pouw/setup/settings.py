@@ -17,7 +17,7 @@ from typing import TypeVar
 # 4,414 tiles takes about 330 seconds of one core.
 OPENING_WINDOW_S = 600.0
 T = TypeVar("T")
-TOML_TYPES = {"float": (float, int), "int": (int,)}
+TOML_TYPES = {"float": (float, int), "int": (int,), "bool": (bool,)}
 MODEL_TABLE = "model"
 # The most of a commitment's work that a prover can be asked to prove. It takes 443,593 picks for each commitment, and
 # a typo such as 0.999999 would take 44 million.
@@ -33,6 +33,8 @@ class Settings:
     max_key_age_s: float = 15.0
     # The part of a commitment's work that must be proven for it to earn credit. It decides the number of picks.
     proven_share: float = 0.99
+    # Whether a picked tile whose hash is wrong voids its commitment. If not, the filter ignores the tile.
+    wrong_tile_voids: bool = True
     # GPUs that vLLM splits each weight matrix across.
     tensor_parallel: int = 1
 
@@ -41,7 +43,7 @@ class Settings:
             value = getattr(self, f.name)
             if type(value) not in TOML_TYPES[f.type]:
                 raise ValueError(f"{f.name} is {value!r}; it takes a {f.type}")
-            if not 0 < value < math.inf:
+            if type(value) is not bool and not 0 < value < math.inf:
                 raise ValueError(f"{f.name} is {value}; it takes a positive, finite number")
         if self.proven_share > MAX_PROVEN_SHARE:
             raise ValueError(f"proven_share is {self.proven_share}; it takes a share up to {MAX_PROVEN_SHARE}")

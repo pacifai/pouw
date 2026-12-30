@@ -27,9 +27,9 @@ def new_issuer():
     return KeyIssuer(a_interval_s=60, w_interval_s=W_INTERVAL_S, keep_s=MAX_KEY_AGE_S + OPENING_WINDOW_S)
 
 
-def new_verifier(tensors, tensor_parallel=1, picks=PICKS):
+def new_verifier(tensors, tensor_parallel=1, picks=PICKS, **rules):
     weights = DeclaredWeights.quantize(tensors, tensor_parallel)
-    return Verifier(IssuedKeys(new_issuer()), weights, picks, MAX_KEY_AGE_S)
+    return Verifier(IssuedKeys(new_issuer()), weights, picks, MAX_KEY_AGE_S, **rules)
 
 
 def issue(verifier, now=None):

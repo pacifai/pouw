@@ -42,8 +42,8 @@ PICKS, TILES_EACH = 60, 4
 ROUNDS = [(1, 12, 3), (3, 12, 3), (40, 12, 3), (200, 12, 3), (1, 300, 1), (3, 600, 1), (6, 600, 1)]
 CHANGING_ROUNDS = 5
 A_STEP_S, W_INTERVAL_S = 5, 300
-# The GPU and upstream's library can round a noise value differently, so a few honest tiles differ (NEXT_STEPS.md).
-# A matrix with a larger share of them than this has another fault.
+# The verifier allows for the one known way in which a GPU rounds otherwise than upstream's library (record 0015), so
+# no honest tile should differ. A matrix with a larger share of them than this has another fault than rounding.
 ROUNDING = 0.05
 
 
@@ -162,6 +162,7 @@ class TileCheck:
             "padding_rows": 0,
             "padding_rows_not_zero": 0,
             "checked": {},
+            "gpu_rounding": 0,
             "differ": {},
             "refused": {},
         }
@@ -184,14 +185,15 @@ class TileCheck:
         """Recomputes a tile and compares it with the GPU's hash. Returns whether it is right and whether filtered."""
         self.found["checked"][name] = self.found["checked"].get(name, 0) + 1
         try:
-            recomputed = opened.recompute_hash(keys.activations_key)
+            recomputed = opened.recompute_hashes(keys.activations_key)
         except ValueError as e:  # Upstream's library refuses to recompute some very uneven rows.
             self.found["refused"].setdefault(name, []).append(str(e)[:200])
             return False, False
-        if recomputed not in (None, own):
+        if own not in recomputed and None not in recomputed:
             self.found["differ"].setdefault(name, []).append(column)
             return False, False
-        return True, recomputed is None
+        self.found["gpu_rounding"] += own in recomputed[1:] and own != recomputed[0]
+        return True, own not in recomputed
 
     def _keys(self, state):
         from pouw.upstream import ActivationsKey
@@ -401,6 +403,7 @@ def tiles_summary(rounds, uneven):
         for name, reasons in r["refused"].items():
             refused.setdefault(name, []).extend(reasons)
     lines.append(f"   {sum(map(len, differ.values()))} of {sum(checked.values())} hashes differ")
+    lines.append(f"   {sum(r['gpu_rounding'] for r in rounds)} are right only with the GPU's rounding of a row's norm")
     for name, columns in sorted(differ.items()):
         lines.append(f"      {name}: {len(columns)} of {checked[name]}, in tile columns {sorted(set(columns))[:8]}")
         if len(columns) > ROUNDING * checked[name]:

@@ -1,74 +1,146 @@
 diff --git a/py-pearl-mining/src/v4.rs b/py-pearl-mining/src/v4.rs
-index 0ed2dec1..b30c3d2d 100644
+index 0ed2dec..4b4404b 100644
 --- a/py-pearl-mining/src/v4.rs
 +++ b/py-pearl-mining/src/v4.rs
-@@ -33,6 +33,20 @@ pub fn verify_plain_proof_v4(
+@@ -33,6 +33,22 @@ pub fn verify_plain_proof_v4(
      }
  }
  
-+/// The tile's jackpot hash, whatever the target, or `None` when the jackpot policy rejects the tile.
++/// The jackpot hashes that a GPU can get for the tile, whatever the target, with the library's own first: more than one
++/// only if a row's norm can round either way. `None` stands for a tile that the jackpot policy rejects.
 +#[pyfunction]
-+pub fn tile_hash_v4(
++pub fn tile_hashes_v4(
 +    py: Python<'_>,
 +    block_header: IncompleteBlockHeader,
 +    plain_proof: PlainProofV4,
-+) -> PyResult<Option<Py<pyo3::types::PyBytes>>> {
++) -> PyResult<Vec<Option<Py<pyo3::types::PyBytes>>>> {
 +    // Both arguments are owned copies, so the tile is recomputed with the GIL released.
-+    let hash = py
-+        .allow_threads(|| fp8_verify::tile_hash(&block_header, &plain_proof))
++    let hashes = py
++        .allow_threads(|| fp8_verify::tile_hashes(&block_header, &plain_proof))
 +        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
-+    Ok(hash.map(|h| pyo3::types::PyBytes::new(py, &h).unbind()))
++    let bytes = |hash: [u8; 32]| pyo3::types::PyBytes::new(py, &hash).unbind();
++    Ok(hashes.into_iter().map(|hash| hash.map(bytes)).collect())
 +}
 +
  /// Diagnostic report naming every jackpot policy check for a v4 plain proof.
  #[pyfunction]
  pub fn diagnose_jackpot_policy_v4(
-@@ -64,6 +78,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
+@@ -64,6 +80,7 @@ pub fn register_types(m: &Bound<'_, PyModule>) -> PyResult<()> {
  pub fn register_proofs(m: &Bound<'_, PyModule>) -> PyResult<()> {
      m.add_function(wrap_pyfunction!(verify_plain_proof_v4, m)?)?;
      m.add_function(wrap_pyfunction!(diagnose_jackpot_policy_v4, m)?)?;
-+    m.add_function(wrap_pyfunction!(tile_hash_v4, m)?)?;
++    m.add_function(wrap_pyfunction!(tile_hashes_v4, m)?)?;
      m.add_class::<PyFp8Prover>()?;
      m.add_class::<PyFp8Verifier>()?;
      Ok(())
 diff --git a/zk-pow/src/v4/api/verify.rs b/zk-pow/src/v4/api/verify.rs
-index 964fdccf..3b577fee 100644
+index 964fdcc..7a9648d 100644
 --- a/zk-pow/src/v4/api/verify.rs
 +++ b/zk-pow/src/v4/api/verify.rs
-@@ -5,7 +5,7 @@ use crate::v4::api::{
+@@ -1,11 +1,12 @@
+ use anyhow::{Result, bail, ensure};
+ 
+ use crate::v4::api::{
++    dtype::{bf16_to_f32, f32_to_bf16},
+     jackpot_policy::{JackpotPolicy, OperandStrip},
      noise::{OperandNoise, compute_fp8_noise},
      plain_proof::PlainProofV4,
-     prequant::{BLOCK_SIZE, PrequantOperand, exact_norms, open_prequant},
+-    prequant::{BLOCK_SIZE, PrequantOperand, exact_norms, open_prequant},
 -    primitives::IncompleteBlockHeader,
++    prequant::{BLOCK_SIZE, PrequantOperand, exact_norms, open_prequant, round_l2_to_grid},
 +    primitives::{Hash256, IncompleteBlockHeader},
      proof_utils::check_jackpot_difficulty,
      quantization::Fp8E4M3Quant,
      transcript::compute_jackpot_ticket,
-@@ -102,6 +102,29 @@ pub fn verify_plain_proof(
+@@ -102,6 +103,93 @@ pub fn verify_plain_proof(
      check_jackpot_difficulty(&ticket.jackpot, nbits, public_params.h(), public_params.w(), k as u32)
  }
  
-+/// The tile's jackpot hash, or `None` when the jackpot policy rejects the tile. Runs every check of
-+/// [`verify_plain_proof`] except the difficulty condition.
-+pub fn tile_hash(proposed_header: &IncompleteBlockHeader, plain_proof: &PlainProofV4) -> Result<Option<Hash256>> {
-+    let (public_params, tile_a, tile_b) = match prepare_policy_inputs(proposed_header, plain_proof) {
-+        // A row with too little noise for the policy's noise floor. Quantization refuses it before the policy runs.
-+        Err(e) if e.root_cause().to_string().starts_with("downscaling requires") => return Ok(None),
-+        inputs => inputs?,
-+    };
++/// The relative error of a GPU's root mean square of a row. The GPU adds up the squares in fp32, in a tree of 64 terms
++/// and then up to 128 sums in order, and the library adds them up as exact integers. So when the exact value is next to a
++/// boundary of [`round_l2_to_grid`], the GPU can round it to the other side (pearl-research-labs/pearl#424).
++const GPU_NORM_ERROR: f64 = 1.0 / (1 << 17) as f64;
++/// Bounds the work on a tile whose rows were all made to lie next to a boundary. An honest one hardly ever has two.
++const MAX_ROUNDINGS: usize = 16;
++
++/// `None` for a row with too little noise for the policy's noise floor, which quantization refuses before the policy runs.
++fn unless_too_quiet<T>(quantized: Result<T>) -> Result<Option<T>> {
++    match quantized {
++        Err(e) if e.root_cause().to_string().starts_with("downscaling requires") => Ok(None),
++        quantized => quantized.map(Some),
++    }
++}
++
++/// [`open_and_noisy_quantize`] with the exact norms, and then with each other rounding of them that a GPU can get.
++fn quantize_as_a_gpu_may(
++    operand: &PrequantOperand,
++    k: usize,
++    noise: &OperandNoise,
++    quantization: &Fp8E4M3Quant,
++) -> Result<Vec<Option<OperandStrip>>> {
++    let mut strips = vec![unless_too_quiet(open_and_noisy_quantize(operand, k, noise, quantization))?];
++    let ints: Vec<i8> = operand.values.as_bytes().iter().map(|&b| b as i8).collect();
++    let (scale_bytes, _) = operand.scales.as_bytes().as_chunks::<2>();
++    let scales: Vec<u16> = scale_bytes.iter().map(|&b| u16::from_le_bytes(b)).collect();
++    let n = operand.num_rows()?;
++
++    let mut roundings = vec![exact_norms(&ints, &scales, n, k, BLOCK_SIZE)?];
++    for (i, (row, row_scales)) in ints.chunks_exact(k).zip(scales.chunks_exact(k / BLOCK_SIZE)).enumerate() {
++        let squares = row.chunks_exact(BLOCK_SIZE).zip(row_scales).map(|(block, &scale)| {
++            let block: i32 = block.iter().map(|&v| i32::from(v).pow(2)).sum();
++            f64::from(bf16_to_f32(scale)).powi(2) * f64::from(block)
++        });
++        let l2 = (squares.sum::<f64>() / k as f64).sqrt();
++        for bound in [l2 * (1.0 - GPU_NORM_ERROR), l2 * (1.0 + GPU_NORM_ERROR)] {
++            let other = round_l2_to_grid(f32_to_bf16(bound as f32)?);
++            if other != roundings[0][i].0 && other < 0x7F80 && roundings.len() < MAX_ROUNDINGS {
++                let mut flipped = roundings.clone();
++                flipped.iter_mut().for_each(|norms| norms[i].0 = other);
++                roundings.extend(flipped);
++            }
++        }
++    }
++    if roundings.len() > 1 {
++        let clean = open_prequant(&ints, &scales, n, k, BLOCK_SIZE)?;
++        for norms in &roundings[1..] {
++            let built = unless_too_quiet(quantization.noisy_quantize(&ints, &scales, noise, norms))?;
++            strips.push(built.map(|built| OperandStrip {
++                clean: clean.clone(),
++                built,
++            }));
++        }
++    }
++    Ok(strips)
++}
++
++/// The tile's jackpot hash, or `None` when the jackpot policy rejects the tile: the library's own first, and then those
++/// that a GPU can get by rounding a row's norm the other way. Nearly every tile has only the first. Each runs every check
++/// of [`verify_plain_proof`] except the difficulty condition.
++pub fn tile_hashes(proposed_header: &IncompleteBlockHeader, plain_proof: &PlainProofV4) -> Result<Vec<Option<Hash256>>> {
++    let (private_params, public_params) = plain_proof.parse_proof(proposed_header)?;
 +    let device = public_params.common().device;
++    let quantization = Fp8E4M3Quant::new(device);
 +    let k = public_params.common_dim() as usize;
-+    let Some(message) = JackpotPolicy::for_device(device).evaluate(
-+        &tile_a,
-+        &tile_b,
-+        k,
-+        public_params.h() as usize,
-+        public_params.w() as usize,
-+    )?
-+    else {
-+        return Ok(None);
-+    };
-+    Ok(Some(compute_jackpot_ticket(&public_params.noise_seeds(proposed_header).a, &message).jackpot))
++    let noise = compute_fp8_noise(&public_params, proposed_header);
++    let tiles_a = quantize_as_a_gpu_may(&private_params.operands.a, k, &noise.a, &quantization)?;
++    let tiles_b = quantize_as_a_gpu_may(&private_params.operands.b, k, &noise.b, &quantization)?;
++
++    let (policy, seed) = (
++        JackpotPolicy::for_device(device),
++        public_params.noise_seeds(proposed_header).a,
++    );
++    let (h, w) = (public_params.h() as usize, public_params.w() as usize);
++    let mut hashes = Vec::new();
++    for tile_a in &tiles_a {
++        for tile_b in &tiles_b {
++            let message = match (tile_a, tile_b) {
++                (Some(a), Some(b)) => policy.evaluate(a, b, k, h, w)?,
++                _ => None,
++            };
++            hashes.push(message.map(|message| compute_jackpot_ticket(&seed, &message).jackpot));
++        }
++    }
++    Ok(hashes)
 +}
 +
  /// Evaluates every jackpot policy check (including the unpredictable-summand

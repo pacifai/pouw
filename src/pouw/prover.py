@@ -48,7 +48,7 @@ class Prover:
         self.products[claim] = product
         for tile in range(claim.tiles):
             opened = product.open(*claim.corner(tile))
-            self.tile_hashes.append(opened.recompute_hash(self.keys.activations_key) or FILTERED_HASH)
+            self.tile_hashes.append(opened.recompute_hashes(self.keys.activations_key)[0] or FILTERED_HASH)
 
     def commit(self) -> dict:
         """COMMIT: one Merkle root over every tile's hash, and a claim for each multiplication."""

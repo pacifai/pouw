@@ -18,7 +18,7 @@ weights are small and random, except where the table says otherwise.
 | CHECK 1: fresh key | Late, early, unknown, forged | `test_check`, `test_transcript` | CPU |
 | CHECK 2: declared weights | One changed code or scale, undeclared shape, expired or made-up weights key | `test_check` | CPU; H100, 2026-12-03, with one weight changed in each matrix |
 | CHECK 3: new work | A repeat alone, beside new work, within one commitment, across transcripts | `test_check`, `test_transcript` | CPU |
-| CHECK 4 to 6: picks, hashes, paths | Made-up and uncommitted hashes, tiles not picked or opened twice, another GPU's format, every leaf size of the activations, changed activations, false tiles that the picks miss | `test_check` | CPU |
+| CHECK 4 to 6: picks, hashes, paths | Made-up and uncommitted hashes, tiles not picked or opened twice, another GPU's format, every leaf size of the activations, changed activations, false tiles that the picks miss, a row that the GPU rounds otherwise, wrong tiles that void nothing if set so | `test_check` | CPU |
 | CHECK 7: filter | Easy tiles, rows with too little noise, padding, a batch of padding alone | `test_check` | CPU |
 | The output layer | A tile of a matrix of Llama 3.1 8B's size, 128,256 by 4,096, and a batch of one request | `test_check` | CPU |
 | CHECK 8: credit | The proven share when every pick is opened, nothing when one is missing, less for filtered tiles | `test_check`, `test_commitment` | CPU |
@@ -71,6 +71,8 @@ The full session on the final code, on one H100 unless noted, should cover:
 7. **Rows with one very large activation**, which language models are known to
    produce at their first token. How many of an honest server's tiles does the
    filter ignore, and does every other one recompute?
+   Does any tile differ by more than the rounding that
+   [record 0015](decisions/0015-either-rounding.md) allows for?
 8. **The output layer.** Every batch size runs noisy, its tiles recompute, and
    the next tokens are compared with the bf16 layer's and with the plugin's
    8-bit weights without noise.

@@ -37,6 +37,7 @@ def test_settings_load_with_whole_numbers_for_floats(config):
         "tensor_parallel = 1.5",
         "tensor_parallel = true",
         "tensor_parallel = 0",
+        "wrong_tile_voids = 1",
         "max_key_age_s = nan",
         "max_key_age_s = inf",
         "max_key_age_s = -1",

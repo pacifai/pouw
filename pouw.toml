@@ -20,6 +20,10 @@ max_key_age_s = 15.0
 # 44,340 at 0.999, and at most 443,593 at 0.9999.
 proven_share = 0.99
 
+# Whether one picked tile with a wrong hash voids its whole commitment. If false,
+# the tile earns nothing and lowers the credit as a filtered one does.
+wrong_tile_voids = true
+
 # GPUs that vLLM splits each weight matrix across.
 tensor_parallel = 1
 
