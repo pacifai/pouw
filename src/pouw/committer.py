@@ -5,7 +5,8 @@ plugin leaves of each pass in a buffer on the GPU, and tells this process on its
 standard input. The tiles' hashes are copied to the host at once, and the
 activations, which are six times larger, stay on the GPU until the commitment
 has picked its tiles. Only the multiplications with a picked tile are copied. A
-key's multiplications are committed a little after the next key was issued, and
+GPU with little memory and fast copies can have everything copied at once
+instead. A key's multiplications are committed a little after the next key was issued, and
 opened on other processes while the next ones are committed.
 """
 
@@ -264,11 +265,12 @@ class HostMemory:
 
 @dataclass
 class Taken:
-    """A pass whose hashes are on the host."""
+    """A pass whose hashes are on the host, and its activations too if at says where the pass starts there."""
 
     told: Pass
     layout: Layout
     head: np.ndarray
+    at: int | None = None
 
 
 @dataclass
@@ -328,8 +330,9 @@ class Committer:
         release: Callable[[int], None],
         report: Callable[[dict], None],
         wait_s: float | None = None,
+        copy_all: bool = False,
     ):
-        self._gpu, self._host, self._openers = gpu, host, openers
+        self._gpu, self._host, self._openers, self._copy_everything = gpu, host, openers, copy_all
         self._matrices = weights.matrices
         self._roots = BuiltOnce(lambda key, name: weights.matrices[name].roots(key))
         self._keys = keys
@@ -386,8 +389,7 @@ class Committer:
         for name in list(self._waiting):
             self._commit(name)
 
-    @staticmethod
-    def _next_passes(arrived: queue.SimpleQueue) -> tuple[list[tuple[Pass, Layout]], bool]:
+    def _next_passes(self, arrived: queue.SimpleQueue) -> tuple[list[tuple[Pass, Layout]], bool]:
         """The passes that arrive within a moment, and whether more can follow."""
         passes, size, until = [], 0, time.time() + GATHER_S
         while size < COPY_BYTES:
@@ -398,7 +400,7 @@ class Committer:
             if one is None:
                 return passes, False
             passes.append(one)
-            size += one[1].head_size
+            size += one[1].size if self._copy_everything else one[1].head_size
         return passes, True
 
     @staticmethod
@@ -406,12 +408,12 @@ class Committer:
         return time.time() - ActivationsKey(bytes.fromhex(name)).issued_at
 
     def _take_in(self, passes: list[tuple[Pass, Layout]]) -> None:
-        """Copies the passes' hashes and roots to the host."""
+        """Copies the passes' hashes and roots to the host, and everything else too if told to."""
         for name, under_it in groupby(passes, key=lambda one: one[0].activations_key):
             under_it, waiting = list(under_it), self._waiting.setdefault(name, Waiting())
             waiting.left_out += sum(told.left_out for told, _ in under_it)
             waiting.held_ms += sum(told.held_ms for told, _ in under_it)
-            sizes = [layout.head_size for _, layout in under_it]
+            sizes = [layout.size if self._copy_everything else layout.head_size for _, layout in under_it]
             start = self._host.take(sum(sizes))
             if start is None:
                 waiting.left_out += sum(len(layout.launches) for _, layout in under_it)
@@ -424,8 +426,11 @@ class Committer:
                 self._host.tensor[start : start + sum(sizes)],
             )
             for (told, layout), size in zip(under_it, sizes):
-                waiting.passes.append(Taken(told, layout, self._host.array[start : start + size]))
+                head = self._host.array[start : start + layout.head_size]
+                waiting.passes.append(Taken(told, layout, head, start if self._copy_everything else None))
                 start += size
+                if self._copy_everything:
+                    self._release(told.start)
 
     def _add(self, name: str) -> None:
         """Adds a key's new passes to its commitments, once the beacon has shown the key, and hashes their hashes.
@@ -518,7 +523,8 @@ class Committer:
                         {"commitment": prover.commitment.digest.hex(), "error": f"{type(e).__name__}: {e}"[:300]}
                     )
             for taken in waiting.passes:
-                self._release(taken.told.start)
+                if taken.at is None:
+                    self._release(taken.told.start)
             self._to_send.put(lambda held=waiting.held: [self._host.give_back(start) for start in held])
         self._to_send.put(None)
 
@@ -527,6 +533,13 @@ class Committer:
         started, digest = time.time(), prover.commitment.digest.hex()
         counts = {"picks": 0, "opened": 0, "picked_claims": 0, "copied": 0}
         for picked in self._tasks(prover):
+            counts["picks"] += sum(len(tiles) for *_, tiles in picked)
+            counts["picked_claims"] += len(picked)
+            if self._copy_everything:
+                task = [Picked(claim, leaf, at, tiles) for claim, leaf, at, _, tiles in picked]
+                opened = self._openers.open(prover.keys_message, self._gpu_type, digest, task)
+                self._to_send.put(lambda opened=opened: self._send(opened, None, counts))
+                continue
             pieces = [(at, size) for _, _, at, size, _ in picked]
             size = sum(size for _, size in pieces)
             while (start := self._host.take(size)) is None:
@@ -537,8 +550,6 @@ class Committer:
             places = accumulate((size for _, size in pieces), initial=start)
             task = [Picked(claim, leaf, at, tiles) for (claim, leaf, _, _, tiles), at in zip(picked, places)]
             opened = self._openers.open(prover.keys_message, self._gpu_type, digest, task)
-            counts["picks"] += sum(len(one.tiles) for one in task)
-            counts["picked_claims"] += len(task)
             counts["copied"] += size
             self._to_send.put(lambda opened=opened, start=start: self._send(opened, start, counts))
         copied_s = round(time.time() - started, 2)
@@ -550,7 +561,7 @@ class Committer:
         self._to_send.put(finish)
 
     def _tasks(self, prover: Prover) -> Iterator[list[tuple[Claim, int, int, int, list[tuple[int, int, int, dict]]]]]:
-        """The picked claims, a few at a time: each with its leaf size, where its activations start on the GPU, their
+        """The picked claims, a few at a time: each with its leaf size, where its activations start, their
         size, and its picked tiles."""
         task, size, picks = [], 0, 0
         placed = ((tile, *prover.commitment.tile(tile)) for tile in sorted(prover.commitment.picks(self._picks)))
@@ -562,18 +573,20 @@ class Committer:
                 task, size, picks = [], 0, 0
             tiles = [(tile, row, col, prover.tile_hash(tile)) for tile, _, row, col in tiles]
             leaf = taken.layout.launches[number].activations_leaf
-            task.append((claim, leaf, taken.told.start + start, end - start, tiles))
+            at = (taken.told.start if taken.at is None else taken.at) + start
+            task.append((claim, leaf, at, end - start, tiles))
             size, picks = size + end - start, picks + len(tiles)
         if task:
             yield task
 
-    def _send(self, opened: object, start: int, counts: dict) -> None:
+    def _send(self, opened: object, start: int | None, counts: dict) -> None:
         try:
             counts["opened"] += self._recipient.open(opened.result())
         except Exception as e:  # A task's own failure, or the verifier's connection. The other openings go on.
             counts["error"] = f"{type(e).__name__}: {e}"[:300]
         finally:
-            self._host.give_back(start)
+            if start is not None:
+                self._host.give_back(start)
 
     def _send_all(self) -> None:
         while (step := self._to_send.get()) is not None:

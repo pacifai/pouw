@@ -96,6 +96,7 @@ def commit(args: argparse.Namespace) -> None:
             release=_release,
             report=report,
             wait_s=args.wait_s,
+            copy_all=args.copy_all,
         ).run(sys.stdin)
     openers.close()
 
@@ -268,6 +269,11 @@ def parser() -> argparse.ArgumentParser:
         "--wait-s",
         type=float,
         help="seconds after the next key for the last pass under a key; a quarter of what is left",
+    )
+    c.add_argument(
+        "--copy-all",
+        action="store_true",
+        help="copy every activation to the host at once, for a GPU with little memory",
     )
     c.add_argument("--openers", type=int, default=4, help="processes that open the picked tiles")
     _add_weights(c)

@@ -7,6 +7,7 @@
 #   hashes   the same, and every tile's hash written
 #   commit   the same, and a committer beside it that commits under every key and opens the picks
 # GPU_GB is the committer's buffer on the GPU, KV_GB the room for requests, HOST_GB and OPENERS the committer's on the host.
+# COPY_ALL=1 has it copy every activation at once, and not only those of picked multiplications.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"
 CONFIG=$1 OUT=$2 PORT=$3; shift 3
@@ -40,7 +41,7 @@ case $CONFIG in
   hashes) export MINER_WRITE_TILE_HASHES=1 ;;
   commit) export MINER_WRITE_TILE_HASHES=1 MINER_FEED_LAUNCHES=pouw.gpu_feed:start POUW_COMMIT_GPU_GB="${GPU_GB:-20}"
     POUW_COMMIT="$(printf '%q ' --weights "$MODEL"/*.safetensors --settings "$OUT/settings.toml" --socket "$SOCKET" \
-      --host-memory-gb "${HOST_GB:-40}" --openers "${OPENERS:-8}" --wait-s "${WAIT_S:-1.5}" \
+      --host-memory-gb "${HOST_GB:-40}" --openers "${OPENERS:-8}" --wait-s "${WAIT_S:-1.5}" ${COPY_ALL:+--copy-all} \
       --transcript "$OUT/transcript.jsonl" --log "$OUT/commitments.jsonl")"
     export POUW_COMMIT ;;
   *) echo "unknown configuration $CONFIG" >&2; exit 2 ;;

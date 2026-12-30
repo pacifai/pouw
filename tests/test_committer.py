@@ -99,7 +99,8 @@ def no_gpu(monkeypatch):
     monkeypatch.setattr(torch.cuda, "Event", lambda blocking: event)
 
 
-def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu, tmp_path):
+@pytest.mark.parametrize("more", [[], ["--copy-all"]])
+def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu, tmp_path, more):
     settings, weights = tmp_path / "settings.toml", tmp_path / "weights.safetensors"
     settings.write_text(f"proven_share = 0.1\nmax_key_age_s = {MAX_KEY_AGE_S}\n")
     save_file({name: torch.from_numpy(tensor).to(torch.bfloat16) for name, tensor in tensors.items()}, str(weights))
@@ -110,7 +111,7 @@ def test_passes_become_a_transcript_that_earns_credit(tensors, declared, no_gpu,
     try:
         keys = issuer.issue()
         options = ["--weights", weights, "--settings", settings, "--socket", sock]
-        options += ["--host-memory-gb", 0.01, "--openers", 2]
+        options += ["--host-memory-gb", 0.01, "--openers", 2, *more]
         # Room for the first two passes, and not for the third.
         feed = GpuFeed([str(each) for each in [*options, "--transcript", transcript, "--log", log]], 400_000)
         first = [_multiplied(keys, declared, O_PROJ), _multiplied(keys, declared, GATE_UP, m=32, leaf=256)]
@@ -254,6 +255,18 @@ def test_many_multiplications_take_several_commitments_and_none_counts_twice(com
     assert len(committer.claims) == 3
     # The room that every pass took, on the GPU and on the host, is free again.
     assert len(committer.released) == 3 and committer.host.used == 0
+
+
+def test_openings_that_fail_are_counted_and_stop_nothing(committer):
+    keys = committer.issuer.issue(10_000)
+    committer.watcher.ask()
+    refused = Future()
+    refused.set_exception(ValueError("the activations don't have their Merkle roots"))
+    committer.it._openers = SimpleNamespace(open=lambda *_: refused)
+    committer.it.run(_lines(committer.one_pass((O_PROJ, keys.weights_keys[0]))))
+    (opened,) = (line for line in committer.told if "picks" in line)
+    assert opened["opened"] == 0 < opened["picks"] and "Merkle roots" in opened["error"]
+    assert committer.released == [0] and committer.host.used == 0
 
 
 def test_copies_of_many_pieces_arrive_in_order(monkeypatch):
