@@ -150,6 +150,7 @@ def test_upstream_s_plugin_reads_signed_keys(beacon, tmp_path):
     try:
         with MiningClient(MinerRpcConfig(transport="uds", socket_path=sock)) as client:
             read = client.get_mining_info()
+            client.increment_inner_hash_counter(1)
     finally:
         stop_server(server)
     keys = beacon.issuer.issue()

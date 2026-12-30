@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from ..upstream import GET_KEYS
+from ..upstream import GET_KEYS, REPORT_WORK
 from .issuer import KeyIssuer
 from .signatures import BeaconKey
 
@@ -24,6 +24,8 @@ class BeaconService:
             return self.key.signed(self.issuer.issue(now))
         if method == TIMESTAMP_CALL:
             return self.key.timestamp(_digest(params), now)
+        if method == REPORT_WORK:
+            return {}
         raise ValueError(f"Method {method} not found")
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..beacon.issuer import KeyIssuer
 from ..transcript import COMMIT, OPEN, records
-from ..upstream import GET_KEYS
+from ..upstream import GET_KEYS, REPORT_WORK
 from .check import Verdict, Verifier
 
 # Checking an opening takes nearly all of the verifier's time, and each one stands alone.
@@ -37,6 +37,8 @@ class VerifierService:
         """Answers one call. A commitment arrives at now, the time its call did, however long it waited for a thread."""
         if method == GET_KEYS and self.issuer is not None:
             return self.issuer.issue().message()
+        if method == REPORT_WORK:
+            return {}
         if method == COMMIT:
             return self._answer(self.verifier.commit(params, now))
         if method == OPEN:

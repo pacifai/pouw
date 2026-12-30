@@ -18,6 +18,8 @@ from pearl_mining import CERT_VERSION_PLAIN_FP8, BlockHeader, IncompleteBlockHea
 
 # The call upstream's plugin makes to ask for the current keys.
 GET_KEYS = "getMiningInfo"
+# The call it makes every second to say how much work it has done. Nobody here takes its word for that.
+REPORT_WORK = "incrementInnerHashCounter"
 HEADER_VERSION = 1
 RANDOM_VALUE_BYTES = 32
 # Upstream reads a lottery target from every header. No check uses it, so every header carries this one, in

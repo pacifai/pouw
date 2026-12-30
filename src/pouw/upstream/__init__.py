@@ -8,7 +8,7 @@ opened tile is a plain proof with a certificate version. The rest of pouw sees
 keys, quantized matrices, and opened tiles.
 """
 
-from .keys import GET_KEYS, LISTED_WEIGHTS_KEYS, ActivationsKey, Keys, RandomBytes, WeightsKey
+from .keys import GET_KEYS, LISTED_WEIGHTS_KEYS, REPORT_WORK, ActivationsKey, Keys, RandomBytes, WeightsKey
 from .merkle_tree import HASH_BYTES, LEAF_BYTES, MerkleTree
 from .opened_tile import (
     GPU_FORMAT,
@@ -32,6 +32,7 @@ __all__ = [
     "HASH_BYTES",
     "LEAF_BYTES",
     "LISTED_WEIGHTS_KEYS",
+    "REPORT_WORK",
     "ActivationsKey",
     "GpuType",
     "KeptProduct",
