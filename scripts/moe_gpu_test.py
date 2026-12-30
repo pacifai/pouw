@@ -1,6 +1,10 @@
 """A short test of the patch that writes the tile hashes of expert layers, on one B200 or B300.
 
-  python moe_gpu_test.py --model <an fp8 mixture-of-experts checkpoint> [--moe-backend triton]
+  python moe_gpu_test.py
+  python moe_gpu_test.py --model <an fp8 mixture-of-experts checkpoint> --moe-backend deep_gemm
+
+Without --model it first writes a small model with random weights, which
+needs no download and no compiler.
 
 It serves prompts that fill a forward pass of 8,192 tokens, from which the
 plugin adds noise to the experts. For the expert layers of the first, a middle
@@ -9,8 +13,10 @@ stacked weights, the Merkle roots of the activations and of the routing, and
 the hashes of some tiles. Then it opens a commitment to those layers' tiles
 to pouw's verifier. The last line says PASSED or FAILED.
 
-The model has to fit on one GPU, with 1.25 bytes more for each weight of its
-experts. DeepGEMM's kernels need nvcc, and triton's don't.
+A model of your own has to fit on one GPU, with 1.25 bytes more for each
+weight of its experts. The plugin takes at most 64 experts on a GPU, and only
+experts whose inner size is a power of two and at least 1,024. DeepGEMM's
+kernels need nvcc, and triton's don't.
 """
 
 import argparse
@@ -18,6 +24,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +33,32 @@ ROWS = 8192
 PROMPT = 1024
 PICKS, TILES_EACH = 60, 40
 W_INTERVAL_S = 300
+HEADS, KEY_VALUE_HEADS, HEAD_SIZE = 16, 4, 128
+# The small model, in the smallest shape that the plugin adds noise to.
+SMALL = {
+    "architectures": ["Qwen3MoeForCausalLM"],
+    "model_type": "qwen3_moe",
+    "hidden_size": 2048,
+    "intermediate_size": 6144,
+    "moe_intermediate_size": 1024,
+    "num_experts": 32,
+    "num_experts_per_tok": 8,
+    "num_hidden_layers": 3,
+    "num_attention_heads": HEADS,
+    "num_key_value_heads": KEY_VALUE_HEADS,
+    "head_dim": HEAD_SIZE,
+    "vocab_size": 32768,
+    "max_position_embeddings": 8192,
+    "decoder_sparse_step": 1,
+    "mlp_only_layers": [],
+    "norm_topk_prob": True,
+    "hidden_act": "silu",
+    "rms_norm_eps": 1e-6,
+    "rope_theta": 1e6,
+    "attention_bias": False,
+    "tie_word_embeddings": False,
+    "dtype": "bfloat16",
+}
 
 
 def set_environment():
@@ -39,6 +72,71 @@ def set_environment():
         # The patch writes no hashes of dense layers on these GPUs, so noise goes to the experts alone.
         "PEARL_IGNORED_LAYERS": r"re:^(?!model\.layers\.[0-9]+\.mlp\.experts$).*",
     }
+
+
+def write_small_model(folder, config=SMALL):
+    """A checkpoint with random weights: its experts in fp8, everything else in bf16."""
+    import torch
+    from safetensors.torch import save_file
+
+    generator, tensors, in_bf16 = torch.Generator().manual_seed(0), {}, ["lm_head"]
+    hidden, inner = config["hidden_size"], config["moe_intermediate_size"]
+    heads, key_value_heads = config["num_attention_heads"], config["num_key_value_heads"]
+
+    def random_weights(rows, columns):
+        return torch.randn(rows, columns, generator=generator) * columns**-0.5
+
+    def write(name, rows, columns):
+        tensors[f"{name}.weight"] = random_weights(rows, columns).to(torch.bfloat16)
+
+    def write_norm(name, size=hidden):
+        tensors[f"{name}.weight"] = torch.ones(size, dtype=torch.bfloat16)
+
+    # The embeddings are larger than what a layer adds, so different tokens keep choosing different experts.
+    tensors["model.embed_tokens.weight"] = torch.randn(config["vocab_size"], hidden, generator=generator).to(
+        torch.bfloat16
+    )
+    write("lm_head", config["vocab_size"], hidden)
+    write_norm("model.norm")
+    for layer in range(config["num_hidden_layers"]):
+        prefix = f"model.layers.{layer}"
+        for name, count in (("q", heads), ("k", key_value_heads), ("v", key_value_heads)):
+            write(f"{prefix}.self_attn.{name}_proj", count * config["head_dim"], hidden)
+        write(f"{prefix}.self_attn.o_proj", hidden, heads * config["head_dim"])
+        write(f"{prefix}.mlp.gate", config["num_experts"], hidden)
+        in_bf16 += [f"{prefix}.self_attn.{name}_proj" for name in "qkvo"] + [f"{prefix}.mlp.gate"]
+        for name in ("self_attn.q_norm", "self_attn.k_norm"):
+            write_norm(f"{prefix}.{name}", config["head_dim"])
+        for name in ("input_layernorm", "post_attention_layernorm"):
+            write_norm(f"{prefix}.{name}")
+        for expert in range(config["num_experts"]):
+            for part, shape in (("gate", (inner, hidden)), ("up", (inner, hidden)), ("down", (hidden, inner))):
+                name = f"{prefix}.mlp.experts.{expert}.{part}_proj.weight"
+                tensors[name], tensors[f"{name}_scale_inv"] = to_fp8(random_weights(*shape))
+    save_file(tensors, str(folder / "model.safetensors"), metadata={"format": "pt"})
+    fp8 = {
+        "quant_method": "fp8",
+        "activation_scheme": "dynamic",
+        "weight_block_size": [128, 128],
+        "modules_to_not_convert": in_bf16,
+    }
+    (folder / "config.json").write_text(json.dumps({**config, "quantization_config": fp8}, indent=1))
+
+
+def to_fp8(weights):
+    """The weights as fp8 codes, and the scale of each block of 128 x 128."""
+    import torch
+
+    rows, columns = weights.shape
+    blocks = weights.view(rows // 128, 128, columns // 128, 128)
+    scales = blocks.abs().amax(dim=(1, 3)) / 448
+    codes = (blocks / scales[:, None, :, None]).view(rows, columns).to(torch.float8_e4m3fn)
+    return codes, scales
+
+
+def vocabulary_of(model):
+    config = json.loads((model / "config.json").read_text())
+    return config.get("text_config", config)["vocab_size"]
 
 
 def expert_layers(model):
@@ -189,6 +287,15 @@ def check_pass(verifier, states, keys):
 
 def main(args):
     set_environment()
+    if args.model is None:
+        with tempfile.TemporaryDirectory() as folder:
+            write_small_model(Path(folder))
+            # vLLM's own choice of attention on this GPU needs kernels that are compiled or downloaded first.
+            return run(Path(folder), args.moe_backend, attention_backend="TRITON_ATTN")
+    return run(args.model, args.moe_backend)
+
+
+def run(model, moe_backend, **options):
     from pearl_gateway.comm.dataclasses import MiningJob
     from vllm import LLM, SamplingParams
     from vllm_miner.layer_state import all_states
@@ -198,28 +305,28 @@ def main(args):
     from pouw.verifier.check import Verifier
     from pouw.verifier.key_source import IssuedKeys
 
-    layers = expert_layers(args.model)
-    weights = declared_experts(args.model, layers, args.moe_backend == "deep_gemm")
+    layers = expert_layers(model)
+    weights = declared_experts(model, layers, moe_backend == "deep_gemm")
     print(f"declared {', '.join(weights.matrices)}", flush=True)
     sizes = [1, 8, 64, 512, 1024, 2048, 4096, ROWS]
     llm = LLM(
-        model=str(args.model),
+        model=str(model),
         quantization="pearl",
         max_model_len=4096,
         max_num_batched_tokens=ROWS,
         max_num_seqs=64,
         gpu_memory_utilization=0.85,
         enable_prefix_caching=False,
-        kernel_config={"moe_backend": args.moe_backend},
+        skip_tokenizer_init=True,
+        kernel_config={"moe_backend": moe_backend},
         compilation_config={"cudagraph_capture_sizes": sizes, "max_cudagraph_capture_size": ROWS},
+        **options,
     )
     issuer, now = KeyIssuer(a_interval_s=1, w_interval_s=W_INTERVAL_S, keep_s=10**9), time.time()
     verifier = Verifier(IssuedKeys(issuer), weights, PICKS, max_key_age_s=60)
-    states, manager = (
-        {f"{state.layer_name}.gate_up_proj.weight": state for state in all_states()},
-        try_get_async_manager(),
-    )
-    vocabulary, problems = llm.get_tokenizer().vocab_size, []
+    states = {f"{state.layer_name}.gate_up_proj.weight": state for state in all_states()}
+    manager = try_get_async_manager()
+    vocabulary, problems = vocabulary_of(model), []
     # The second jump replaces every weights key.
     for keys_are, later_s in (("the first keys", 0), ("a new activations key", 5), ("new keys", 5 * W_INTERVAL_S)):
         now += later_s
@@ -232,7 +339,7 @@ def main(args):
             {"prompt_token_ids": [random.randrange(1000, vocabulary - 1000) for _ in range(PROMPT)]}
             for _ in range(ROWS // PROMPT)
         ]
-        llm.generate(prompts, SamplingParams(temperature=0, max_tokens=1), use_tqdm=False)
+        llm.generate(prompts, SamplingParams(temperature=0, max_tokens=1, detokenize=False), use_tqdm=False)
         print(f"Under {keys_are}:", flush=True)
         problems += [f"{keys_are}: {problem}" for problem in check_pass(verifier, states, keys)]
     print("PASSED" if not problems else "\n".join([*problems, "FAILED"]))
@@ -241,6 +348,6 @@ def main(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", type=Path, required=True)
-    p.add_argument("--moe-backend", choices=("deep_gemm", "triton"), default="deep_gemm")
+    p.add_argument("--model", type=Path)
+    p.add_argument("--moe-backend", choices=("deep_gemm", "triton"), default="triton")
     sys.exit(main(p.parse_args()))
