@@ -64,8 +64,16 @@ decision record.
   tile's activations follow from the layer below, and would cover attention
   through the projection that feeds it.
 
-- [ ] **Name the GPU.** In confidential computing mode, a GPU's attestation
-  report could sign its ID. Which providers offer H100s in that mode?
+- [ ] **Name the GPU.** In confidential computing mode, a GPU signs attestation
+  reports with a key that NVIDIA certifies. If each certified GPU got its own
+  activations keys, a host couldn't make up GPUs. Which of a GPU's certificates
+  gives an ID that lasts through firmware updates?
+
+- [ ] **Can work be tied to the GPU that did it?** A signed ID isn't enough,
+  since a neighboring GPU can do the work under it, and a report signs none of
+  the GPU's multiplications. A trusted execution environment on the host, such
+  as Intel TDX, could vouch for the software that hands work to each GPU, and
+  telemetry could show a GPU that is idle while it earns credit.
 
 ## Coverage and models
 
