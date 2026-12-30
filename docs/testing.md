@@ -26,7 +26,8 @@ weights are small and random, except where the table says otherwise.
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
 | Coverage report | Work split by operation and reason, the output layer's by request, on made-up logs | `test_coverage` | CPU |
-| The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment, zeros in the rows that vLLM adds, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |
+| The GPU's committer | Passes copied out of a layer's buffers become a transcript that earns credit; repeats, unknown matrices and keys, and passes without room are left out; each key is committed on time, on a clock that the test moves | `test_committer` | CPU, with ordinary memory for the GPU's |
+| The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment and hands over after each pass, zeros in the rows that vLLM adds, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |
 
 [patches/README.md](../patches/README.md) says the same for each patch to
 upstream's plugin.
@@ -37,19 +38,22 @@ upstream's plugin.
   the verifier, and upstream's plugin of 2026-11-30. The final code has only
   met the CPU prover, and the plugin at the pinned commit hasn't run with the
   patches on any GPU.
-- **The kernel's part of patch `0009`, and the hooks of `0004`, `0011` and
-  `0012` into vLLM**, have no automated test. They need a GPU.
+- **The kernel's part of patch `0009`, and the hooks of `0004`, `0011`, `0012`
+  and `0013` into vLLM**, have no automated test. They need a GPU.
 - **The output layer on a GPU at this pin**: that its graphs record and replay,
   its hashes recompute, and how far sampling from its 8-bit product changes
   the tokens.
-- **The GPU's commitments** came from a script that is not in this repository.
+- **The committer beside a GPU**: how long the copies hold up the next pass,
+  and whether it commits and opens in time under load. The commitments of the
+  H100 sessions came from a script that is not in this repository.
 
 ## The next GPU session
 
 One session on the final code, on one H100 unless noted, should cover:
 
-1. **The whole protocol at the default settings.** The GPU commits under each
-   key and opens every pick. Every commitment is credited.
+1. **The whole protocol at the default settings.** `scripts/serve.sh` commits
+   under each key and opens every pick. Every commitment is credited, none is
+   later than 15 seconds, and `commitments.jsonl` shows no launch left out.
 2. **Keys that change while vLLM replays its graphs.** Upstream writes the
    current keys to the GPU before each forward pass. Every tile recomputes
    under the key that its commitment names.

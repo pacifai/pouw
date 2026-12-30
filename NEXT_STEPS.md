@@ -6,14 +6,13 @@ decision record.
 
 ## To finish v0.2.0
 
-- [ ] **Add the GPU's committer.** The GPU writes every tile's hash
-  (`patches/0009`), and a script outside this repository commits to them and
-  opens the picks. It has to read the buffers that each layer now keeps, speak
-  this version's calls, commit under every activations key in time, and leave
-  out repeated multiplications.
-
 - [ ] **Run the protocol on a GPU, on the final code.**
-  [docs/testing.md](docs/testing.md) lists what the session should cover.
+  [docs/testing.md](docs/testing.md) lists what the session should cover. The
+  committer has only met the CPU: what does copying a pass off the GPU cost,
+  how old is the key when a commitment goes out, and does opening the picks
+  keep up with a loaded server? On four cores without a GPU, opening the 4,414
+  picks of a fully loaded H100's five seconds takes about 30 seconds, by
+  arithmetic from single openings, most of it hashing the activations again.
 
 - [ ] **Measure the noise's cost at the new pin.** The README's figures are of
   upstream's plugin of 2026-11-30. It has since moved its kernels into vLLM's

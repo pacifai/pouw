@@ -14,9 +14,10 @@ test image, so CI fails if one doesn't apply.
 | `0010-set-dense-batch-sizes` | The smallest and the largest batch that run noisy, which upstream fixes at 2,048 and 4,096 rows | NOISY_MULTIPLY | `MINER_DENSE_MIN_ROWS`, `MINER_DENSE_MAX_ROWS` | `tests/test_plugin_patches.py` |
 | `0011-add-noise-to-output-layer` | The model's output layer runs noisy, in CUDA graphs of its own at 64 to 1,024 rows, since vLLM multiplies by it outside its graphs ([record 0013](../docs/decisions/0013-cover-the-output-layer.md)) | NOISY_MULTIPLY | `PEARL_NOISY_OUTPUT_LAYER=1` | `tests/test_plugin_patches.py`, with stand-ins for the graphs and for vLLM. It hasn't run on a GPU at this pin |
 | `0012-zero-padding-rows` | Zeros in the rows that vLLM adds to a batch to reach its graph's size, which hold what earlier steps left there | CHECK, line 7 | Always on, unless `VLLM_MOE_SKIP_PADDING=0` | `tests/test_plugin_patches.py`, with a stand-in for vLLM's mark on those rows. It hasn't run on a GPU |
+| `0013-feed-launches-to-a-committer` | After each forward pass and its sampling step, hands what every layer kept to the function that a setting names, which `src/pouw/gpu_feed.py` provides | COMMIT | `MINER_FEED_LAUNCHES=<module>:<function>` | `tests/test_plugin_patches.py`, with stand-ins for the layers. Its hook into vLLM needs a GPU and hasn't run |
 | `0014-keep-small-codes-small` | In a row that one very large activation dominates, the kernel no longer turns the row's smallest codes into its largest ones | NOISY_MULTIPLY | Always on | `tests/test_uneven_rows.py` carries out the changed instructions. The kernel hasn't run on a GPU with it |
 
-No patch builds on another. A patch that needs a GPU has to run there again
+`0013` builds on `0009`, and no other patch builds on another. A patch that needs a GPU has to run there again
 after any change to it or to the pin.
 
 ## What upstream does itself
@@ -47,10 +48,9 @@ values in leaves of 128, 256 or 512 bytes. The verifier takes any of them
 ([record 0007](../docs/decisions/0007-one-tile-format.md)).
 
 **What `0009` keeps.** One set of buffers for each dense layer, about 10 GB for
-Llama 3.1 8B at 8,192 rows. The next forward pass overwrites them, so a
-committer copies them in between. The output layer's are written later than the
-others', in the sampling step, so copy after `sample_tokens` returns. The keys
-they were computed under are those in the layer's `job_ctx`.
+Llama 3.1 8B at 8,192 rows. The next forward pass overwrites them, so `0013`
+hands them over in between: after `sample_tokens`, since the output layer's are
+written in the sampling step, and before the next keys are published.
 
 **The output layer.** `0011` carries over aimir's patch for the earlier
 plugin, `0011-prove-output-head` on the branch `codex/packed-qk-hopper`: its

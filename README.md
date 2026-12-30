@@ -75,8 +75,8 @@ checks it later ([record 0011](docs/decisions/0011-transcripts.md)).
 - **On a CPU:** the whole protocol, with a slow honest prover. The
   [tests](docs/testing.md) run every row of the table above against it.
 - **On a GPU:** patches to the plugin write every tile's hash, at small batch
-  sizes too. The script that commits to those hashes and opens the picks ran
-  for the results below and is not in this repository yet. The plugin has
+  sizes too, and a committer beside the server commits to them and opens the
+  picks. The results below come from an earlier version of both. The plugin has
   since moved to a newer upstream version, which hasn't run on a GPU here.
 
 ## Coverage and limits

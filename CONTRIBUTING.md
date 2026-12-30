@@ -11,7 +11,7 @@ The code follows the protocol's algorithms, and uses its words.
 |---|---|
 | 2 SETUP | `src/pouw/setup/`: `declared_weights.py`, the declared model's matrices as the GPU holds them; `settings.py`, the config file; `checkpoint_download.py` |
 | 3 ISSUE_KEYS | `src/pouw/beacon/`: `issuer.py`, fresh keys; `signatures.py`, the beacon's signatures; `service.py`, its calls |
-| 4 NOISY_MULTIPLY, 5 COMMIT, 6 OPEN | `src/pouw/prover.py`, an honest prover on the CPU. The GPU's part is upstream's plugin with `patches/` |
+| 4 NOISY_MULTIPLY, 5 COMMIT, 6 OPEN | `src/pouw/prover.py`, both kinds of prover's commitments and openings, and an honest prover on the CPU. A GPU multiplies in upstream's plugin with `patches/`; `gpu_feed.py` copies what it leaves into shared memory, and `committer.py`, a process of its own, commits to it in time |
 | 5 COMMIT, for both sides | `src/pouw/commitment.py`: claims, the commitment's digest, its picks, and the share of work they could miss; `tile_hashes.py`, the tree over the tiles' hashes |
 | 7 CHECK | `src/pouw/verifier/`: `check.py`, one method for each line; `key_source.py`, whether the verifier is online or reads signatures; `service.py`, its calls and log; `credit.py`, a log added up |
 | Transcripts | `src/pouw/transcript.py`, the file; `verifier/service.py` reads it |
@@ -36,6 +36,7 @@ in `verifier/check.py`.
 |---|---|
 | `verify` | Issue keys, and check commitments and openings as they arrive |
 | `prove` | Run the CPU prover on random activations |
+| `commit` | Commit to what a GPU computes. The server starts it |
 | `beacon` | Issue signed keys and timestamp commitments, with no verifier |
 | `check-transcripts` | Check transcripts, long after the prover wrote them |
 | `credit` | Add up the work that a verifier's log credits |
@@ -82,12 +83,14 @@ patches write no hashes. Copy the repository to the host and run:
 
 ```bash
 bash scripts/setup_pod.sh     # builds upstream with the patches, and downloads the model
-bash scripts/serve.sh         # a beacon, vLLM with noise, a benchmark, and the coverage
+bash scripts/serve.sh         # a beacon, vLLM with noise, a committer, a benchmark, and the coverage
 ```
 
 The first run on a host compiles kernels, so its time is not comparable with
-later runs. `serve.sh` doesn't commit to the tiles yet
-([NEXT_STEPS.md](NEXT_STEPS.md)).
+later runs. The committer hasn't run beside a GPU yet
+([NEXT_STEPS.md](NEXT_STEPS.md)). It holds what the GPU computes in host
+memory until the picks are opened, 14 GB for each second of full load by
+arithmetic, and leaves out what finds no room.
 
 ## Rules
 

@@ -7,14 +7,16 @@
 # with vLLM's benchmark, prints the coverage, and stops both. Logs go to
 # runs/<label>/.
 #
-# Nothing here commits to the tiles: the script that builds commitments from
-# the hashes the GPU writes is not in this repository yet (NEXT_STEPS.md).
+# A committer beside the server (src/pouw/committer.py) commits to every tile
+# and writes the commitments and openings to runs/<label>/transcript.jsonl.
 #
 # Usage:
 #   bash scripts/serve.sh
 #   NOISE=0 bash scripts/serve.sh               # the same fp8 weights without noise, to compare speed
 #   MIN_ROWS=2048 MAX_ROWS=4096 OUTPUT_LAYER=0 HASHES=0 bash scripts/serve.sh   # noise where upstream's plugin adds it by itself
 #   LOG_STEPS=0 bash scripts/serve.sh           # without the log that gives the coverage, for a timing run
+#   COMMIT=0 bash scripts/serve.sh              # without commitments
+#   MEMORY_GB=200 bash scripts/serve.sh         # more host memory for what the GPU computes until its picks are opened
 #   PROMPTS=400 INPUT_LEN=512 OUTPUT_LEN=512 RATE=3 bash scripts/serve.sh
 #   CONFIG=runs/my.toml bash scripts/serve.sh   # another config file than pouw.toml
 set -euo pipefail
@@ -25,6 +27,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${CONFIG:-$REPO/pouw.toml}"
 NOISE="${NOISE:-1}"
 HASHES="${HASHES:-$NOISE}"
+COMMIT="${COMMIT:-$HASHES}"
 OUTPUT_LAYER="${OUTPUT_LAYER:-1}"
 LOG_STEPS="${LOG_STEPS:-1}"
 # The plugin adds noise only inside vLLM's CUDA graphs. vLLM records none above 512 rows on an H100 unless told to.
@@ -55,6 +58,12 @@ pids+=($!)
 wait_for $! grep -q "^listening" "$OUT/beacon.log"
 
 [ "$LOG_STEPS" = 1 ] && export MINER_LOG_STEPS="$OUT/steps.jsonl"
+if [ "$COMMIT" = 1 ]; then
+  export MINER_FEED_LAUNCHES=pouw.gpu_feed:start POUW_COMMIT_MEMORY_GB="${MEMORY_GB:-100}"
+  POUW_COMMIT="$(printf '%q ' --weights "$MODEL"/*.safetensors --settings "$CONFIG" \
+    --transcript "$OUT/transcript.jsonl" --log "$OUT/commitments.jsonl")"
+  export POUW_COMMIT
+fi
 MINER_NO_MINING=$([ "$NOISE" = 1 ] && echo false || echo true) \
   MINER_DENSE_MIN_ROWS="${MIN_ROWS:-1}" MINER_DENSE_MAX_ROWS="${MAX_ROWS:-8192}" MINER_WRITE_TILE_HASHES="$HASHES" \
   PEARL_NOISY_OUTPUT_LAYER="$OUTPUT_LAYER" \
@@ -74,3 +83,9 @@ vllm bench serve --model "$MODEL" --port "$PORT" --dataset-name random --random-
 kill "${pids[1]}"
 wait "${pids[1]}" || true
 [ "$LOG_STEPS" = 0 ] || python -m pouw coverage "$OUT"
+if [ "$COMMIT" = 1 ]; then
+  echo "opening the last commitments' picks"
+  while pgrep -f -- "-m pouw commit --memory" >/dev/null; do sleep 1; done
+  echo "check them with: python -m pouw check-transcripts $OUT/transcript.jsonl --weights $MODEL/*.safetensors" \
+    "--settings $CONFIG --beacon-key $(sed -n 's/^public key: //p' "$OUT/beacon.log") --log $OUT/verdicts.jsonl"
+fi

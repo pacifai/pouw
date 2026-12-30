@@ -1,7 +1,8 @@
 # 0009: A hash of the commitment picks the tiles to open
 
 **Status:** accepted. The CPU prover does all of it. The GPU writes the
-hashes, and the script that commits to them is not in this repository yet.
+hashes, and `src/pouw/committer.py` commits to them, which hasn't run beside a
+GPU yet.
 
 ## Context
 

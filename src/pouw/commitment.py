@@ -22,7 +22,7 @@ from itertools import accumulate
 
 from blake3 import blake3
 
-from .upstream import GPU_TILE, HASH_BYTES, ActivationsKey, WeightsKey
+from .upstream import GPU_TILE, HASH_BYTES, ActivationsKey, OpenableProduct, WeightsKey
 
 SIZE_BYTES = 8
 PICK_BYTES = 16
@@ -66,6 +66,10 @@ class Claim:
         if not read.tiles:
             raise ValueError("a multiplication with no whole tile")
         return read
+
+    @classmethod
+    def of(cls, product: OpenableProduct) -> Claim:
+        return cls(*product.shape, product.a_roots, product.b_roots, product.weights_key)
 
     def to_dict(self) -> dict:
         return {

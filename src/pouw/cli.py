@@ -5,23 +5,30 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import mmap
 import signal
+import sys
 import threading
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
+from typing import TextIO
+
+import numpy as np
 
 from . import prover
 from .beacon.issuer import KeyIssuer
 from .beacon.service import BeaconService
 from .beacon.signatures import BeaconKey, BeaconPublicKey
 from .commitment import picks_for
+from .committer import Committer, KeyWatcher
 from .coverage import RunCoverage
 from .json_rpc import DEFAULT_SOCKET, Dispatch, RpcClient, start_server, stop_server
 from .setup import checkpoint_download
 from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
 from .setup.settings import MODEL_TABLE, OPENING_WINDOW_S, Settings
-from .upstream import GPU_TILE
+from .upstream import GET_KEYS, GPU_TILE
 from .verifier import credit
 from .verifier.check import Verifier
 from .verifier.key_source import IssuedKeys, KeySource, SignedKeys
@@ -57,9 +64,28 @@ def prove(args: argparse.Namespace) -> None:
     matrices, picks = [declared[name] for name in args.matrix], picks_for(settings.proven_share)
     client = RpcClient(args.socket, args.tcp)
     try:
-        prover.run(matrices, args.commitments, args.m, picks, client, _ready(args.transcript))
+        prover.run(matrices, args.commitments, args.m, picks, client, _recipient(args, client))
     finally:
         client.close()
+
+
+def commit(args: argparse.Namespace) -> None:
+    settings = Settings.load(args.settings)
+    if settings.tensor_parallel != 1:
+        raise SystemExit("commit takes one GPU for now, not a model split across several")
+    watcher = KeyWatcher(partial(RpcClient(args.socket, args.tcp).call, GET_KEYS))
+    watcher.ask()
+    threading.Thread(target=watcher.watch, daemon=True).start()
+    with _ready(args.log).open("a") if args.log else sys.stderr as log:
+        Committer(
+            np.frombuffer(mmap.mmap(args.memory, 0), np.uint8),
+            DeclaredWeights.from_safetensors(args.weights),
+            watcher,
+            _recipient(args, RpcClient(args.socket, args.tcp)),
+            settings,
+            release=partial(print, flush=True),
+            report=partial(_log_line, log),
+        ).run(sys.stdin)
 
 
 def check_transcripts(args: argparse.Namespace) -> None:
@@ -103,6 +129,18 @@ def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifie
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     picks = picks_for(settings.proven_share)
     return Verifier(keys, weights, picks, settings.max_key_age_s, settings.wrong_tile_voids)
+
+
+def _log_line(file: TextIO, line: dict) -> None:
+    file.write(json.dumps(line) + "\n")
+    file.flush()
+
+
+def _recipient(args: argparse.Namespace, client: RpcClient) -> prover.LiveVerifier | prover.Transcript:
+    """Where the prover's commitments go. Openings take a connection of their own."""
+    if args.transcript:
+        return prover.Transcript(client, _ready(args.transcript))
+    return prover.LiveVerifier(client, RpcClient(args.socket, args.tcp))
 
 
 def _refuse_remote(args: argparse.Namespace) -> None:
@@ -152,6 +190,12 @@ def _add_allow_remote(p: argparse.ArgumentParser) -> None:
     p.add_argument("--allow-remote", action="store_true", help="let --tcp listen on an address other hosts can reach")
 
 
+def _add_transcript(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--transcript", type=Path, help="append to this file instead, with a beacon at the socket and no verifier"
+    )
+
+
 def _add_settings(p: argparse.ArgumentParser) -> None:
     p.add_argument("--settings", type=Path, help="config file, as pouw.toml")
 
@@ -186,10 +230,17 @@ def parser() -> argparse.ArgumentParser:
     _add_address(c)
     c.add_argument("--m", type=int, default=128, help="rows of activations")
     c.add_argument("--commitments", type=int, default=3, help="commitments to make")
-    c.add_argument(
-        "--transcript", type=Path, help="append to this file instead, with a beacon at the socket and no verifier"
-    )
+    _add_transcript(c)
     _add_settings(c)
+
+    c = commands.add_parser("commit", help="commit to what a GPU computes; pouw.gpu_feed starts it inside the server")
+    c.set_defaults(run=commit)
+    c.add_argument("--memory", type=int, required=True, help="file descriptor of the memory shared with the server")
+    _add_weights(c)
+    _add_address(c)
+    _add_transcript(c)
+    _add_settings(c)
+    c.add_argument("--log", type=Path, help="append one JSON line for each key's commitments, and for their openings")
 
     c = commands.add_parser("check-transcripts", help="check transcripts, long after the prover wrote them")
     c.set_defaults(run=check_transcripts)
