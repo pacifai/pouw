@@ -344,6 +344,7 @@ def main(args):
         gpu_memory_utilization=0.85,
         enable_prefix_caching=False,
         compilation_config={"cudagraph_capture_sizes": SIZES, "max_cudagraph_capture_size": SIZES[-1]},
+        **({"attention_backend": args.attention_backend} if args.attention_backend else {}),
     )
     # Passes before this are vLLM's warm-up, partly outside its graphs.
     ready = time.time()
@@ -488,6 +489,9 @@ if __name__ == "__main__":
     p.add_argument("--model", type=Path)
     p.add_argument("--out", type=Path)
     p.add_argument("--tiles", action="store_true", help="check the tiles of noisy too, without the output layer")
+    p.add_argument(
+        "--attention-backend", help="such as FLASH_ATTN on a B300 without nvcc, where vLLM's choice needs it"
+    )
     p.add_argument("--summary", type=Path)
     args = p.parse_args()
     if args.summary:
