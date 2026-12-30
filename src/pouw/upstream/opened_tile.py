@@ -8,12 +8,13 @@ sides' noise and recomputes the tile's hash, bit for bit as the GPU does.
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import accumulate, chain
 from typing import Callable, TypeVar
 
-from miner_base.block_submission import OpenedBlockInfo, PrebuiltCommitment, create_proof
-from miner_base.commitment import commit_planes
+from miner_base.block_submission import MoEBlockInfo, OpenedBlockInfo, PrebuiltCommitment, create_proof
+from miner_base.commitment import commit_planes, commit_routing
 from miner_base.protocol import Device as ProverDevice
 from miner_base.protocol import MiningConfiguration, commitment_keys
 from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hash_v4
@@ -24,6 +25,8 @@ from .weight_tree import OpenedPlane, WeightTree
 
 T = TypeVar("T")
 LENGTH_BYTES = 8
+# A row number in a routing table.
+ROW_BYTES = 4
 # The leaf sizes of upstream's Merkle trees, in bytes, by the name an opened tile gives them.
 LEAF_SIZES = {str(getattr(HashId, f"Blake3Chunk{size}")): size for size in (128, 256, 512, 1024)}
 
@@ -77,6 +80,30 @@ GPU_FORMAT = TileFormat(
     activations_leaf=1024,
 )
 GPU_TILE = GPU_FORMAT.tile
+# What it computes for the experts of a mixture-of-experts layer, which it adds noise to on a B200 alone.
+EXPERT_FORMAT = replace(GPU_FORMAT, gpu_type=GpuType.B200)
+
+
+@dataclass(frozen=True)
+class Routing:
+    """Which rows of A went to which expert, as the prover commits to it.
+
+    The table lists the rows of the first expert, then those of the second, and
+    so on. An expert's tiles take four rows that follow each other in the table.
+    """
+
+    # The table's length through each expert.
+    offsets: tuple[int, ...]
+    # The table's Merkle root under the activations key.
+    root: bytes
+
+    @property
+    def experts(self) -> int:
+        return len(self.offsets)
+
+    def entries(self, expert: int) -> range:
+        """Where in the table an expert's rows are."""
+        return range(self.offsets[expert - 1] if expert else 0, self.offsets[expert])
 
 
 @dataclass(frozen=True)
@@ -149,8 +176,22 @@ class OpenedTile:
         return WeightsKey(bytes(self.plain.ancestor_header.to_bytes()))
 
     @property
-    def is_moe(self) -> bool:
-        return self.plain.moe is not None
+    def routing(self) -> Routing | None:
+        """The routing that an expert's tile was opened with, as the prover wrote it, or None for a dense one."""
+        witness = self.plain.moe_witness
+        return None if witness is None else Routing(tuple(witness.offsets), bytes(witness.routing.root))
+
+    def rows_of_a(self, first: int, count: int) -> list[int]:
+        """The rows of A that a tile takes from the row `first`, or for an expert's tile, from that entry of the table.
+
+        Recomputing the hash checks the table's entries against its root.
+        Raises ValueError if the opening doesn't show them.
+        """
+        witness = self.plain.moe_witness
+        if witness is None:
+            return list(range(first, first + count))
+        entries = bytes(witness.routing.extract_bytes(first * ROW_BYTES, count * ROW_BYTES))
+        return [int.from_bytes(entries[at : at + ROW_BYTES], "little") for at in range(0, len(entries), ROW_BYTES)]
 
     @property
     def format(self) -> TileFormat:
@@ -193,7 +234,9 @@ def _guarded(fn: Callable[..., T], *args: object) -> T:
 class NoisyProduct:
     """NOISY_MULTIPLY on the CPU: a multiplication A·Bᵀ under the beacon's keys, tile by tile.
 
-    The weights are keyed by weights_keys[key_age], newest first.
+    The weights are keyed by weights_keys[key_age], newest first. For the
+    stacked experts of a layer, routing lists the rows of A that each expert
+    takes, in ascending order.
     """
 
     def __init__(
@@ -201,9 +244,11 @@ class NoisyProduct:
         keys: Keys,
         A: QuantizedMatrix,
         B: QuantizedMatrix,
-        format: TileFormat = GPU_FORMAT,
+        format: TileFormat | None = None,
         key_age: int = 0,
+        routing: list[list[int]] | None = None,
     ):
+        format = format or (GPU_FORMAT if routing is None else EXPERT_FORMAT)
         self.activations_key = keys.activations_key
         self.weights_key = keys.weights_keys[key_age]
         self.newer_keys = keys.weights_keys[:key_age]
@@ -218,10 +263,16 @@ class NoisyProduct:
             tile_cols=format.tile.cols,
             chunk_size=format.weights_leaf,
             a_chunk_size=format.activations_leaf,
+            experts=len(routing or ()),
         )
         key_a, key_b = commitment_keys(self.activations_key.raw, self.weights_key.raw)
         self._a_tree = PrebuiltCommitment(commit_planes(self._a, key_a, self._config.a_hash_id), key_a)
         self._b_tree = PrebuiltCommitment(commit_planes(self._b, key_b, self._config.b_hash_id), key_b)
+        self.routing, self._table = None, ()
+        if routing is not None:
+            self._table = tuple(chain.from_iterable(routing))
+            root = commit_routing(self._table, key_a, self._config.a_hash_id).root
+            self.routing = Routing(tuple(accumulate(map(len, routing))), bytes(root))
 
     @property
     def a_roots(self) -> tuple[bytes, bytes]:
@@ -232,9 +283,15 @@ class NoisyProduct:
         return tuple(bytes(plane.digest) for plane in self._b_tree.commitment.parts)
 
     def open(self, row: int, col: int) -> OpenedTile:
-        """The tile whose first rows of A and of B are row and col."""
+        """The tile whose first rows of A and of B are row and col. With a routing, row is an entry of its table."""
+        rows, expert = range(row, row + self.tile.rows), None
+        if self.routing is not None:
+            w = col // (self.shape[1] // self.routing.experts)
+            start = self.routing.entries(w).start
+            expert = MoEBlockInfo(w, tuple(entry - start for entry in rows), self._table, self.routing.offsets)
+            rows = self._table[rows.start : rows.stop]
         opened = OpenedBlockInfo(
-            a_row_indices=tuple(range(row, row + self.tile.rows)),
+            a_row_indices=tuple(rows),
             b_column_indices=tuple(range(col, col + self.tile.cols)),
             a_codes=self._a[0],
             a_scales=self._a[1],
@@ -243,6 +300,7 @@ class NoisyProduct:
             mining_config=self._config,
             b_commitment=self._b_tree,
             a_commitment=self._a_tree,
+            moe=expert,
         )
         newer = [key.raw for key in self.newer_keys]
         return OpenedTile(create_proof(opened, self.activations_key.upstream(), self.weights_key.raw, newer))

@@ -12,7 +12,7 @@ from functools import partial
 from ..commitment import Claim, Commitment, unproven_share
 from ..merkle_tree import MerkleTree
 from ..setup.declared_weights import DeclaredWeights
-from ..upstream import GPU_FORMAT, GPU_TILE, ActivationsKey, Keys, OpenedTile
+from ..upstream import EXPERT_FORMAT, GPU_FORMAT, GPU_TILE, ActivationsKey, Keys, OpenedTile
 from .key_source import KeySource
 
 # Bound what a flood of commitments, which cost their sender nothing, can make the verifier keep.
@@ -157,6 +157,8 @@ class Verifier:
         name = self.weights.match(claim.weights_key, (claim.n, claim.k), claim.b_roots)
         if name is None:
             raise Rejection(Check.DECLARED_WEIGHTS, f"no declared {claim.n} x {claim.k} matrix has these Merkle roots")
+        if (stacked := self.weights.matrices[name].experts) != claim.experts:
+            raise Rejection(Check.DECLARED_WEIGHTS, f"{name} stacks {stacked} experts, not {claim.experts}")
         return name
 
     def _accept_new_work(self, name: str, accepted: AcceptedCommitment) -> None:
@@ -207,23 +209,23 @@ class Verifier:
 
     def _read_opened_tile(self, encoded: object, claim: Claim, matrix: str, row: int, col: int) -> OpenedTile:
         """The opened tile, with the declared matrix's rows of B, once it is the claim's tile in the GPU's format."""
-        rows, cols = range(row, row + GPU_TILE.rows), range(col, col + GPU_TILE.cols)
+        cols = range(col, col + GPU_TILE.cols)
         try:
             opened = OpenedTile.decode(encoded, partial(self.weights.tree, claim.weights_key, matrix), cols)
+            rows = opened.rows_of_a(row, GPU_TILE.rows)
         except ValueError as e:
             raise Rejection(Check.MALFORMED, f"malformed opened tile: {e}") from e
-        if opened.is_moe:
-            raise Rejection(Check.TILE_HASH, "mixture-of-experts tiles are not supported")
         # Upstream's library follows the format that the prover wrote, so the verifier fixes it.
-        if differences := opened.format.differences(GPU_FORMAT):
+        if differences := opened.format.differences(EXPERT_FORMAT if claim.routing else GPU_FORMAT):
             raise Rejection(Check.TILE_HASH, f"format differs from the GPU's: {', '.join(differences)}")
-        shown = opened.shape, opened.rows, opened.a_roots, opened.b_roots, opened.weights_key
+        shown = opened.shape, opened.rows, opened.a_roots, opened.b_roots, opened.weights_key, opened.routing
         if shown != (
             (claim.m, claim.n, claim.k),
-            (list(rows), list(cols)),
+            (rows, list(cols)),
             claim.a_roots,
             claim.b_roots,
             claim.weights_key,
+            claim.routing,
         ):
             raise Rejection(Check.PICKED_TILE, "the opening shows another tile than the one picked")
         return opened

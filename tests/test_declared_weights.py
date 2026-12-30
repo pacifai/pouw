@@ -5,6 +5,7 @@ import time
 import numpy as np
 import pytest
 import torch
+from helpers import EXPERTS_GATE_UP, expert_weights
 from safetensors.torch import save_file
 
 from pouw.setup import declared_weights
@@ -138,3 +139,26 @@ def test_matrix_that_does_not_split_evenly_is_refused():
     odd = {"model.layers.0.self_attn.o_proj.weight": np.zeros((8, 24), dtype=np.float32)}
     with pytest.raises(ValueError, match="doesn't split 2 ways along its inputs"):
         DeclaredWeights.quantize(odd, tensor_parallel=2)
+
+
+def test_experts_are_stacked_in_the_order_the_plugin_hashes_them():
+    # Twelve experts, so that the names' order isn't the experts' order.
+    tensors = dict(sorted(expert_weights(12, rows=48).items()))
+    declared = DeclaredWeights.quantize(tensors)
+    assert list(declared.matrices) == [EXPERTS_GATE_UP]
+    stacked = declared.matrices[EXPERTS_GATE_UP]
+    assert stacked.shape == (12 * 96, 1024) and stacked.experts == 12
+    # Sixteen gate rows, the matching sixteen up rows, then the next of each.
+    for expert, row, part, part_row in [(0, 0, "gate", 0), (2, 17, "up", 1), (10, 47, "gate", 31), (11, 95, "up", 47)]:
+        whole = QuantizedMatrix.quantize(tensors[f"model.layers.0.mlp.experts.{expert}.{part}_proj.weight"])
+        assert np.array_equal(stacked.codes[expert * 96 + row], whole.codes[part_row])
+        assert np.array_equal(stacked.scales[expert * 96 + row], whole.scales[part_row])
+
+
+def test_layer_that_lacks_a_part_of_an_expert_is_refused():
+    tensors = expert_weights(3)
+    del tensors["model.layers.0.mlp.experts.1.up_proj.weight"]
+    with pytest.raises(ValueError, match="lacks a part of an expert"):
+        DeclaredWeights.quantize(tensors)
+    with pytest.raises(ValueError, match="not a multiple of 16"):
+        DeclaredWeights.quantize(expert_weights(2, rows=40))

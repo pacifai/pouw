@@ -20,6 +20,7 @@ weights are small and random, except where the table says otherwise.
 | CHECK 3: new work | A repeat alone, beside new work, within one commitment, across transcripts | `test_check`, `test_transcript` | CPU |
 | CHECK 4 to 6: picks, hashes, paths | Made-up and uncommitted hashes, tiles not picked or opened twice, another GPU's format, every leaf size of the activations, changed activations, false tiles that the picks miss | `test_check` | CPU |
 | CHECK 7: filter | Easy tiles, rows with too little noise, padding, a batch of padding alone | `test_check` | CPU |
+| Mixture-of-experts tiles | Honest credit, another expert's tile, another or a changed routing, a row listed twice, experts claimed as dense and the reverse | `test_experts`, `test_commitment`, `test_declared_weights` | CPU |
 | CHECK 8: credit | The proven share when every pick is opened, nothing when one is missing, less for filtered tiles | `test_check`, `test_commitment` | CPU |
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
@@ -35,6 +36,8 @@ upstream's plugin.
   the verifier, and upstream's plugin of 2026-11-30. The final code has only
   met the CPU prover, and the plugin at the pinned commit hasn't run with the
   patches on any GPU.
+- **An expert's tile from a GPU.** Upstream's kernels for a B200 don't write
+  tile hashes yet, so only the CPU prover has made such tiles.
 - **The kernel's part of patch `0009`, and the hook of `0004` into vLLM**, have
   no automated test. They need a GPU.
 - **The GPU's commitments** came from a script that is not in this repository.

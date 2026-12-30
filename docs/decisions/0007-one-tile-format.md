@@ -13,7 +13,8 @@ Merkle leaves. The prover writes all of it, and upstream's library follows.
 
 - The verifier accepts one format: an H100, tiles of 4 rows of `A` by 64 rows
   of `B`, noise of rank 32, and 1,024-byte leaves for `B`. It refuses any
-  other, and every mixture-of-experts tile, before it recomputes anything.
+  other before it recomputes anything. [0014](0014-expert-tiles.md) adds the
+  format of mixture-of-experts tiles.
 - The leaves of `A` can be 128, 256, 512 or 1,024 bytes. The plugin picks the
   size by the size of the batch, to hash small batches faster. The noise
   depends on the root, so the same activations in another leaf size are
@@ -24,8 +25,8 @@ Merkle leaves. The prover writes all of it, and upstream's library follows.
 ## Evidence
 
 - `tests/test_check.py`, under lines 5 and 6: a B200's tile, another noise
-  rank, leaf size of `B` or tile size, and a mixture-of-experts tile are
-  refused. Each leaf size of `A` earns the same credit, and an opening that
+  rank, leaf size of `B` or tile size, and an expert's tile in place of a
+  dense one are refused. Each leaf size of `A` earns the same credit, and an opening that
   names another than its tree has is refused.
 - `tests/test_quantized_matrix.py`: roots, trees and opened rows equal
   upstream's, for shapes that end inside a leaf and shapes that don't.

@@ -22,6 +22,9 @@ FUSED = {
     "self_attn.qkv_proj": ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
     "mlp.gate_up_proj": ["mlp.gate_proj", "mlp.up_proj"],
 }
+# The part of a mixture-of-experts layer that the plugin adds noise to, and the matrix that it stacks its parts into.
+EXPERT_PART = re.compile(r"^(model\.layers\.\d+\.mlp\.experts)\.(\d+)\.(gate_proj|up_proj)\.weight$")
+STACKED_EXPERTS = "gate_up_proj"
 # Projections vLLM splits along their inputs across tensor-parallel GPUs. It splits the others along their outputs.
 SPLIT_ALONG_INPUTS = ("self_attn.o_proj", "mlp.down_proj")
 # Openings come for ten minutes after their commitment, and two more weights keys are issued meanwhile.
@@ -131,6 +134,24 @@ class DeclaredWeights:
                 names = [f"{layer}.{p}.weight" for p in parts]
                 if all(n in matrices for n in names):
                     matrices[f"{layer}.{fused}.weight"] = QuantizedMatrix.stack([matrices.pop(n) for n in names])
+        return cls.stack_experts(matrices)
+
+    @staticmethod
+    def stack_experts(matrices: dict[str, QuantizedMatrix]) -> dict[str, QuantizedMatrix]:
+        """Replace the gate and up matrices of each layer's experts with the stack that the plugin multiplies by.
+
+        Raises ValueError for a layer that lacks a part of an expert.
+        """
+        parts: dict[str, dict[tuple[int, str], str]] = {}
+        for name in matrices:
+            if part := EXPERT_PART.match(name):
+                parts.setdefault(part[1], {})[int(part[2]), part[3]] = name
+        for layer, names in parts.items():
+            experts = range(len(names) // 2)
+            if set(names) != {(expert, part) for expert in experts for part in ("gate_proj", "up_proj")}:
+                raise ValueError(f"{layer} lacks a part of an expert")
+            pairs = [tuple(matrices.pop(names[e, part]) for part in ("gate_proj", "up_proj")) for e in experts]
+            matrices[f"{layer}.{STACKED_EXPERTS}.weight"] = QuantizedMatrix.stack_experts(pairs)
         return matrices
 
     def match(self, key: WeightsKey, shape: tuple[int, int], roots: tuple[bytes, bytes]) -> str | None:

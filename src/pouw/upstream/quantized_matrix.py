@@ -18,6 +18,8 @@ from .keys import WeightsKey
 
 # The leaf size of the Merkle trees over a declared matrix. A keyed BLAKE3 hash is itself such a tree.
 LEAF_BYTES = 1024
+# The plugin holds an expert's gate and up matrices as this many rows of the one, then of the other, and so on.
+EXPERT_INTERLEAVE = 16
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,8 @@ class QuantizedMatrix:
     codes: np.ndarray
     # (rows, k / 8) bf16, held as uint16 because NumPy has no bf16.
     scales: np.ndarray
+    # The experts whose matrices are stacked here, with as many rows each. 0 for a dense matrix.
+    experts: int = 0
 
     @classmethod
     def quantize(cls, matrix: np.ndarray | torch.Tensor) -> QuantizedMatrix:
@@ -37,6 +41,20 @@ class QuantizedMatrix:
     def stack(cls, parts: list[QuantizedMatrix]) -> QuantizedMatrix:
         """The parts' rows stacked into one matrix. Each row is quantized on its own."""
         return cls(np.concatenate([p.codes for p in parts]), np.concatenate([p.scales for p in parts]))
+
+    @classmethod
+    def stack_experts(cls, experts: list[tuple[QuantizedMatrix, QuantizedMatrix]]) -> QuantizedMatrix:
+        """The gate and up matrices of a layer's experts, in the order in which the plugin holds and hashes the rows."""
+        rows, _ = experts[0][0].shape
+        if rows % EXPERT_INTERLEAVE:
+            raise ValueError(f"an expert's {rows} gate rows are not a multiple of {EXPERT_INTERLEAVE}")
+        blocks = [slice(start, start + EXPERT_INTERLEAVE) for start in range(0, rows, EXPERT_INTERLEAVE)]
+        parts = [part for expert in experts for block in blocks for part in ((m, block) for m in expert)]
+        return cls(
+            np.concatenate([m.codes[block] for m, block in parts]),
+            np.concatenate([m.scales[block] for m, block in parts]),
+            len(experts),
+        )
 
     def shard(self, index: int, count: int, along_inputs: bool) -> QuantizedMatrix:
         """The part one of `count` tensor-parallel GPUs holds: an equal slice of the inputs, or of the outputs.

@@ -88,7 +88,7 @@ noise and earn no credit:
 - The output layer (`lm_head`), which vLLM builds as an embedding layer.
 - Attention, which multiplies activations by each other and uses no weights.
 - Mixture-of-experts layers. Upstream's plugin adds noise to part of them on
-  newer GPUs, and pouw doesn't verify it.
+  newer GPUs. The verifier checks such tiles, and no GPU commits to them yet.
 - Batches outside the plugin's limits, 2,048 to 4,096 rows by default. A patch
   sets them, down to 4 rows, because a tile takes 4.
 - Forward passes that vLLM runs outside its CUDA graphs. It records graphs for

@@ -7,7 +7,7 @@ from helpers import PICKS, K, M
 
 from pouw.commitment import GRINDING_BITS, Claim, Commitment, picks_for, unproven_share
 from pouw.setup.settings import MAX_PROVEN_SHARE, Settings
-from pouw.upstream import GPU_TILE, ActivationsKey, WeightsKey
+from pouw.upstream import GPU_TILE, ActivationsKey, Routing, WeightsKey
 
 KEY, ROOTS = WeightsKey(bytes(WeightsKey.BYTES)), (bytes(32), bytes(32))
 
@@ -60,8 +60,43 @@ def test_tiles_cover_each_whole_block_of_the_product_once():
     assert claim.work == 64 * 192 * K
 
 
+def test_tiles_of_experts_cover_each_whole_block_of_every_expert_s_rows_once():
+    # Four experts of 200 rows of B each, which 9, 0, 3 and 12 rows of A went to.
+    claim = replace(_claim(16, 800, K), routing=Routing((9, 9, 12, 24), bytes(32)))
+    corners = [claim.corner(tile) for tile in range(claim.tiles)]
+    first = [(entry, col) for entry in (0, 4) for col in (0, 64, 128)]
+    last = [(entry, col) for entry in (12, 16, 20) for col in (600, 664, 728)]
+    assert corners == first + last
+    assert claim.work == 5 * 192 * GPU_TILE.rows * K
+
+
+def test_the_routing_is_part_of_the_claim():
+    claim = replace(_claim(M, 256, K), routing=Routing((32, 64), bytes(32)))
+    others = [
+        _claim(M, 256, K),
+        replace(claim, routing=Routing((32, 60), bytes(32))),
+        replace(claim, routing=Routing((32, 64), b"\1" + bytes(31))),
+    ]
+    assert len({_commitment(c).digest for c in (claim, *others)} | {c.digest for c in (claim, *others)}) == 8
+
+
+def test_malformed_routing_is_refused():
+    claim = replace(_claim(M, 256, K), routing=Routing((32, 64), bytes(32))).to_dict()
+    assert Claim.read(claim).experts == 2
+    root = bytes(32).hex()
+    for offsets in ([], [32, 16], [-4, 32], [M + 1, M + 1], [32, 64, 96], [32, 64.0], [True, 64], ["a", "b"], 7, None):
+        with pytest.raises((ValueError, TypeError)):
+            Claim.read({**claim, "routing": {"offsets": offsets, "root": root}})
+    for routing in ({}, 7, [], {"offsets": [32, 64]}, {"offsets": [32, 64], "root": "00"}):
+        with pytest.raises((ValueError, TypeError, KeyError)):
+            Claim.read({**claim, "routing": routing})
+    with pytest.raises(ValueError, match="no whole tile"):
+        Claim.read({**claim, "routing": {"offsets": [3, 6], "root": root}})
+
+
 def test_a_commitment_reads_back_as_written():
-    commitment = _commitment(_claim(M, 256, K), _claim(M, 512, 2 * K))
+    expert = replace(_claim(M, 256, K), routing=Routing((32, 64), bytes(32)))
+    commitment = _commitment(_claim(M, 256, K), _claim(M, 512, 2 * K), expert)
     assert Commitment.read(commitment.activations_key, commitment.to_dict()) == commitment
 
 

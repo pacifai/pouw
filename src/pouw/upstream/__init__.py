@@ -9,11 +9,22 @@ keys, quantized matrices, and opened tiles.
 """
 
 from .keys import GET_KEYS, LISTED_WEIGHTS_KEYS, ActivationsKey, Keys, RandomBytes, WeightsKey
-from .opened_tile import GPU_FORMAT, GPU_TILE, GpuType, NoisyProduct, OpenedTile, TileFormat, TileShape
+from .opened_tile import (
+    EXPERT_FORMAT,
+    GPU_FORMAT,
+    GPU_TILE,
+    GpuType,
+    NoisyProduct,
+    OpenedTile,
+    Routing,
+    TileFormat,
+    TileShape,
+)
 from .quantized_matrix import QuantizedMatrix
 from .weight_tree import WeightTree
 
 __all__ = [
+    "EXPERT_FORMAT",
     "GET_KEYS",
     "GPU_FORMAT",
     "GPU_TILE",
@@ -25,6 +36,7 @@ __all__ = [
     "OpenedTile",
     "QuantizedMatrix",
     "RandomBytes",
+    "Routing",
     "TileFormat",
     "TileShape",
     "WeightTree",

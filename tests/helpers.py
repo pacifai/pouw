@@ -14,6 +14,7 @@ K, M, N = 1024, 64, 256
 TILES = (M // GPU_TILE.rows) * (N // GPU_TILE.cols)
 O_PROJ = "model.layers.0.self_attn.o_proj.weight"
 GATE_UP = "model.layers.0.mlp.gate_up_proj.weight"
+EXPERTS_GATE_UP = "model.layers.0.mlp.experts.gate_up_proj.weight"
 # Few enough that a commitment to one multiplication opens about a quarter of its tiles.
 PICKS = 20
 W_INTERVAL_S, MAX_KEY_AGE_S, OPENING_WINDOW_S = 300, 60, 180
@@ -21,6 +22,19 @@ W_INTERVAL_S, MAX_KEY_AGE_S, OPENING_WINDOW_S = 300, 60, 180
 
 def random_weights(shape=(N, K), seed=1):
     return np.random.default_rng(seed).standard_normal(shape, dtype=np.float32) * 0.02
+
+
+def expert_weights(experts, rows=64):
+    """The gate and up matrices of a layer's experts, named as in a checkpoint. Each has `rows` rows."""
+    names = [f"model.layers.0.mlp.experts.{e}.{part}_proj.weight" for e in range(experts) for part in ("gate", "up")]
+    return {name: random_weights((rows, K), 100 + i) for i, name in enumerate(names)}
+
+
+def random_routing(experts, m=M, top_k=2, seed=5):
+    """The rows of A that each expert takes when every row goes to top_k experts."""
+    rng = np.random.default_rng(seed)
+    chosen = [set(rng.choice(experts, top_k, replace=False).tolist()) for _ in range(m)]
+    return [[row for row in range(m) if expert in chosen[row]] for expert in range(experts)]
 
 
 def new_issuer():

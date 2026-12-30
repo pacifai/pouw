@@ -42,7 +42,7 @@ class Prover:
         A multiplication that repeats an earlier one is left out, since a commitment claims each once.
         """
         product = NoisyProduct(self.keys, A, B, **options)
-        claim = Claim(*product.shape, product.a_roots, product.b_roots, product.weights_key)
+        claim = Claim(*product.shape, product.a_roots, product.b_roots, product.weights_key, product.routing)
         if claim in self.products:
             return
         self.products[claim] = product

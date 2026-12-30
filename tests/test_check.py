@@ -324,14 +324,14 @@ def test_activations_leaf_size_that_the_tree_does_not_have_is_refused(verifier, 
     assert refused.check == Check.TILE_HASH and refused.reason.startswith("the tile doesn't recompute")
 
 
-def test_mixture_of_experts_tile_is_refused(verifier, honest):
+def test_expert_tile_opened_for_a_dense_one_is_refused(verifier, honest):
     verifier.commit(honest.commit())
     opening, leaf = honest.openings()[0], HashId.Blake3Chunk1024
     claim, *corner = honest.commitment.tile(opening["tile"])
     witness = MoeWitness(0, [M], bytes(32), MerkleProof([bytes(1024)], [0], bytes(32), [], 1))
     moe = _rebuilt(honest.products[claim].open(*corner), moe=MoeParams(1, leaf, leaf), moe_witness=witness)
     refused = verifier.open({**opening, "opened_tile": moe.encode()})
-    assert refused.reason == "mixture-of-experts tiles are not supported"
+    assert refused.reason == "the opening shows another tile than the one picked"
 
 
 def test_changed_activation_is_refused(verifier, honest):
