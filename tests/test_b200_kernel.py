@@ -1,4 +1,4 @@
-"""Patch 0014, as far as a machine without a GPU can run it: the B200's kernel for dense layers.
+"""Patch 0015, as far as a machine without a GPU can run it: the B200's kernel for dense layers.
 
 Stand-ins replace the compiler of the kernels, so the changed function runs as
 ordinary Python, once for each thread of each block. What it computes needs a GPU.

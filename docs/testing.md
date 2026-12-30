@@ -42,7 +42,7 @@ upstream's plugin.
   patches on any GPU.
 - **The kernel's part of patch `0009`, and the hooks of `0004`, `0011`, `0012`
   and `0013` into vLLM**, have no automated test. They need a GPU.
-- **A B200 or a B300.** Patch `0014` has run on neither, so no tile that such a
+- **A B200 or a B300.** Patch `0015` has run on neither, so no tile that such a
   GPU hashed has met the verifier.
 - **The output layer on a GPU at this pin**: that its graphs record and replay,
   its hashes recompute, and how far sampling from its 8-bit product changes
