@@ -28,7 +28,7 @@ from .setup import checkpoint_download
 from .setup.checkpoint_download import Checkpoint
 from .setup.declared_weights import DeclaredWeights
 from .setup.settings import MODEL_TABLE, OPENING_WINDOW_S, Settings
-from .upstream import GET_KEYS, GPU_TILE
+from .upstream import GET_KEYS, GPU_TILE, gpu_format
 from .verifier import credit
 from .verifier.check import Verifier
 from .verifier.key_source import IssuedKeys, KeySource, SignedKeys
@@ -64,7 +64,9 @@ def prove(args: argparse.Namespace) -> None:
     matrices, picks = [declared[name] for name in args.matrix], picks_for(settings.proven_share)
     client = RpcClient(args.socket, args.tcp)
     try:
-        prover.run(matrices, args.commitments, args.m, picks, client, _recipient(args, client))
+        prover.run(
+            matrices, args.commitments, args.m, picks, client, _recipient(args, client), gpu_format(settings.gpu_type)
+        )
     finally:
         client.close()
 
@@ -128,7 +130,7 @@ def _verifier(keys: KeySource, paths: list[Path], settings: Settings) -> Verifie
     if not weights.matrices:
         raise SystemExit("the --weights files hold no transformer layer matrices to declare")
     picks = picks_for(settings.proven_share)
-    return Verifier(keys, weights, picks, settings.max_key_age_s, settings.wrong_tile_voids)
+    return Verifier(keys, weights, picks, settings.max_key_age_s, settings.wrong_tile_voids, settings.gpu_type)
 
 
 def _log_line(file: TextIO, line: dict) -> None:

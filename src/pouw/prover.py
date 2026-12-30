@@ -20,7 +20,7 @@ from .commitment import Claim, Commitment
 from .json_rpc import RpcClient
 from .tile_hashes import TileHashes
 from .transcript import COMMIT, OPEN, TIMESTAMP, append
-from .upstream import GET_KEYS, HASH_BYTES, Keys, NoisyProduct, OpenableProduct, QuantizedMatrix
+from .upstream import GET_KEYS, GPU_FORMAT, HASH_BYTES, Keys, NoisyProduct, OpenableProduct, QuantizedMatrix, TileFormat
 
 # Stands for the hash of a tile that the filter ignores, which upstream's library doesn't give. A GPU hashes every
 # tile, and the verifier takes any hash for one that it filters.
@@ -140,11 +140,12 @@ def run(
     picks: int,
     client: RpcClient,
     recipient: LiveVerifier | Transcript,
+    format: TileFormat = GPU_FORMAT,
 ) -> None:
     """Multiplies random activations by each matrix, commits, and opens the picks, as often as asked."""
     for _ in range(commitments):
         prover = Prover(client.call(GET_KEYS), picks)
         for B in matrices:
-            prover.multiply(random_activations(m, B.shape[1]), B)
+            prover.multiply(random_activations(m, B.shape[1]), B, format=format)
         committed = recipient.commit(prover)
         print(json.dumps({"tiles": prover.commitment.tiles, **committed, **recipient.open(prover)}))

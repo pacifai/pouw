@@ -1,0 +1,99 @@
+diff --git a/miner/pearl-gemm/src/pearl_gemm/autotune.py b/miner/pearl-gemm/src/pearl_gemm/autotune.py
+index 67bde8b..4b3f071 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/autotune.py
++++ b/miner/pearl-gemm/src/pearl_gemm/autotune.py
+@@ -683,8 +683,9 @@ def device_config_name(device: "torch.device | int | None" = None) -> str:
+ 
+ 
+ # H200 (including H200 NVL) has no tuned records of its own and runs the SM90
+-# H100 records.
+-_CONFIG_FAMILY_ALIASES = (("h200", "nvidia_h100_80gb_hbm3"),)
++# H100 records. So does a B300 the B200's: the library's defaults can't multiply a
++# batch of 384 rows.
++_CONFIG_FAMILY_ALIASES = (("h200", "nvidia_h100_80gb_hbm3"), ("b300", "nvidia_b200"))
+ 
+ 
+ def config_path(name: str | None = None, device: "torch.device | int | None" = None) -> Path:
+diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
+index 4785d1e..a346ce9 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
++++ b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_host.py
+@@ -272,8 +272,6 @@ def _fused_kernel(
+ ):
+     """The family's fused kernel for ``config``."""
+     if write_digests:
+-        if arch is Arch.SM100:
+-            raise ValueError("the SM100 kernel can't write every tile's hash")
+         kernel = _fused_kernel(arch, config, snapshot_payload=snapshot_payload)
+         kernel.write_digests = True
+         return kernel
+diff --git a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel.py b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel.py
+index dd7d37a..38899bb 100644
+--- a/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel.py
++++ b/miner/pearl-gemm/src/pearl_gemm/mixed_gemm/_kernel.py
+@@ -128,6 +128,9 @@ def _fold_register_groups(
+ class _FusedGemmSm100(_HitPublishMixin, GemmSm100):
+     """Quack's SM100 GEMM with lottery, peel, and unscale fused in."""
+ 
++    # Set by the host: store every tile's hash where the hit record would go, and publish no hit.
++    write_digests = False
++
+     def __init__(
+         self,
+         tile_m: int,
+@@ -282,7 +285,6 @@ class _FusedGemmSm100(_HitPublishMixin, GemmSm100):
+                 64,
+                 SINGLE_BLOCK_KEYED_FLAGS,
+             )
+-            local_hit = self._digest_below_threshold(digest, threshold) & is_message
+             column_tile = message % self.column_tiles
+             local_row = message // self.column_tiles
+             tile_row = tile_coord_mnkl[0] * (self.cta_m // self.ltile_rows) + local_row
+@@ -290,23 +292,30 @@ class _FusedGemmSm100(_HitPublishMixin, GemmSm100):
+             in_bounds = Boolean(tile_row * self.ltile_rows < self.problem_m) & Boolean(
+                 tile_column * self.ltile_cols < self.problem_n
+             )
+-            self._publish_hit(
+-                tile_row,
+-                tile_column,
+-                in_bounds,
+-                chaining_value,
+-                threshold,
+-                mRecord,
+-                mLock,
+-                mHashB,
+-                mCodesSrc,
+-                mScalesSrc,
+-                mCodesDst,
+-                mScalesDst,
+-                layer_id,
+-                record_hits,
+-                local_hit,
+-            )
++            if const_expr(self.write_digests):
++                if in_bounds & is_message:
++                    offset = (tile_row * (self.problem_n // self.ltile_cols) + tile_column) * 8
++                    for i in cutlass.range_constexpr(8):
++                        mRecord[offset + i] = digest[i]
++            else:
++                local_hit = self._digest_below_threshold(digest, threshold) & is_message
++                self._publish_hit(
++                    tile_row,
++                    tile_column,
++                    in_bounds,
++                    chaining_value,
++                    threshold,
++                    mRecord,
++                    mLock,
++                    mHashB,
++                    mCodesSrc,
++                    mScalesSrc,
++                    mCodesDst,
++                    mScalesDst,
++                    layer_id,
++                    record_hits,
++                    local_hit,
++                )
+ 
+     @cute.jit
+     def _stage_alpha_slices(

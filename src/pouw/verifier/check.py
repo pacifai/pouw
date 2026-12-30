@@ -12,7 +12,7 @@ from functools import partial
 from ..commitment import Claim, Commitment, unproven_share
 from ..setup.declared_weights import DeclaredWeights
 from ..tile_hashes import TileHashes
-from ..upstream import GPU_FORMAT, GPU_TILE, ActivationsKey, Keys, OpenedTile
+from ..upstream import GPU_FORMAT, GPU_TILE, ActivationsKey, Keys, OpenedTile, gpu_format
 from .key_source import KeySource
 
 # Bound what a flood of commitments, which cost their sender nothing, can make the verifier keep.
@@ -95,12 +95,14 @@ class Verifier:
         picks: int,
         max_key_age_s: float,
         wrong_tile_voids: bool = True,
+        gpu_type: str = GPU_FORMAT.gpu_type,
     ):
         self.keys = keys
         self.weights = weights
         self.picks = picks
         self.max_key_age_s = max_key_age_s
         self.wrong_tile_voids = wrong_tile_voids
+        self.format = gpu_format(gpu_type)
         self._lock = threading.Lock()
         self._accepted: dict[str, AcceptedCommitment] = {}
         # The digests of the claims already committed under each key.
@@ -223,7 +225,7 @@ class Verifier:
         if opened.is_moe:
             raise Rejection(Check.TILE_HASH, "mixture-of-experts tiles are not supported")
         # Upstream's library follows the format that the prover wrote, so the verifier fixes it.
-        if differences := opened.format.differences(GPU_FORMAT):
+        if differences := opened.format.differences(self.format):
             raise Rejection(Check.TILE_HASH, f"format differs from the GPU's: {', '.join(differences)}")
         shown = opened.shape, opened.rows, opened.a_roots, opened.b_roots, opened.weights_key
         if shown != (

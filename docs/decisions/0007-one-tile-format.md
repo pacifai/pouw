@@ -11,9 +11,11 @@ Merkle leaves. The prover writes all of it, and upstream's library follows.
 
 ## Decision
 
-- The verifier accepts one format: an H100, tiles of 4 rows of `A` by 64 rows
-  of `B`, noise of rank 32, and 1,024-byte leaves for `B`. It refuses any
-  other, and every mixture-of-experts tile, before it recomputes anything.
+- The verifier accepts one format: an H100, or since
+  [record 0016](0016-gpu-type-setting.md) the GPU type of its settings, tiles of
+  4 rows of `A` by 64 rows of `B`, noise of rank 32, and 1,024-byte leaves for
+  `B`. It refuses any other, and every mixture-of-experts tile, before it
+  recomputes anything.
 - The leaves of `A` can be 128, 256, 512 or 1,024 bytes. The plugin picks the
   size by the size of the batch, to hash small batches faster. The noise
   depends on the root, so the same activations in another leaf size are

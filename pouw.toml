@@ -27,6 +27,11 @@ wrong_tile_voids = true
 # GPUs that vLLM splits each weight matrix across.
 tensor_parallel = 1
 
+# The type of the prover's GPUs, "H100" or "B200". The noise and the rounding of
+# a tile depend on it, so tiles of the other type are refused. A B300 counts as
+# a B200.
+gpu_type = "H100"
+
 # The checkpoint that setup_pod.sh downloads and fetch-tensors reads, pinned
 # to one commit of its Hugging Face repository.
 [model]

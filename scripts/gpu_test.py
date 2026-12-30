@@ -1,4 +1,4 @@
-"""A short test of the patched plugin on one H100: what no test on a CPU can show.
+"""A short test of the patched plugin on one H100, B200 or B300: what no test on a CPU can show.
 
 One process for each configuration, then a summary:
 
@@ -26,7 +26,6 @@ import time
 import traceback
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 
 CONFIGS = ("bf16", "fp8", "noisy", "noisy-head")
@@ -66,6 +65,13 @@ def english(tokenizer, tokens):
     from pydoc_data.topics import topics
 
     return tokenizer.encode("\n\n".join(topics[name] for name in sorted(topics)))[:tokens]
+
+
+def this_gpu_type():
+    """The type that the verifier's settings know this GPU as."""
+    import torch
+
+    return {9: "H100", 10: "B200"}[torch.cuda.get_device_capability()[0]]
 
 
 class Beacon:
@@ -132,7 +138,7 @@ def layer_with_the_most_uneven_row(last_step):
 
 
 class TileCheck:
-    def __init__(self, model, issuer, layers, output_layer=True):
+    def __init__(self, model, issuer, layers, output_layer=True, gpu_type="H100"):
         from safetensors import safe_open
 
         from pouw.setup.declared_weights import DeclaredWeights
@@ -148,7 +154,8 @@ class TileCheck:
                         tensors[name] = f.get_tensor(name)
         self.issuer = issuer
         self.weights = DeclaredWeights.quantize(tensors)
-        self.verifier = Verifier(IssuedKeys(issuer), self.weights, PICKS, max_key_age_s=60)
+        self.gpu_type = gpu_type
+        self.verifier = Verifier(IssuedKeys(issuer), self.weights, PICKS, max_key_age_s=60, gpu_type=gpu_type)
 
     def run(self, last_step):
         """Checks what each layer kept of the last pass."""
@@ -207,7 +214,7 @@ class TileCheck:
         from vllm_miner.mining.lottery import activation_commit_leaf
 
         from pouw.commitment import Claim
-        from pouw.upstream import GPU_FORMAT, GPU_TILE, NoisyProduct, QuantizedMatrix
+        from pouw.upstream import GPU_TILE, NoisyProduct, QuantizedMatrix, gpu_format
 
         name = f"{state.layer_name}.weight"
         launches = [launch for launch in last_step["noisy"] if (launch["n"], launch["k"]) == (state.n, state.k)]
@@ -229,7 +236,7 @@ class TileCheck:
             keys,
             QuantizedMatrix(kept.codes.cpu().numpy(), scales),
             self.weights.matrices[name],
-            replace(GPU_FORMAT, activations_leaf=leaf),
+            gpu_format(self.gpu_type, leaf),
             weights_keys.index(bytes(state.job_ctx.b_proof.ancestor_header)),
         )
         roots = bytes(kept.root_codes.cpu().numpy()), bytes(kept.root_scales.cpu().numpy())
@@ -301,7 +308,8 @@ def check_tiles(args, generate):
     generate(requests, prompt, tokens)
     layer, name, share = layer_with_the_most_uneven_row(read_steps(LOG)[-1])
     print(f"the most uneven row is in {name}: one value holds {share:.0%} of its sum of squares", flush=True)
-    check = TileCheck(args.model, beacon.issuer, {*LAYERS, layer}, output_layer=args.config == "noisy-head")
+    layers, with_head = {*LAYERS, layer}, args.config == "noisy-head"
+    check = TileCheck(args.model, beacon.issuer, layers, with_head, this_gpu_type())
 
     def after(keys, requests):
         step = read_steps(LOG)[-1]

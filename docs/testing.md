@@ -27,6 +27,8 @@ weights are small and random, except where the table says otherwise.
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
 | Coverage report | Work split by operation and reason, the output layer's by request, on made-up logs | `test_coverage` | CPU |
 | The GPU's committer | Passes copied out of a layer's buffers become a transcript that earns credit; repeats, unknown matrices and keys, and passes without room are left out; each key is committed on time, on a clock that the test moves | `test_committer` | CPU, with ordinary memory for the GPU's |
+| The B200's kernel | The changed function writes each tile's hash once and in its place, and every batch size of Llama 3.1 8B has a tuning that a B300 can run | `test_b200_kernel` | CPU, with stand-ins for the kernel's compiler |
+| The B200's tiles | A verifier set to a B200 credits them and refuses an H100's | `test_check` | CPU |
 | The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment and hands over after each pass, zeros in the rows that vLLM adds, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |
 
 [patches/README.md](../patches/README.md) says the same for each patch to
@@ -40,6 +42,8 @@ upstream's plugin.
   patches on any GPU.
 - **The kernel's part of patch `0009`, and the hooks of `0004`, `0011`, `0012`
   and `0013` into vLLM**, have no automated test. They need a GPU.
+- **A B200 or a B300.** Patch `0014` has run on neither, so no tile that such a
+  GPU hashed has met the verifier.
 - **The output layer on a GPU at this pin**: that its graphs record and replay,
   its hashes recompute, and how far sampling from its 8-bit product changes
   the tokens.
@@ -54,6 +58,11 @@ that the GPU hashed recompute, the output layer's included, under each leaf
 size and while the keys change; what padding holds; rows with one very large
 activation; and how far the next tokens move. `tests/test_gpu_script.py` tests
 its checks on a CPU. It hasn't run on a GPU.
+
+`scripts/layer_gpu_test.py` is shorter, and needs no model and no vLLM server: the
+hashes of Llama 3.1 8B's matrix sizes at every batch size, on an H100, a B200
+or a B300. `tests/test_layer_gpu_script.py` tests its check on a CPU. It hasn't
+run on a GPU either.
 
 The full session on the final code, on one H100 unless noted, should cover:
 

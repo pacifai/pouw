@@ -14,7 +14,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from itertools import accumulate, islice, pairwise
 
 import numpy as np
@@ -23,7 +23,7 @@ from .commitment import MAX_CLAIMS, Claim, picks_for
 from .prover import LiveVerifier, Prover, Transcript
 from .setup.declared_weights import BuiltOnce, DeclaredWeights
 from .setup.settings import Settings
-from .upstream import GPU_FORMAT, GPU_TILE, HASH_BYTES, ActivationsKey, KeptProduct, Keys, QuantizedMatrix
+from .upstream import GPU_TILE, HASH_BYTES, ActivationsKey, KeptProduct, Keys, QuantizedMatrix, gpu_format
 
 # How often the committer asks the beacon for its keys, and looks whether a commitment is due.
 POLL_S = 0.5
@@ -129,6 +129,7 @@ class Committer:
         self._keys = keys
         self._recipient = recipient
         self._picks = picks_for(settings.proven_share)
+        self._gpu_type = settings.gpu_type
         # A quarter of the time between the next key and the deadline waits for the last pass under this one, and the
         # rest is left to hash the tree and to send the commitment.
         self._max_key_age_s = settings.max_key_age_s
@@ -242,7 +243,7 @@ class Committer:
                 )
                 a_roots = tuple(root.tobytes() for root in roots)
                 b_roots = self._roots.get(keys.weights_keys[age], launch.matrix)
-                format = replace(GPU_FORMAT, activations_leaf=launch.activations_leaf)
+                format = gpu_format(self._gpu_type, launch.activations_leaf)
                 yield KeptProduct(keys, activations, launch.n, a_roots, b_roots, format, age), tile_hashes
 
     def _open_all(self) -> None:

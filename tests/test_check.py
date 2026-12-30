@@ -37,7 +37,17 @@ from pouw.commitment import Claim, Commitment, unproven_share
 from pouw.prover import FILTERED_HASH, Prover, random_activations
 from pouw.setup.declared_weights import DeclaredWeights
 from pouw.tile_hashes import TileHashes
-from pouw.upstream import GPU_FORMAT, GPU_TILE, GpuType, Keys, NoisyProduct, OpenedTile, QuantizedMatrix, WeightsKey
+from pouw.upstream import (
+    GPU_FORMAT,
+    GPU_TILE,
+    GpuType,
+    Keys,
+    NoisyProduct,
+    OpenedTile,
+    QuantizedMatrix,
+    WeightsKey,
+    gpu_format,
+)
 from pouw.verifier import check
 from pouw.verifier.check import MAX_REASON_CHARS, Check, Rejection, Verifier
 from pouw.verifier.key_source import IssuedKeys
@@ -87,6 +97,17 @@ def test_honest_commitment_is_credited_the_proven_share_of_its_work(verifier, de
     assert opened[-1].credit == pytest.approx(committed.work * (1 - unproven_share(filtered, PICKS)))
     # With nothing filtered, the picks pass one try in 2^64 for any commitment that is less true than this.
     assert filtered or opened[-1].credit == pytest.approx(committed.work * 2 ** (-64 / PICKS))
+
+
+def test_b200s_tiles_are_credited_by_a_verifier_that_is_set_to_it_and_an_h100s_are_not(checkpoint, declared):
+    verifier = new_verifier(checkpoint, gpu_type="B200")
+    keys, b200 = issue(verifier), gpu_format("B200", activations_leaf=128)
+    prover = multiplied(keys, declared[O_PROJ], format=b200)
+    h100 = multiplied(keys, declared[O_PROJ], seed=8)
+    assert verifier.commit(prover.commit()).accepted and verifier.commit(h100.commit()).accepted
+    assert all(o.reason == "format differs from the GPU's: gpu_type" for o in open_all(verifier, h100))
+    opened = open_all(verifier, prover)
+    assert all(o.accepted for o in opened) and opened[-1].credit > 0
 
 
 def test_one_missing_opening_leaves_its_commitment_alone_without_credit(verifier, declared):

@@ -8,7 +8,7 @@ sides' noise and recomputes the tile's hash, bit for bit as the GPU does.
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
 from types import SimpleNamespace
@@ -73,7 +73,7 @@ class TileFormat:
         return [name for name in self.FIXED if getattr(self, name) != getattr(other, name)]
 
 
-# What upstream's plugin computes on an H100, for its largest batches.
+# What upstream's plugin computes on an H100, for its largest batches. gpu_format gives another GPU type's.
 GPU_FORMAT = TileFormat(
     gpu_type=GpuType.H100,
     tile=TileShape(rows=4, cols=64),
@@ -83,6 +83,11 @@ GPU_FORMAT = TileFormat(
     activations_leaf=1024,
 )
 GPU_TILE = GPU_FORMAT.tile
+
+
+def gpu_format(gpu_type: str, activations_leaf: int = GPU_FORMAT.activations_leaf) -> TileFormat:
+    """What the plugin computes on the given type of GPU. A B300 repeats a B200's arithmetic."""
+    return replace(GPU_FORMAT, gpu_type=GpuType(gpu_type), activations_leaf=activations_leaf)
 
 
 @dataclass(frozen=True)

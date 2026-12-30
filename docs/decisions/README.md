@@ -21,3 +21,4 @@ replaces it and the old one says so.
 | [0012](0012-filtered-tiles-lower-the-credit.md) | Filtered tiles lower a commitment's credit | CHECK, lines 7 and 8 |
 | [0013](0013-cover-the-output-layer.md) | Noise on the output layer, in graphs of its own | NOISY_MULTIPLY, SETUP |
 | [0015](0015-either-rounding.md) | A tile is right with either rounding of a row's norm | CHECK, lines 5 and 6 |
+| [0016](0016-gpu-type-setting.md) | The type of the GPUs is a setting | SETUP, CHECK line 5 |

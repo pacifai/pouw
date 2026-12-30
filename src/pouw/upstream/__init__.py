@@ -20,6 +20,7 @@ from .opened_tile import (
     OpenedTile,
     TileFormat,
     TileShape,
+    gpu_format,
 )
 from .quantized_matrix import QuantizedMatrix
 from .weight_tree import WeightTree
@@ -45,4 +46,5 @@ __all__ = [
     "TileShape",
     "WeightTree",
     "WeightsKey",
+    "gpu_format",
 ]

@@ -8,7 +8,8 @@ import pytest
 
 from pouw.cli import main
 from pouw.setup.checkpoint_download import Checkpoint
-from pouw.setup.settings import Settings
+from pouw.setup.settings import GPU_TYPES, Settings
+from pouw.upstream import GpuType
 
 CONFIG = Path(__file__).parents[1] / "pouw.toml"
 
@@ -38,6 +39,8 @@ def test_settings_load_with_whole_numbers_for_floats(config):
         "tensor_parallel = true",
         "tensor_parallel = 0",
         "wrong_tile_voids = 1",
+        'gpu_type = "B300"',
+        "gpu_type = 100",
         "max_key_age_s = nan",
         "max_key_age_s = inf",
         "max_key_age_s = -1",
@@ -60,6 +63,10 @@ def test_config_file_lists_every_setting_at_its_default():
     assert set(listed) == {f.name for f in fields(Settings)}
     assert Settings.load(CONFIG) == Settings()
     assert Checkpoint.load(CONFIG) == Checkpoint()
+
+
+def test_every_gpu_type_that_upstreams_library_knows_can_be_set():
+    assert set(GPU_TYPES) == set(GpuType)
 
 
 def test_unknown_key_is_an_error(config):

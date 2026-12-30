@@ -16,8 +16,9 @@ test image, so CI fails if one doesn't apply.
 | `0012-keep-small-codes-small` | In a row that one very large activation dominates, the kernel no longer turns the row's smallest codes into its largest ones | NOISY_MULTIPLY | Always on | `tests/test_uneven_rows.py` carries out the changed instructions. The kernel hasn't run on a GPU with it |
 | `0012-zero-padding-rows` | Zeros in the rows that vLLM adds to a batch to reach its graph's size, which hold what earlier steps left there | CHECK, line 7 | Always on, unless `VLLM_MOE_SKIP_PADDING=0` | `tests/test_plugin_patches.py`, with a stand-in for vLLM's mark on those rows. It hasn't run on a GPU |
 | `0013-feed-launches-to-a-committer` | After each forward pass and its sampling step, hands what every layer kept to the function that a setting names, which `src/pouw/gpu_feed.py` provides | COMMIT | `MINER_FEED_LAUNCHES=<module>:<function>` | `tests/test_plugin_patches.py`, with stand-ins for the layers. Its hook into vLLM needs a GPU and hasn't run |
+| `0014-write-tile-hashes-on-a-b200` | What `0009` does, in the kernel for the B200 and the B300, and the B200's tuning on a B300 | NOISY_MULTIPLY | `MINER_WRITE_TILE_HASHES=1`. The tuning is always on | `tests/test_b200_kernel.py` runs the changed function on a CPU, with stand-ins for the kernel's compiler. It hasn't run on a GPU. `scripts/layer_gpu_test.py` is the test for one |
 
-`0013` builds on `0009`, and no other patch builds on another. A patch that needs a GPU has to run there again
+`0013` and `0014` build on `0009`, and no other patch builds on another. A patch that needs a GPU has to run there again
 after any change to it or to the pin.
 
 ## What upstream does itself
@@ -57,8 +58,13 @@ plugin, `0011-prove-output-head` on the branch `codex/packed-qk-hopper`: its
 refusals of tied, padded and non-bf16 weights, and batch sizes of the layer's
 own. The graphs are new, since upstream now adds noise only inside graphs.
 
-**Hopper only.** `0009` changes the kernel for Hopper GPUs, such as the H100.
-On a B200 or a B300, layers that should write their hashes run without noise.
+**Which GPUs.** `0009` changes the kernel for Hopper GPUs, such as the H100, and
+`0014` the one for the B200 and the B300. A verifier checks one type's tiles
+([record 0016](../docs/decisions/0016-gpu-type-setting.md)). Upstream tuned its
+kernels for the B200 and not for the B300, and the defaults that a B300 falls
+back on can't multiply a batch of 384 rows. With `0014` a B300 runs the B200's
+tuning, for every batch size from 64 rows, to which smaller batches are filled
+up.
 
 **Mixture-of-experts layers.** No patch touches them, and the verifier refuses
 their tiles. Upstream's plugin adds noise to them on a B200 or a B300. In

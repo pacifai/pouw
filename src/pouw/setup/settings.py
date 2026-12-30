@@ -17,11 +17,13 @@ from typing import TypeVar
 # 4,414 tiles takes about 330 seconds of one core.
 OPENING_WINDOW_S = 600.0
 T = TypeVar("T")
-TOML_TYPES = {"float": (float, int), "int": (int,), "bool": (bool,)}
+TOML_TYPES = {"float": (float, int), "int": (int,), "bool": (bool,), "str": (str,)}
 MODEL_TABLE = "model"
 # The most of a commitment's work that a prover can be asked to prove. It takes 443,593 picks for each commitment, and
 # a typo such as 0.999999 would take 44 million.
 MAX_PROVEN_SHARE = 0.9999
+# The types whose arithmetic upstream's library repeats. A B300 computes as a B200.
+GPU_TYPES = ("H100", "B200")
 
 
 @dataclass(frozen=True)
@@ -37,14 +39,18 @@ class Settings:
     wrong_tile_voids: bool = True
     # GPUs that vLLM splits each weight matrix across.
     tensor_parallel: int = 1
+    # The type of the prover's GPUs, whose arithmetic the verifier repeats.
+    gpu_type: str = "H100"
 
     def __post_init__(self) -> None:
         for f in fields(self):
             value = getattr(self, f.name)
             if type(value) not in TOML_TYPES[f.type]:
                 raise ValueError(f"{f.name} is {value!r}; it takes a {f.type}")
-            if type(value) is not bool and not 0 < value < math.inf:
+            if type(value) not in (bool, str) and not 0 < value < math.inf:
                 raise ValueError(f"{f.name} is {value}; it takes a positive, finite number")
+        if self.gpu_type not in GPU_TYPES:
+            raise ValueError(f"gpu_type is {self.gpu_type!r}; it takes {' or '.join(GPU_TYPES)}")
         if self.proven_share > MAX_PROVEN_SHARE:
             raise ValueError(f"proven_share is {self.proven_share}; it takes a share up to {MAX_PROVEN_SHARE}")
 
