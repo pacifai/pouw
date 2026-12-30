@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main, newest-upstream, output-layer, padding-and-rounding]
+    branches: [main, newest-upstream, output-layer, padding-and-rounding, rounding-count]
   pull_request:
 
 permissions:
