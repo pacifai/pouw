@@ -25,7 +25,7 @@ weights are small and random, except where the table says otherwise.
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
 | Coverage report | Work split by operation and reason, the output layer's by request, on made-up logs | `test_coverage` | CPU |
-| The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |
+| The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment, zeros in the rows that vLLM adds, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |
 
 [patches/README.md](../patches/README.md) says the same for each patch to
 upstream's plugin.
@@ -36,8 +36,8 @@ upstream's plugin.
   the verifier, and upstream's plugin of 2026-11-30. The final code has only
   met the CPU prover, and the plugin at the pinned commit hasn't run with the
   patches on any GPU.
-- **The kernel's part of patch `0009`, and the hooks of `0004` and `0011` into
-  vLLM**, have no automated test. They need a GPU.
+- **The kernel's part of patch `0009`, and the hooks of `0004`, `0011` and
+  `0012` into vLLM**, have no automated test. They need a GPU.
 - **The output layer on a GPU at this pin**: that its graphs record and replay,
   its hashes recompute, and how far sampling from its 8-bit product changes
   the tokens.
@@ -58,8 +58,9 @@ The full session on the final code, on one H100 unless noted, should cover:
 2. **Keys that change while vLLM replays its graphs.** Upstream writes the
    current keys to the GPU before each forward pass. Every tile recomputes
    under the key that its commitment names.
-3. **Padding.** At a light load, the credit leaves the padding out and agrees
-   with the coverage report.
+3. **Padding.** At a light load, every row that vLLM or the plugin adds holds
+   zeros, the credit leaves them out and agrees with the coverage report, and
+   the next tokens are those of a server without `patches/0012`.
 4. **The strongest cheater.** A prover that serves and does other work on the
    same GPU, alternating between them and doing both at once, and shows as
    much credit as it can.
