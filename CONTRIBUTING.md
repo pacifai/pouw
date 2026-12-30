@@ -22,7 +22,7 @@ The code follows the protocol's algorithms, and uses its words.
 | `src/pouw/cli.py`, `json_rpc.py` | The commands, and the client and server of every call |
 | `src/pouw/coverage.py` | The share of a GPU run's work that ran noisy |
 | `tests/` | [docs/testing.md](docs/testing.md) says what each file proves |
-| `scripts/` | Upstream's checkout, a GPU host's setup, and a run there |
+| `scripts/` | Upstream's checkout, a GPU host's setup, a run there, and a short test of the patches on a GPU |
 | `patches/` | Changes to upstream's code, each with its evidence |
 | `docs/decisions/` | Decision records |
 

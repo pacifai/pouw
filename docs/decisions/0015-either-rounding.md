@@ -51,7 +51,9 @@ other hash is credited in full, and a made-up hash of the same tile is
 refused. With `wrong_tile_voids = false`, a prover with a quarter of its tiles
 false earns less than the work it did.
 
-That this is the only honest difference needs a GPU.
+That this is the only honest difference needs a GPU. `scripts/gpu_test.py`
+counts the tiles that only the second rounding explains, and those that
+neither does.
 
 ## Consequences
 
