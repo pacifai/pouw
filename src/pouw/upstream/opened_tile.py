@@ -10,12 +10,17 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
+from types import SimpleNamespace
 from typing import Callable, TypeVar
 
+from blake3 import blake3
 from miner_base.block_submission import OpenedBlockInfo, PrebuiltCommitment, create_proof
-from miner_base.commitment import commit_planes
+from miner_base.commitment import MatrixMerkleProof, PlanarCommitment, commit_planes
 from miner_base.protocol import Device as ProverDevice
+from miner_base.protocol import HashId as UpstreamHashId
 from miner_base.protocol import MiningConfiguration, commitment_keys
+from pearl_blake3 import MerkleProof
 from pearl_mining import Device, HashId, PlainProofV4, Quant, tile_hashes_v4
 
 from .keys import ActivationsKey, Keys, WeightsKey
@@ -193,26 +198,22 @@ def _guarded(fn: Callable[..., T], *args: object) -> T:
         raise ValueError(f"upstream panicked: {e}") from e
 
 
-class NoisyProduct:
-    """NOISY_MULTIPLY on the CPU: a multiplication A·Bᵀ under the beacon's keys, tile by tile.
+class OpenableProduct:
+    """A multiplication A·Bᵀ under the beacon's keys that can show any of its tiles.
 
     The weights are keyed by weights_keys[key_age], newest first.
     """
 
-    def __init__(
-        self,
-        keys: Keys,
-        A: QuantizedMatrix,
-        B: QuantizedMatrix,
-        format: TileFormat = GPU_FORMAT,
-        key_age: int = 0,
-    ):
+    a_roots: tuple[bytes, bytes]
+    b_roots: tuple[bytes, bytes]
+
+    def __init__(self, keys: Keys, A: QuantizedMatrix, n: int, format: TileFormat, key_age: int):
         self.activations_key = keys.activations_key
         self.weights_key = keys.weights_keys[key_age]
         self.newer_keys = keys.weights_keys[:key_age]
-        self.shape = (A.shape[0], *B.shape)
+        self.shape = (A.shape[0], n, A.shape[1])
         self.tile = format.tile
-        self._a, self._b = A.planes(), B.planes()
+        self._a = A.planes()
         self._config = MiningConfiguration(
             device={GpuType.H100: ProverDevice.HOPPER, GpuType.B200: ProverDevice.BLACKWELL}[format.gpu_type],
             common_dim=A.shape[1],
@@ -222,17 +223,23 @@ class NoisyProduct:
             chunk_size=format.weights_leaf,
             a_chunk_size=format.activations_leaf,
         )
-        key_a, key_b = commitment_keys(self.activations_key.raw, self.weights_key.raw)
-        self._a_tree = PrebuiltCommitment(commit_planes(self._a, key_a, self._config.a_hash_id), key_a)
-        self._b_tree = PrebuiltCommitment(commit_planes(self._b, key_b, self._config.b_hash_id), key_b)
+        self._key_a, self._key_b = commitment_keys(self.activations_key.raw, self.weights_key.raw)
 
-    @property
-    def a_roots(self) -> tuple[bytes, bytes]:
-        return tuple(bytes(plane.digest) for plane in self._a_tree.commitment.parts)
+    @cached_property
+    def _a_tree(self) -> PlanarCommitment:
+        return commit_planes(self._a, self._key_a, self._config.a_hash_id)
 
-    @property
-    def b_roots(self) -> tuple[bytes, bytes]:
-        return tuple(bytes(plane.digest) for plane in self._b_tree.commitment.parts)
+    @cached_property
+    def _b_tree(self) -> PlanarCommitment:
+        raise NotImplementedError
+
+    def forget_tree(self) -> None:
+        """Frees the tree over A, which is as large as A. The next opening builds it again."""
+        self.__dict__.pop("_a_tree", None)
+
+    @staticmethod
+    def _roots(tree: PlanarCommitment) -> tuple[bytes, bytes]:
+        return tuple(bytes(plane.digest) for plane in tree.parts)
 
     def open(self, row: int, col: int) -> OpenedTile:
         """The tile whose first rows of A and of B are row and col."""
@@ -241,11 +248,72 @@ class NoisyProduct:
             b_column_indices=tuple(range(col, col + self.tile.cols)),
             a_codes=self._a[0],
             a_scales=self._a[1],
-            b_codes=self._b[0],
-            b_scales=self._b[1],
+            b_codes=None,
+            b_scales=None,
             mining_config=self._config,
-            b_commitment=self._b_tree,
-            a_commitment=self._a_tree,
+            b_commitment=PrebuiltCommitment(self._b_tree, self._key_b),
+            a_commitment=PrebuiltCommitment(self._a_tree, self._key_a),
         )
         newer = [key.raw for key in self.newer_keys]
         return OpenedTile(create_proof(opened, self.activations_key.upstream(), self.weights_key.raw, newer))
+
+
+class NoisyProduct(OpenableProduct):
+    """NOISY_MULTIPLY on the CPU, tile by tile. Opening a tile and recomputing its hash is computing it."""
+
+    def __init__(
+        self,
+        keys: Keys,
+        A: QuantizedMatrix,
+        B: QuantizedMatrix,
+        format: TileFormat = GPU_FORMAT,
+        key_age: int = 0,
+    ):
+        super().__init__(keys, A, B.shape[0], format, key_age)
+        self._b = B.planes()
+        self.a_roots, self.b_roots = self._roots(self._a_tree), self._roots(self._b_tree)
+
+    @cached_property
+    def _b_tree(self) -> PlanarCommitment:
+        return commit_planes(self._b, self._key_b, self._config.b_hash_id)
+
+
+class KeptProduct(OpenableProduct):
+    """A multiplication that a GPU computed, from the activations and the Merkle roots that it left.
+
+    B is given by its roots alone, so an opening can be encoded, which leaves B's rows out, and not recomputed. The
+    tree over A is built when a tile is first opened.
+    """
+
+    def __init__(
+        self,
+        keys: Keys,
+        A: QuantizedMatrix,
+        n: int,
+        a_roots: tuple[bytes, bytes],
+        b_roots: tuple[bytes, bytes],
+        format: TileFormat = GPU_FORMAT,
+        key_age: int = 0,
+    ):
+        super().__init__(keys, A, n, format, key_age)
+        self.a_roots, self.b_roots = a_roots, b_roots
+
+    @cached_property
+    def _b_tree(self) -> PlanarCommitment:
+        _, n, k = self.shape
+        row_bytes = (k, k // 4)
+        planes = [_RootOnly(root, n, size, self._config.b_hash_id) for root, size in zip(self.b_roots, row_bytes)]
+        return PlanarCommitment(planes, blake3(b"".join(self.b_roots), key=self._key_b).digest())
+
+
+class _RootOnly:
+    """Stands for one plane's tree of which only the root is known. What it opens has no leaves and no path."""
+
+    def __init__(self, root: bytes, rows: int, row_bytes: int, hash_id: UpstreamHashId):
+        self.digest = root
+        self.rows, self.row_nbytes, self.hash_id = rows, row_bytes, hash_id
+        self.tree = SimpleNamespace(root=root)
+
+    def open(self, rows: list[int]) -> MatrixMerkleProof:
+        leaves = -(-self.rows * self.row_nbytes // self.hash_id.chunk_len)
+        return MatrixMerkleProof(MerkleProof([], [], self.digest, [], leaves), list(rows))

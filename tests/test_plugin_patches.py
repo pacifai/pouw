@@ -350,6 +350,35 @@ def test_kept_launch_holds_what_a_commitment_needs(plugin, monkeypatch, launch):
     assert (whole.root_codes == 7).all() and (whole.root_scales == 8).all()
 
 
+def test_every_pass_hands_its_launches_to_the_committer_once(plugin, monkeypatch):
+    fed, consumer = [], ModuleType("consumer")
+    consumer.start = lambda: fed.append
+    monkeypatch.setitem(sys.modules, "consumer", consumer)
+    monkeypatch.setenv("MINER_FEED_LAUNCHES", "consumer:start")
+    launch_feed, layer_state = plugin("mining.launch_feed"), plugin("layer_state")
+    states = {1: layer(), 2: layer(layer_id=2), 3: layer(layer_id=3)}
+    for state in states.values():
+        job = SimpleNamespace(incomplete_header_bytes=b"activations key")
+        state.job_ctx = SimpleNamespace(job=job, b_proof=SimpleNamespace(ancestor_header=b"weights key"))
+    states[3].job_ctx = None  # Upstream stopped adding noise to it.
+    monkeypatch.setattr(layer_state, "lookup_state_by_layer_id", states.get)
+    monkeypatch.setattr(launch_feed, "kept_launch", lambda state, m: (state.layer_id, m))
+    monkeypatch.setattr(launch_feed, "activation_commit_leaf", lambda m, k, device: 128)
+
+    launch_feed.add_replay([(1, M * N * K)])
+    launch_feed.hand_over()
+    assert fed == []  # Nothing is handed over before the plugin's hooks are installed.
+    launch_feed.start()
+    launch_feed.add_replay([(1, M * N * K), (3, M * N * K)])
+    launch_feed.add_replay([(2, 64 * N * K)])
+    launch_feed.hand_over()
+    launch_feed.hand_over()
+    ((first, second),) = fed
+    assert (first.layer_name, first.m, first.n, first.k, first.kept) == ("layer 1", M, N, K, (1, M))
+    assert (second.layer_name, second.m, second.commit_leaf, second.kept) == ("layer 2", 64, 128, (2, 64))
+    assert (first.incomplete_header, first.ancestor_header) == (b"activations key", b"weights key")
+
+
 def test_launch_keeps_nothing_unless_asked(plugin, monkeypatch, launch):
     kept_launch = plugin("mining.kept_launch")
     monkeypatch.setattr(kept_launch.graphs, "layer_buckets", lambda _: (64, M))
