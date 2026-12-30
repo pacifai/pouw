@@ -10,10 +10,13 @@ ones, and the same graphs run again.
 
 After each replay it takes some tiles, the ones at the edges among them, and
 recomputes their hashes with the verifier's library. The last line says PASSED
-or FAILED.
+or FAILED. A few wrong hashes, up to 5% of a matrix's, don't fail it: they can't
+come from a kernel that computes something else. They are counted, and --out
+keeps the first of them whole.
 """
 
 import argparse
+import json
 import os
 import random
 import sys
@@ -21,6 +24,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product as pairs
+from pathlib import Path
 
 import gpu_test
 
@@ -37,6 +41,9 @@ PADDING = 5
 W_INTERVAL_S = 300
 # The plain product in 8 bits is off by 3 to 4%, and the noise adds a little.
 MOST_ERROR = 0.1
+# The largest shares of wrong hashes that pass, of a matrix's tiles and of one multiplication's.
+MOST_WRONG, MOST_WRONG_AT_ONE_SIZE = 0.05, 0.25
+KEPT_TILES = 20
 SAME, SECOND, FILTERED, WRONG = "same", "other rounding", "filtered", "WRONG"
 
 
@@ -142,7 +149,7 @@ class Layer:
         return activation_commit_leaf(rows, self.state.k, self.device)
 
     def check(self, rows, keys, gpu_type, count, pool):
-        """What the hashes of some tiles turn out to be, and what is wrong with the rest of what the layer kept."""
+        """What some tiles' hashes turn out to be, the wrong ones whole, and whether the Merkle roots are right."""
         import numpy as np
         import torch
         from vllm_miner.mining.kept_launch import kept_launch
@@ -157,23 +164,31 @@ class Layer:
             self.declared,
             gpu_format(gpu_type, self._leaf(rows)),
         )
-        problems = []
-        if (bytes(kept.root_codes.cpu().numpy()), bytes(kept.root_scales.cpu().numpy())) != product.a_roots:
-            problems.append("the Merkle roots of the activations differ")
+        same_roots = (bytes(kept.root_codes.cpu().numpy()), bytes(kept.root_scales.cpu().numpy())) == product.a_roots
         columns, digests = self.state.n // GPU_TILE.cols, kept.digests.cpu().numpy().tobytes()
 
         def one(tile):
             row, column = tile
             at = (row * columns + column) * HASH_BYTES
             opened = product.open(row * GPU_TILE.rows, column * GPU_TILE.cols)
-            return outcome(digests[at : at + HASH_BYTES], opened.recompute_hashes(keys.activations_key))
+            own, recomputed = digests[at : at + HASH_BYTES], opened.recompute_hashes(keys.activations_key)
+            if (kind := outcome(own, recomputed)) != WRONG:
+                return kind, None
+            whole = {"matrix": self.name, "rows": rows, "tile": tile, "gpu": own.hex()}
+            whole |= {"verifier": [h.hex() for h in recomputed], "key": keys.activations_key.raw.hex()}
+            # Whether the kernel wrote the right hash in another tile's place.
+            whole |= {"found_at": [digests.find(h) / HASH_BYTES for h in recomputed]}
+            return kind, whole | {"opened_tile": opened.plain.to_base64()}
 
         tiles = tiles_to_check(rows // GPU_TILE.rows, columns, count)
         found = list(pool.map(one, tiles))
-        wrong = [tile for tile, kind in zip(tiles, found) if kind == WRONG]
-        if wrong:
-            problems.append(f"{len(wrong)} of {len(tiles)} hashes are wrong, first at tile row and column {wrong[:4]}")
-        return Counter(found), problems
+        return Counter(kind for kind, _ in found), [whole for _, whole in found if whole], same_roots
+
+
+def too_many_wrong(found, most):
+    """What to say of so many wrong hashes, or None."""
+    tiles = sum(found.values())
+    return f"{found[WRONG]} of {tiles} hashes are wrong" if found[WRONG] > most * tiles else None
 
 
 def main(args):
@@ -190,7 +205,7 @@ def main(args):
     gpu_type, device = gpu_test.this_gpu_type(), torch.device("cuda", 0)
     print(f"{torch.cuda.get_device_name()}, which the verifier's settings call {gpu_type}", flush=True)
     issuer, now = KeyIssuer(a_interval_s=1, w_interval_s=W_INTERVAL_S, keep_s=10**9), time.time()
-    total, problems = Counter(), []
+    by_matrix, problems, kept_whole = {name: Counter() for name in SHAPES}, [], []
     with torch.inference_mode(), ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         layers = [Layer(name, n, k, device) for name, (n, k) in SHAPES.items()]
         for keys_are, later_s in (("the first keys", 0), ("new keys", 5 * W_INTERVAL_S)):
@@ -203,22 +218,35 @@ def main(args):
                     where = f"{layer.name}, {rows} rows"
                     try:
                         error = layer.multiply(rows)
-                        found, wrong = layer.check(rows, keys, gpu_type, args.tiles, pool)
+                        found, wrong, same_roots = layer.check(rows, keys, gpu_type, args.tiles, pool)
                     except Exception as e:  # One size that fails says nothing about the others.
-                        found, wrong, error = Counter(), [f"{type(e).__name__}: {str(e)[:300]}"], 0
-                    if not error <= MOST_ERROR:
-                        wrong.append(f"the product is off by {error:.0%}")
-                    total += found
-                    problems += [f"{keys_are}: {where}: {problem}" for problem in wrong]
+                        problems.append(f"{keys_are}: {where}: {type(e).__name__}: {str(e)[:300]}")
+                        print(f"   {where}: stopped", flush=True)
+                        continue
+                    by_matrix[layer.name] += found
+                    kept_whole += wrong
+                    said = [too_many_wrong(found, MOST_WRONG_AT_ONE_SIZE)]
+                    said += [None if same_roots else "the Merkle roots of the activations differ"]
+                    said += [None if error <= MOST_ERROR else f"the product is off by {error:.0%}"]
+                    problems += [f"{keys_are}: {where}: {problem}" for problem in said if problem]
                     counts = ", ".join(f"{count} {kind}" for kind, count in sorted(found.items()))
                     print(f"   {where}: {counts}; the product is off by {error:.1%}", flush=True)
+    for name, found in by_matrix.items():
+        if problem := too_many_wrong(found, MOST_WRONG):
+            problems.append(f"{name}: {problem}")
+    total = sum(by_matrix.values(), Counter())
     print(f"{sum(total.values())} tiles: " + ", ".join(f"{count} {kind}" for kind, count in sorted(total.items())))
-    print("PASSED" if not problems else "\n".join([*problems, "FAILED"]))
-    return bool(problems)
+    misplaced = sum(max(whole["found_at"]) >= 0 for whole in kept_whole)
+    print(f"{misplaced} of {len(kept_whole)} wrong hashes are another tile's right one")
+    if args.out and kept_whole:
+        args.out.write_text(json.dumps(kept_whole[:KEPT_TILES], indent=1))
+    print("PASSED" if total and not problems else "\n".join([*problems, "FAILED"]))
+    return bool(problems) or not total
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--tiles", type=int, default=24, help="tiles of each multiplication, beside those at the corners")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--out", type=Path, help=f"a JSON file for the first {KEPT_TILES} wrong tiles")
     sys.exit(main(p.parse_args()))

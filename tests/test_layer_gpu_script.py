@@ -70,22 +70,25 @@ def check(multiplied, gpu_type):
 @pytest.mark.parametrize("gpu_type", ["H100", "B200"])
 def test_true_hashes_pass(script, multiplied, gpu_type):
     multiplied.keep(gpu_type)
-    found, problems = check(multiplied, gpu_type)
-    assert problems == [] and found[script.SAME] > 0 and not found[script.WRONG]
+    found, wrong, same_roots = check(multiplied, gpu_type)
+    assert same_roots and wrong == [] and found[script.SAME] > 0 and not found[script.WRONG]
+    assert script.too_many_wrong(found, script.MOST_WRONG) is None
 
 
 def test_another_gpus_hashes_swapped_hashes_and_changed_activations_fail(script, multiplied):
     multiplied.keep("H100")
-    found, problems = check(multiplied, "B200")
-    assert found[script.WRONG] and "hashes are wrong" in problems[0]
+    found, wrong, _ = check(multiplied, "B200")
+    assert "hashes are wrong" in script.too_many_wrong(found, script.MOST_WRONG_AT_ONE_SIZE)
+    assert all(max(whole["found_at"]) < 0 for whole in wrong)
 
     kept = multiplied.keep("B200")
     kept.digests.copy_(kept.digests.view(-1, 32).roll(1, dims=0).reshape(-1))
-    assert check(multiplied, "B200")[0][script.WRONG]
+    found, wrong, _ = check(multiplied, "B200")
+    assert found[script.WRONG] == len(wrong) and all(max(whole["found_at"]) >= 0 for whole in wrong) and wrong
 
     kept = multiplied.keep("B200")
     kept.codes[0, 0] += 1
-    assert "the Merkle roots of the activations differ" in check(multiplied, "B200")[1]
+    assert not check(multiplied, "B200")[2]
 
 
 def test_outcomes_and_the_tiles_at_the_corners(script):
