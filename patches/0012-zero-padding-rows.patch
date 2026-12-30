@@ -1,0 +1,30 @@
+diff --git a/miner/vllm-miner/src/vllm_miner/mining/linear_op.py b/miner/vllm-miner/src/vllm_miner/mining/linear_op.py
+index 9830e43..6992532 100644
+--- a/miner/vllm-miner/src/vllm_miner/mining/linear_op.py
++++ b/miner/vllm-miner/src/vllm_miner/mining/linear_op.py
+@@ -62,6 +62,16 @@ def captured_moe_admission(
+     return _captured_admission(state, m_tokens, "moe_rows" if rows else "moe")
+ 
+ 
++def _zero_padding(x2d: torch.Tensor) -> torch.Tensor:
++    """``x2d`` with zeros in the rows that vLLM added to reach the graph's size. They hold what
++    earlier steps left there, which no request asked for, and the verifier tells padding by its
++    zeros. vLLM marks the rows before every step, unless VLLM_MOE_SKIP_PADDING=0."""
++    from vllm.model_executor.layers.fused_moe.router.base_router import get_moe_padding_mask
++
++    padding = get_moe_padding_mask(x2d.shape[0])
++    return x2d if padding is None else x2d.masked_fill(padding[:, None], 0)
++
++
+ def _try_mine(
+     state: LayerState, x2d: torch.Tensor, bias: torch.Tensor | None
+ ) -> torch.Tensor | None:
+@@ -72,7 +82,7 @@ def _try_mine(
+     if admitted is None:
+         return None
+     bucket, ctx = admitted
+-    return mine_launch_captured(state, ctx, bucket, x2d.contiguous(), bias)
++    return mine_launch_captured(state, ctx, bucket, _zero_padding(x2d).contiguous(), bias)
+ 
+ 
+ def moe_launch_admissible(state: LayerState, m_tokens: int) -> bool:
