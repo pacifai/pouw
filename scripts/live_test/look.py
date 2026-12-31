@@ -30,7 +30,7 @@ for (since, name), (until, _) in zip([(0, "warm-up"), *loads], [*loads, (float("
     after = [opened[one["digest"]] for one in made if one["digest"] in opened]
     print(f"\n{name}: {len(keys)} keys, {len(made)} commitments, {sum(line['passes'] for line in keys)} passes")
     print("  the key's age at the commitment, s:", spread([one["key_age_s"] for one in made]))
-    print("  the key's age at the last opening, s:", spread([one["key_age_s"] for one in after]))
+    print("  the key's age at the last opening, s:", spread([one["key_age_s"] for one in after if "key_age_s" in one]))
     print("  opening took, s:", spread([one["took_s"] for one in after if "took_s" in one]))
     print("  launches committed, left out:", *(sum(line[one] for line in keys) for one in ("launches", "left_out")))
     print("  keys without a commitment:", sum(not line["commitments"] for line in keys if line["launches"]))
