@@ -572,7 +572,11 @@ class Committer:
         for prover in waiting.provers if in_time else []:
             try:
                 answer = self._recipient.commit(prover)
-                committed.append(prover)
+                # Hashing the rest of the tree can take seconds, and the verifier refuses what comes too late.
+                if self._key_age_s(name) < self._max_key_age_s:
+                    committed.append(prover)
+                else:
+                    answer = {"error": "committed too late"}
             except (OSError, RuntimeError) as e:
                 answer = {"error": str(e)}
             sent.append(

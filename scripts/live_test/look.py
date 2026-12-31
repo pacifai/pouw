@@ -36,7 +36,7 @@ for (since, name), (until, _) in zip([(0, "warm-up"), *loads], [*loads, (float("
     print("  the key's age at the last opening, s:", spread([one["key_age_s"] for one in after if "key_age_s" in one]))
     print("  opening took, s:", spread([one["took_s"] for one in after if "took_s" in one]))
     print("  launches committed, left out:", *(sum(line[one] for line in keys) for one in ("launches", "left_out")))
-    print("  keys without a commitment:", sum(not line["commitments"] for line in keys if line["launches"]))
+    print("  keys without a commitment:", sum(not line["commitments"] for line in keys))
     print("  answers and errors:", dict(Counter(one.get("error", one.get("commitment")) for one in made)))
     print("  opening errors:", dict(Counter(one["error"] for one in after if "error" in one)))
     print("  of those left out, came after their key's commitment:", sum(line.get("late", 0) for line in keys))

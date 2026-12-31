@@ -289,6 +289,22 @@ def test_a_key_is_committed_once_and_later_passes_give_their_room_back(committer
     assert committer.released == [0, 0] and committer.host.used == 0
 
 
+def test_a_commitment_that_took_too_long_is_not_opened(committer):
+    keys = committer.issuer.issue(10_000)
+    committer.watcher.ask()
+    commit = committer.it._recipient.commit
+
+    def slowly(prover):
+        committer.now[0] += 100
+        return commit(prover)
+
+    committer.it._recipient.commit = slowly
+    committer.it.run(_lines(committer.one_pass((O_PROJ, keys.weights_keys[0]))))
+    (told,) = (line for line in committer.told if "claims" in line)
+    assert (told["claims"], told["left_out"]) == (0, 1) and told["commitments"][0]["error"] == "committed too late"
+    assert not any("picks" in line for line in committer.told) and committer.host.used == 0
+
+
 def test_openings_that_take_long_keep_no_room_from_passes(committer):
     keys, slow, tasks = committer.issuer.issue(10_000), Future(), []
     committer.watcher.ask()
