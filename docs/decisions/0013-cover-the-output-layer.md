@@ -1,6 +1,7 @@
 # 0013: Noise on the output layer, in graphs of its own
 
-**Status:** accepted. It hasn't run on a GPU at the pinned upstream version
+**Status:** accepted. It ran on H100s at the pinned upstream version on
+2026-12-30, in `scripts/gpu_test.py`
 
 ## Context
 

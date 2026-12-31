@@ -12,7 +12,7 @@ weights are small and random, except where the table says otherwise.
 | SETUP, on a real model | Real Llama 3.1 8B matrices of the transformer layers, one with a changed value | `test_real_weights` | CPU in CI; H100, 2026-12-03 |
 | SETUP: settings | Every default, and refusal of wrong or unknown values | `test_settings` | CPU |
 | ISSUE_KEYS | When keys change and expire; upstream's own client reads them; signatures | `test_beacon` | CPU; H100, 2026-12-03 |
-| NOISY_MULTIPLY | The hash of each tile that the GPU computes is the one the verifier recomputes | None on a GPU. By hand | H100, 2026-12-21 and 2026-12-22: 34,573 picked tiles, all equal |
+| NOISY_MULTIPLY | The hash of each tile that the GPU computes is the one the verifier recomputes | None in CI. `scripts/gpu_test.py`, by hand | H100, 2026-12-21 and 2026-12-22: 34,573 picked tiles, all equal. H100, 2026-12-30, at the pinned commit: passed |
 | COMMIT: claims and picks | Picks follow the key, the root and the claims, in proportion to the work | `test_commitment`, `test_tile_hashes` | CPU |
 | OPEN | Weight rows left out and put back byte for byte | `test_quantized_matrix` | CPU |
 | CHECK 1: fresh key | Late, early, unknown, forged | `test_check`, `test_transcript` | CPU |
@@ -34,26 +34,25 @@ upstream's plugin.
 
 ## Not tested
 
-- **The code here against a GPU.** The H100 sessions ran earlier versions of
-  the verifier, and upstream's plugin of 2026-11-30. The final code has only
-  met the CPU prover, and the plugin at the pinned commit hasn't run with the
-  patches on any GPU.
+- **The whole protocol against a GPU.** The H100 sessions up to 2026-12-22 ran
+  earlier versions of the verifier, and upstream's plugin of 2026-11-30. On
+  2026-12-30 the code here passed the short test below on H100s, with the
+  plugin at the pinned commit and every patch. That test builds its own
+  commitments, without the committer or a time limit.
 - **The kernel's part of patch `0009`, and the hooks of `0004`, `0011`, `0012`
-  and `0013` into vLLM**, have no automated test. They need a GPU.
-- **The output layer on a GPU at this pin**: that its graphs record and replay,
-  its hashes recompute, and how far sampling from its 8-bit product changes
-  the tokens.
+  and `0013` into vLLM**, have no automated test. They need a GPU, and ran in
+  the short test.
 - **The committer beside a GPU**: how long the copies hold up the next pass,
   and whether it commits and opens in time under load. The commitments of the
   H100 sessions came from a script that is not in this repository.
 
 ## The next GPU session
 
-`scripts/gpu_test.py` is a first, short session on one H100: whether the tiles
-that the GPU hashed recompute, the output layer's included, under each leaf
-size and while the keys change; what padding holds; rows with one very large
-activation; and how far the next tokens move. `tests/test_gpu_script.py` tests
-its checks on a CPU.
+`scripts/gpu_test.py` is a short session on one H100, which passed on
+2026-12-30. It tests whether the tiles that the GPU hashed recompute, the
+output layer's included, under each leaf size and while the keys change; what
+padding holds; rows with one very large activation; and how far the next tokens
+move. `tests/test_gpu_script.py` tests its checks on a CPU.
 
 The full session on the final code, on one H100 unless noted, should cover:
 
