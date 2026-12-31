@@ -100,7 +100,7 @@ GPU session.
 
 `patches/archive/` keeps patches that v0.2.0 doesn't use. Nothing applies
 them. The earlier pin is `9785d90bd4d98a52b804d4438328bff6d6ebfc1d`, of
-2026-11-30, which the GPU results in the README ran on.
+2026-11-30.
 
 | Patch | What it did | Applies to |
 |---|---|---|

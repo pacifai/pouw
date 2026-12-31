@@ -7,8 +7,8 @@ noise to those multiplications and commits to a hash of every small block of
 the results. The verifier recomputes a sample of the blocks and credits the
 work.
 
-> This branch previews v0.2.0, which is still in review and pinned to
-> upstream's open fp8 pull request. The last release is
+> This is a preview of v0.2.0. Its code is still in review, and it is pinned to
+> upstream's open fp8 pull request. The last full release is
 > [v0.1.0](https://github.com/pacifai/pouw/tree/v0.1.0).
 
 The proof scheme is from
@@ -78,8 +78,8 @@ checks it later ([record 0011](docs/decisions/0011-transcripts.md)).
   sizes too, and a committer beside the server commits to them and opens the
   picks. The patched plugin passed [a short test](scripts/gpu_test.py) on H100s
   on 2026-12-30, at the upstream version that the code uses now. The committer
-  hasn't passed a test beside a GPU server yet. The results below come from an
-  earlier version of both.
+  hasn't passed a test beside a GPU server yet. The results below were measured
+  without it.
 
 ## Coverage and limits
 
@@ -176,54 +176,41 @@ verifier declares each shard in place of the whole matrix
 
 ## Results
 
-Measured on rented NVIDIA H100s on 2026-12-21 and 2026-12-22, serving
-`unsloth/Meta-Llama-3.1-8B-Instruct`. **Every figure is of upstream's plugin of
-2026-11-30**, commit
-[`9785d90b`](https://github.com/pearl-research-labs/pearl/commit/9785d90bd4d98a52b804d4438328bff6d6ebfc1d),
-with the patches that pouw had for it
-([commit `db952d7`](https://github.com/pacifai/pouw/tree/db952d7/patches)). Upstream rebuilt the
-plugin in December, so the figures say nothing about its speed today.
+Measured on rented NVIDIA H100s on 2026-12-30, serving
+`unsloth/Meta-Llama-3.1-8B-Instruct` with vLLM 0.34.0, upstream's plugin of
+2026-12-28 (commit
+[`c6ef2ce8`](https://github.com/pearl-research-labs/pearl/commit/c6ef2ce85e4a7848841973bdf04650681f7532a7),
+the one pinned here), and the patches here. The code ran at
+[commit `020e6ff`](https://github.com/pacifai/pouw/tree/020e6ffc1a6124603d9d0f871fe9122bf11ffff6),
+which has the same code as this version and older documents.
 
-The plugin ran with a minimum batch of 4 rows and batch sizes from 64 rows
-up; at its defaults then, batches under 1,024 rows ran without noise. The
-commitments used the default proven share, and a longer maximum key age than
-the default, because the session's script committed minutes after each key was
-issued. Most loads ran once or twice, and numbers are comparable only within
-one figure. The code has changed since, and
-[docs/testing.md](docs/testing.md) lists what the next session has to repeat.
+The plugin's settings let noise run at every batch size, down to a single row,
+and on the output layer. At its defaults, only batches of 2,048 to 4,096 rows
+run with noise. The keys stayed fixed, and nothing was committed or opened, so
+the cost of both is not in these figures. Numbers are comparable only within
+one figure.
 
-The verifier recomputed 30,864 picked tiles from commitments under four
-loads, and every hash matched the one the GPU committed.
+| Load | Parallel requests | Prompt tokens | Answer tokens |
+|---|---|---|---|
+| Full batches | 400, more than fit in the GPU's memory at once | 2,048 | 64 |
+| Mixed | 64 | 1,024 | 256 on average |
+| Chat | 48 | 512 | 256 on average |
+| Generation | 32 | 128 | 1,024 on average |
 
 ![Throughput by load](docs/figures/throughput.png)
 
-Serving with noisy multiplications was 1.2 times slower than the bf16
-checkpoint with full batches, and 2.7 times slower when the GPU mostly
-generated tokens for a few requests. The plugin's fp8 weights alone are
-faster than bf16, the gray part of each bar, so against them the slowdown
-was 1.6 to 3.1 times. Hashing and adding noise cost a fixed time for each
-multiplication, which a small batch spreads over less work.
+Serving with noisy multiplications was 1.4 to 1.7 times slower than the same
+8-bit model without noise. Quantizing by itself makes the model faster, so
+against the bf16 checkpoint it was as fast with full batches, and 1.6 times
+slower when the GPU mostly generated tokens. Hashing and adding noise cost a
+fixed time for each multiplication, which a small batch spreads over less work.
+Each bar is the median of three runs, which differ by 6% at most.
 
 ![Coverage by load](docs/figures/coverage.png)
 
 Coverage is the share of a model's multiply-adds that ran the noisy
-multiplication. It was 92% to 96% under every load. The rest is the output
-layer, up to 6% during generation, and attention, under 4%, whose share
-grows with the length of the context. The output layer ran without noise in
-this session, before the patch that adds it. Coverage was measured in vLLM's
-eager mode.
-
-![Noise overhead per layer](docs/figures/noise-overhead.png)
-
-The time of one layer's four noisy multiplications against plain ones on the
-same fp8 weights, run outside vLLM. "Original plugin" is upstream's of
-2026-11-30, which started each of a multiplication's four kernels from
-Python, a fixed delay that made a layer 14 times as slow as plain at 64 rows.
-It added no noise below 1,024 rows by itself, so that point is one that
-pouw's settings asked for. Recording the kernels in a CUDA graph and replaying
-them took 3.5 times as long as plain. At 8,192 rows the two took 1.4 and 1.3
-times as long. Upstream's plugin now records them in vLLM's graphs itself, and
-the chart doesn't show its overhead.
+multiplication. It was 96% to 98% under every load. The rest is attention,
+under 4%, whose share grows with the length of the context.
 
 ![Verifier cost by proven share](docs/figures/verifier-cost.png)
 
@@ -232,8 +219,19 @@ the verifier 74 ms on one CPU core. At the default of 99%, a commitment's
 4,414 picks take about 5.4 minutes of one core, and the checks run in parallel
 across cores.
 
-Earlier measurements are in this file at
-[v0.1.0](https://github.com/pacifai/pouw/tree/v0.1.0).
+![Covert training speed by credit earned](docs/figures/covert-training.png)
+
+A cheater can train on the GPU that serves the declared model. Here both ran at
+once, with NVIDIA's Multi-Process Service. 100% of the credit is the most that
+the GPU earned under any load without training, and 100% of the speed is that of
+training alone. With full batches, training ran at 46% of its speed while the
+GPU earned 62% of the credit. During generation, which earns little credit even
+without training, it ran at 88%. The credit was computed from the plugin's log
+of its multiplications, not from opened tiles. Low credit doesn't show that
+there was training, since a GPU with fewer requests also earns less.
+
+Earlier measurements, of upstream's plugin of 2026-11-30, are in this file at
+[commit `ffc8708`](https://github.com/pacifai/pouw/tree/ffc8708d57c3cfb89373f6cdd056caa8370fd375).
 
 ## Security
 

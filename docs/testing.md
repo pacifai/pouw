@@ -70,8 +70,8 @@ The full session on the final code, on one H100 unless noted, should cover:
    much credit as it can.
 5. **Other weights.** A served model with one weight changed in each matrix is
    refused.
-6. **Speed and coverage** by load, and the verifier's cost for each proven
-   share, to replace the README's figures.
+6. **Speed** by load with the committer running and keys that change. The
+   README's figures leave both out.
 7. **Rows with one very large activation**, which language models are known to
    produce at their first token. How many of an honest server's tiles does the
    filter ignore, and does every other one recompute?

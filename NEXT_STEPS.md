@@ -14,10 +14,6 @@ decision record.
   picks of a fully loaded H100's five seconds takes about 30 seconds, by
   arithmetic from single openings, most of it hashing the activations again.
 
-- [ ] **Measure the noise's cost at the new pin.** The README's figures are of
-  upstream's plugin of 2026-11-30. It has since moved its kernels into vLLM's
-  graphs, as our patches did, so its own overhead has changed.
-
 - [ ] **Find out whether every honest tile now recomputes.** The verifier allows
   for the one known way in which a GPU rounds otherwise than upstream's library
   ([record 0015](docs/decisions/0015-either-rounding.md)). If a GPU session
