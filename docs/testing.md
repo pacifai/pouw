@@ -26,7 +26,7 @@ weights are small and random, except where the table says otherwise.
 | Transcripts | Written by `prove` with a beacon, and checked without it by `check-transcripts` | `test_transcript`, `test_cli` | CPU |
 | The live verifier | Openings checked at once, slow and vanishing clients, oversized requests | `test_cli`, `test_json_rpc`, `test_gil` | CPU |
 | Coverage report | Work split by operation and reason, the output layer's by request, on made-up logs | `test_coverage` | CPU |
-| The GPU's committer | Passes copied out of a layer's buffers become a transcript that earns credit; repeats, unknown matrices and keys, and passes without room are left out; each key is committed on time, on a clock that the test moves | `test_committer` | CPU, with ordinary memory for the GPU's |
+| The GPU's committer | Passes copied out of a layer's buffers become a transcript that earns credit; repeats, unknown matrices and keys, and passes without room are left out; each key is committed on time and once, on a clock that the test moves; openings that take long keep no room from new passes | `test_committer` | CPU, with ordinary memory for the GPU's |
 | The B200's kernel | The changed function writes each tile's hash once and in its place, and every batch size of Llama 3.1 8B has a tuning that a B300 can run | `test_b200_kernel` | CPU, with stand-ins for the kernel's compiler |
 | The B200's tiles | A verifier set to a B200 credits them and refuses an H100's | `test_check` | CPU |
 | The patched plugin | Its batch sizes, its step log, what each layer keeps for a commitment and hands over after each pass, zeros in the rows that vLLM adds, and the output layer's graphs and refusals, with stand-ins for the kernels, the graphs and vLLM | `test_plugin_patches` | CPU |

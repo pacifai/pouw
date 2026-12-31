@@ -7,10 +7,9 @@ and so can a local run of the verifier. committer.py is the GPU's.
 
 from __future__ import annotations
 
-import io
 import json
 import threading
-from collections.abc import Buffer, Iterable, Iterator
+from collections.abc import Buffer, Iterator
 from itertools import groupby
 from pathlib import Path
 
@@ -94,7 +93,8 @@ class Prover:
         return list(self.each_opening())
 
 
-# What takes a prover's commitments and openings has commit(prover), and open(openings), which gives their number.
+# What takes a prover's commitments and openings has commit(prover), and open(digest, openings), which takes openings of
+# the commitment with that digest, each as JSON, and gives how many it took.
 class LiveVerifier:
     """Answers a prover's calls as they come. Commitments and openings can go out at once, on a connection each."""
 
@@ -104,16 +104,16 @@ class LiveVerifier:
     def commit(self, prover: Prover) -> dict:
         return {"commitment": self._commitments.call(COMMIT, prover.commit())["reason"]}
 
-    def open(self, openings: Iterable[dict]) -> int:
+    def open(self, digest: str, openings: list[str]) -> int:
         """How many the verifier accepted."""
-        return sum(answer["accepted"] for answer in self._openings.call_each(OPEN, list(openings)))
+        return sum(answer["accepted"] for answer in self._openings.call_each(OPEN, openings))
 
 
 class Transcript:
     """A file for a verifier to check later. The client's other side is a beacon, which stamps each commitment.
 
     With keep_one_in, it keeps every commitment and the openings of about one in that many, for a run whose
-    openings would fill the disk. It writes the others out too, and drops them, so that a prover's speed stays.
+    openings would fill the disk.
     """
 
     def __init__(self, client: RpcClient, path: Path, keep_one_in: int = 1):
@@ -131,19 +131,13 @@ class Transcript:
             self._file.flush()
         return {"commitment": "stamped"}
 
-    def open(self, openings: Iterable[dict]) -> int:
-        lines, opened = io.StringIO(), 0
-        for opening in openings:
-            start = lines.tell()
-            append(lines, OPEN, opening)
-            if int(opening["commitment"][:8], 16) % self._keep_one_in:
-                lines.seek(start)
-                lines.truncate()
-            opened += 1
-        with self._writing:
-            self._file.write(lines.getvalue())
-            self._file.flush()
-        return opened
+    def open(self, digest: str, openings: list[str]) -> int:
+        if int(digest[:8], 16) % self._keep_one_in == 0:
+            with self._writing:
+                for opening in openings:
+                    append(self._file, OPEN, opening)
+                self._file.flush()
+        return len(openings)
 
 
 def random_activations(m: int, k: int, seed: int | None = None) -> QuantizedMatrix:
@@ -166,6 +160,6 @@ def run(
         for B in matrices:
             prover.multiply(random_activations(m, B.shape[1]), B, format=format)
         committed = recipient.commit(prover)
-        openings = prover.openings()
-        opened = f"{recipient.open(openings)} of {len(openings)}"
+        openings = [json.dumps(opening) for opening in prover.each_opening()]
+        opened = f"{recipient.open(prover.commitment.digest.hex(), openings)} of {len(openings)}"
         print(json.dumps({"tiles": prover.commitment.tiles, **committed, "opened": opened}))

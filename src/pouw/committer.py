@@ -6,8 +6,12 @@ standard input. The tiles' hashes are copied to the host at once, and the
 activations, which are six times larger, stay on the GPU until the commitment
 has picked its tiles. Only the multiplications with a picked tile are copied. A
 GPU with little memory and fast copies can have everything copied at once
-instead. A key's multiplications are committed a little after the next key was issued, and
-opened on other processes while the next ones are committed.
+instead. A key's multiplications are committed a little after the next key was
+issued, and opened on other processes while the next ones are committed.
+
+Openings can take longer than keys do, so they hold nothing that new passes
+need: once the picked activations are copied to a room of their own, everything
+else of that commitment is given back.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass, field
 from functools import cached_property
 from itertools import accumulate, groupby
@@ -39,6 +44,8 @@ POLL_S, GATHER_S = 0.5, 0.1
 # Keys that the committer remembers, and the claims under each: more than a commitment has time for.
 KEPT_KEYS = 32
 KEPT_LAYOUTS = 4096
+# The share of the host's memory for the picked activations, which wait there for an opener. The rest is for passes.
+PICKS_SHARE = 1 / 3
 # What is copied from the GPU at once, and the picked activations that one task of an opener holds.
 COPY_BYTES, TASK_BYTES, TASK_PICKS = 256 << 20, 64 << 20, 64
 # How often a line of the log says how far behind the committer is.
@@ -136,10 +143,12 @@ def read_passes(lines: Iterable[str]) -> Iterator[tuple[Pass, Layout]]:
 
 
 class Ring:
-    """Room in a fixed memory, taken in one order. A piece that is given back is free once the older ones are too."""
+    """Room in a fixed memory from first on, taken in one order. A piece that is given back is free once the older ones
+    are too."""
 
-    def __init__(self, size: int):
+    def __init__(self, size: int, first: int = 0):
         self.size = size
+        self._first = first
         # The end of each piece, by its start, oldest first.
         self._taken: dict[int, int] = {}
         self._given_back: set[int] = set()
@@ -160,11 +169,11 @@ class Ring:
             else:
                 return None
             self._taken[start] = start + size
-            return start
+            return self._first + start
 
     def give_back(self, start: int) -> None:
         with self._lock:
-            self._given_back.add(start)
+            self._given_back.add(start - self._first)
             while self._taken and (oldest := next(iter(self._taken))) in self._given_back:
                 self._given_back.remove(oldest)
                 del self._taken[oldest]
@@ -232,7 +241,8 @@ class GpuMemory:
 
 
 class HostMemory:
-    """Memory that the committer shares with its openers, given out in pieces."""
+    """Memory that the committer shares with its openers, given out in pieces: some for passes, and some for the picked
+    activations, so that openings that take long keep no pass out."""
 
     def __init__(self, size: int):
         # A file in memory of its own, since a container's /dev/shm is often small.
@@ -245,12 +255,12 @@ class HostMemory:
         self.array = self.tensor.numpy()
         # What CUDA answered to pinning it: 0 if it did, 801 in confidential computing mode, None without a GPU.
         self.pin_error = self._pin()
-        self._ring = Ring(size)
-        self.take, self.give_back = self._ring.take, self._ring.give_back
+        for_passes = size - int(size * PICKS_SHARE)
+        self.passes, self.picks = Ring(for_passes), Ring(size - for_passes, for_passes)
 
     @property
     def used(self) -> int:
-        return self._ring.used
+        return self.passes.used + self.picks.used
 
     def _pin(self) -> int | None:
         """Lets the GPU copy straight into it, which is several times faster, where CUDA allows it."""
@@ -277,16 +287,30 @@ class Taken:
 
 
 @dataclass
-class Waiting:
-    """What waits for an activations key's commitment, and how many of its passes are in the commitment already."""
+class Share:
+    """Passes under one activations key that were taken in together."""
 
+    activations_key: str
     passes: list[Taken] = field(default_factory=list)
-    provers: list[Prover] = field(default_factory=list)
-    added: int = 0
     # Pieces of the host's memory with the passes' hashes.
     held: list[int] = field(default_factory=list)
+    # Launches that found no room, and the milliseconds that the passes held up the server.
     left_out: int = 0
     held_ms: float = 0.0
+
+
+@dataclass
+class Waiting(Share):
+    """What waits for an activations key's commitment, and how many of its passes are in the commitment already."""
+
+    provers: list[Prover] = field(default_factory=list)
+    added: int = 0
+
+    def add(self, share: Share) -> None:
+        self.passes += share.passes
+        self.held += share.held
+        self.left_out += share.left_out
+        self.held_ms += share.held_ms
 
 
 class KeyWatcher:
@@ -315,8 +339,8 @@ class KeyWatcher:
 
 
 class Committer:
-    """Commits to the passes it is told of. One more thread copies the picked activations, and another takes the
-    openings from the openers and sends them.
+    """Commits to the passes it is told of. More threads copy the passes, copy the picked activations, and take the
+    openings from the openers and send them. Copies let the interpreter go, so all of it goes on at once.
 
     release is told the start of each pass whose room on the GPU is free again, and report gets a line for the log.
     """
@@ -336,6 +360,8 @@ class Committer:
         copy_all: bool = False,
     ):
         self._gpu, self._host, self._openers, self._copy_everything = gpu, host, openers, copy_all
+        # Where the picked activations are copied from.
+        self._activations = GpuMemory(host.tensor) if copy_all else gpu
         self._matrices = weights.matrices
         self._roots = BuiltOnce(lambda key, name: weights.matrices[name].roots(key))
         self._keys = keys
@@ -352,45 +378,89 @@ class Committer:
         self._waiting: dict[str, Waiting] = {}
         # Every claim made under a key, since a multiplication counts once.
         self._claimed: dict[str, set[Claim]] = {}
-        self._to_copy: queue.SimpleQueue[tuple[str, list[Prover], Waiting] | None] = queue.SimpleQueue()
+        # The keys whose commitments were made, and the launches that came too late for them. A second commitment would
+        # have as many picks as the first, and take as long to open, for the few passes that come late.
+        self._committed: dict[str, None] = {}
+        self._late = 0
+        self._to_copy: queue.SimpleQueue[tuple[list[Prover], Waiting] | None] = queue.SimpleQueue()
         self._to_send: queue.SimpleQueue[Callable[[], None] | None] = queue.SimpleQueue()
-        self._busy_s = 0.0
-        self._reported = time.time(), 0, 0.0, 0.0
+        self._busy_s, self._hashing_s = 0.0, 0.0
+        self._reported = time.time(), 0, 0.0, 0.0, 0.0
 
     def run(self, lines: Iterable[str]) -> None:
         """Commits to every pass in lines, and returns once the last commitment is opened."""
         arrived: queue.SimpleQueue[tuple[Pass, Layout] | None] = queue.SimpleQueue()
+        shares: queue.SimpleQueue[Share | None] = queue.SimpleQueue()
+        failed = []
 
         def read() -> None:
             for one in read_passes(lines):
                 arrived.put(one)
             arrived.put(None)
 
-        threading.Thread(target=read, daemon=True).start()
+        def take_in() -> None:
+            try:
+                more = True
+                while more:
+                    passes, more = self._next_passes(arrived)
+                    for share in self._take_in(passes):
+                        shares.put(share)
+            except Exception as e:
+                failed.append(e)
+            shares.put(None)
+
+        for each in (read, take_in):
+            threading.Thread(target=each, daemon=True).start()
         threads = [threading.Thread(target=each) for each in (self._copy_all, self._send_all)]
         for thread in threads:
             thread.start()
         try:
-            self._commit_all(arrived)
+            self._commit_all(shares, arrived.qsize)
         finally:
             self._to_copy.put(None)
             for thread in threads:
                 thread.join()
+        if failed:
+            raise failed[0]
 
-    def _commit_all(self, arrived: queue.SimpleQueue[tuple[Pass, Layout] | None]) -> None:
+    def _commit_all(self, shares: queue.SimpleQueue[Share | None], passes_waiting: Callable[[], int]) -> None:
         more = True
         while more:
-            passes, more = self._next_passes(arrived)
+            some, more = self._next_shares(shares)
             started = time.time()
-            self._take_in(passes)
+            for share in some:
+                self._wait_for_commitment(share)
             for name in list(self._waiting):
                 self._add(name)
                 if self._key_age_s(name) >= self._commit_after_s:
                     self._commit(name)
             self._busy_s += time.time() - started
-            self._report_load(arrived.qsize())
+            self._report_load(passes_waiting() + shares.qsize())
         for name in list(self._waiting):
             self._commit(name)
+        if self._late:
+            self._report_key(Share(""), 0, [])
+
+    @staticmethod
+    def _next_shares(shares: queue.SimpleQueue[Share | None]) -> tuple[list[Share], bool]:
+        """Every share that is there, or the next one if it comes within a moment, and whether more can follow."""
+        some = []
+        try:
+            for _ in range(1 + shares.qsize()):
+                if (one := shares.get(timeout=GATHER_S)) is None:
+                    return some, False
+                some.append(one)
+        except queue.Empty:
+            pass
+        return some, True
+
+    def _wait_for_commitment(self, share: Share) -> None:
+        name = share.activations_key
+        if name not in self._committed:
+            self._waiting.setdefault(name, Waiting(name)).add(share)
+            return
+        self._late += share.left_out + _launches(share.passes)
+        self._free(share)
 
     def _next_passes(self, arrived: queue.SimpleQueue) -> tuple[list[tuple[Pass, Layout]], bool]:
         """The passes that arrive within a moment, and whether more can follow."""
@@ -410,30 +480,40 @@ class Committer:
     def _key_age_s(name: str) -> float:
         return time.time() - ActivationsKey(bytes.fromhex(name)).issued_at
 
-    def _take_in(self, passes: list[tuple[Pass, Layout]]) -> None:
+    def _take_in(self, passes: list[tuple[Pass, Layout]]) -> Iterator[Share]:
         """Copies the passes' hashes and roots to the host, and everything else too if told to."""
         for name, under_it in groupby(passes, key=lambda one: one[0].activations_key):
-            under_it, waiting = list(under_it), self._waiting.setdefault(name, Waiting())
-            waiting.left_out += sum(told.left_out for told, _ in under_it)
-            waiting.held_ms += sum(told.held_ms for told, _ in under_it)
+            under_it, share = list(under_it), Share(name)
+            share.left_out = sum(told.left_out for told, _ in under_it)
+            share.held_ms = sum(told.held_ms for told, _ in under_it)
             sizes = [layout.size if self._copy_everything else layout.head_size for _, layout in under_it]
-            start = self._host.take(sum(sizes))
+            start = self._host.passes.take(sum(sizes))
             if start is None:
-                waiting.left_out += sum(len(layout.launches) for _, layout in under_it)
+                share.left_out += sum(len(layout.launches) for _, layout in under_it)
                 for told, _ in under_it:
                     self._release(told.start)
+                yield share
                 continue
-            waiting.held.append(start)
+            share.held.append(start)
             self._gpu.copy(
                 [(told.start, size) for (told, _), size in zip(under_it, sizes)],
                 self._host.tensor[start : start + sum(sizes)],
             )
             for (told, layout), size in zip(under_it, sizes):
                 head = self._host.array[start : start + layout.head_size]
-                waiting.passes.append(Taken(told, layout, head, start if self._copy_everything else None))
+                share.passes.append(Taken(told, layout, head, start if self._copy_everything else None))
                 start += size
                 if self._copy_everything:
                     self._release(told.start)
+            yield share
+
+    def _free(self, share: Share) -> None:
+        """Gives back what the passes still hold, on the GPU and on the host."""
+        for taken in share.passes:
+            if taken.at is None:
+                self._release(taken.told.start)
+        for start in share.held:
+            self._host.passes.give_back(start)
 
     def _add(self, name: str) -> None:
         """Adds a key's new passes to its commitments, once the beacon has shown the key, and hashes their hashes.
@@ -456,8 +536,10 @@ class Committer:
                 provers[-1].add(claim, (taken, number), [taken.head[start:end]])
                 claimed.add(claim)
         waiting.added = len(waiting.passes)
+        started = time.time()
         for prover in provers:
             prover.hash_ahead()
+        self._hashing_s += time.time() - started
 
     def _claims(self, taken: Taken, weights_keys: dict[str, WeightsKey]) -> Iterator[Claim | None]:
         """The claim of each launch, or None if it can't be claimed."""
@@ -483,6 +565,8 @@ class Committer:
     def _commit(self, name: str) -> None:
         """Commits to what was added for a key, unless its time has passed, and leaves the picks to be copied."""
         waiting = self._waiting.pop(name)
+        self._committed[name] = None
+        _keep_last(self._committed, KEPT_KEYS)
         in_time = self._key_age_s(name) < self._max_key_age_s
         committed, sent = [], []
         for prover in waiting.provers if in_time else []:
@@ -500,61 +584,59 @@ class Committer:
                     **answer,
                 }
             )
+        self._report_key(waiting, sum(len(prover.products) for prover in committed), sent)
+        self._to_copy.put((committed, waiting))
+
+    def _report_key(self, share: Share, claims: int, sent: list[dict]) -> None:
+        """What was committed of a key's launches or left out. That counts what came too late for the keys before it."""
+        launches, late, self._late = _launches(share.passes), self._late, 0
         self._report(
             {
-                "activations_key": name,
+                "activations_key": share.activations_key,
                 "time": time.time(),
-                "passes": len(waiting.passes),
-                "launches": sum(len(taken.layout.launches) for taken in waiting.passes),
-                "claims": sum(len(prover.products) for prover in committed),
-                "left_out": waiting.left_out,
-                "held_ms": round(waiting.held_ms, 1),
+                "passes": len(share.passes),
+                "launches": launches if claims else 0,
+                "claims": claims,
+                "left_out": share.left_out + late + (0 if claims else launches),
+                "late": late,
+                "held_ms": round(share.held_ms, 1),
                 "commitments": sent,
             }
         )
-        self._to_copy.put((name, committed, waiting))
 
     def _copy_all(self) -> None:
-        """Copies the picked multiplications' activations of each key, and frees its room on the GPU."""
+        """Copies the picked multiplications' activations of each key, and gives back everything else of it."""
         while (key := self._to_copy.get()) is not None:
-            name, provers, waiting = key
+            provers, waiting = key
             for prover in provers:
                 try:
-                    self._open(name, prover)
+                    self._open(waiting.activations_key, prover)
                 except Exception as e:  # Such as a server that has gone, and its memory with it.
                     self._report(
                         {"commitment": prover.commitment.digest.hex(), "error": f"{type(e).__name__}: {e}"[:300]}
                     )
-            for taken in waiting.passes:
-                if taken.at is None:
-                    self._release(taken.told.start)
-            self._to_send.put(lambda held=waiting.held: [self._host.give_back(start) for start in held])
+            self._free(waiting)
         self._to_send.put(None)
 
     def _open(self, name: str, prover: Prover) -> None:
-        """Copies the picked multiplications of a commitment to the host, a few at a time, and has them opened."""
+        """Copies the picked multiplications of a commitment, a few at a time, to where the openers read them."""
         started, digest = time.time(), prover.commitment.digest.hex()
         counts = {"picks": 0, "opened": 0, "picked_claims": 0, "copied": 0}
         for picked in self._tasks(prover):
             counts["picks"] += sum(len(tiles) for *_, tiles in picked)
             counts["picked_claims"] += len(picked)
-            if self._copy_everything:
-                task = [Picked(claim, leaf, at, tiles) for claim, leaf, at, _, tiles in picked]
-                opened = self._openers.open(prover.keys_message, self._gpu_type, digest, task)
-                self._to_send.put(lambda opened=opened: self._send(opened, None, counts))
-                continue
             pieces = [(at, size) for _, _, at, size, _ in picked]
             size = sum(size for _, size in pieces)
-            while (start := self._host.take(size)) is None:
-                if size > self._host.array.size // 2:
+            while (start := self._host.picks.take(size)) is None:
+                if size > self._host.picks.size // 2:
                     raise RuntimeError(f"{size} bytes of picked activations don't fit in the host's memory")
                 time.sleep(0.01)
-            self._gpu.copy(pieces, self._host.tensor[start : start + size])
+            self._activations.copy(pieces, self._host.tensor[start : start + size])
             places = accumulate((size for _, size in pieces), initial=start)
             task = [Picked(claim, leaf, at, tiles) for (claim, leaf, _, _, tiles), at in zip(picked, places)]
             opened = self._openers.open(prover.keys_message, self._gpu_type, digest, task)
             counts["copied"] += size
-            self._to_send.put(lambda opened=opened, start=start: self._send(opened, start, counts))
+            self._to_send.put(lambda opened=opened, start=start: self._send(digest, opened, start, counts))
         copied_s = round(time.time() - started, 2)
 
         def finish() -> None:
@@ -582,14 +664,13 @@ class Committer:
         if task:
             yield task
 
-    def _send(self, opened: object, start: int | None, counts: dict) -> None:
+    def _send(self, digest: str, opened: Future[list[str]], start: int, counts: dict) -> None:
         try:
-            counts["opened"] += self._recipient.open(opened.result())
+            counts["opened"] += self._recipient.open(digest, opened.result())
         except Exception as e:  # A task's own failure, or the verifier's connection. The other openings go on.
             counts["error"] = f"{type(e).__name__}: {e}"[:300]
         finally:
-            if start is not None:
-                self._host.give_back(start)
+            self._host.picks.give_back(start)
 
     def _send_all(self) -> None:
         while (step := self._to_send.get()) is not None:
@@ -597,10 +678,10 @@ class Committer:
 
     def _report_load(self, passes_waiting: int) -> None:
         """Every few seconds, how much the committer did and how far behind it is."""
-        now, (then, copied, copying_s, busy_s) = time.time(), self._reported
+        now, (then, copied, copying_s, busy_s, hashing_s) = time.time(), self._reported
         if now - then < LOAD_S:
             return
-        self._reported = now, self._gpu.copied, self._gpu.copying_s, self._busy_s
+        self._reported = now, self._gpu.copied, self._gpu.copying_s, self._busy_s, self._hashing_s
         self._report(
             {
                 "load": round(now - then, 2),
@@ -608,12 +689,18 @@ class Committer:
                 "copied_gb": round((self._gpu.copied - copied) / 1e9, 3),
                 "copying_s": round(self._gpu.copying_s - copying_s, 3),
                 "committing_s": round(self._busy_s - busy_s, 3),
+                "hashing_s": round(self._hashing_s - hashing_s, 3),
                 "passes_waiting": passes_waiting,
                 "keys_to_copy": self._to_copy.qsize(),
                 "steps_to_send": self._to_send.qsize(),
-                "host_gb": round(self._host.used / 1e9, 2),
+                "host_gb": round(self._host.passes.used / 1e9, 2),
+                "picks_gb": round(self._host.picks.used / 1e9, 2),
             }
         )
+
+
+def _launches(passes: list[Taken]) -> int:
+    return sum(len(taken.layout.launches) for taken in passes)
 
 
 def _keep_last(values: dict, count: int) -> None:

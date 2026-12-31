@@ -30,29 +30,39 @@ class MerkleTree:
 
     def add(self, pieces: Iterable[np.ndarray]) -> None:
         """Hashes more data. The tree above it is built when its root or a path is first asked for."""
-        for held in self._joined(pieces):
-            self._held = held
-            if len(self._held) > self._leaf_bytes:
-                # At least one byte stays held, since the only leaf of a tree is hashed otherwise than one of several.
-                whole = (len(self._held) - 1) // self._leaf_bytes * self._leaf_bytes
-                self._leaf_hashes.append(
-                    chunk_cvs(self._held[:whole], self._key, self._hashed_leaves, self._leaf_bytes)
-                )
+        for some in self._at_once(pieces):
+            size = sum(len(piece) for piece in some)
+            # At least one byte stays held, since the only leaf of a tree is hashed otherwise than one of several.
+            whole = max(0, (size - 1) // self._leaf_bytes) * self._leaf_bytes
+            self._held = self._cut(some, size - whole)
+            if whole:
+                self._leaf_hashes.append(chunk_cvs(b"".join(some), self._key, self._hashed_leaves, self._leaf_bytes))
                 self._hashed_leaves += whole // self._leaf_bytes
-                self._held = self._held[whole:]
         self.__dict__.pop("_layers", None)
 
-    def _joined(self, pieces: Iterable[np.ndarray]) -> Iterator[bytes]:
+    @staticmethod
+    def _cut(some: list[memoryview], size: int) -> bytes:
+        """Takes the last size bytes off some."""
+        cut = b""
+        while len(cut) < size:
+            piece = some.pop()
+            keep = max(0, len(piece) - (size - len(cut)))
+            cut = piece[keep:].tobytes() + cut
+            if keep:
+                some.append(piece[:keep])
+        return cut
+
+    def _at_once(self, pieces: Iterable[np.ndarray]) -> Iterator[list[memoryview]]:
         """What is held and the next pieces, many at once, since a call can take a millisecond to wake its threads."""
         some, size = [], 0
         for piece in pieces:
             some.append(np.ascontiguousarray(piece).reshape(-1).view(np.uint8).data)
             size += piece.nbytes
             if size >= JOINED_BYTES:
-                yield b"".join([self._held, *some])
+                yield [memoryview(self._held), *some]
                 some, size = [], 0
         if some:
-            yield b"".join([self._held, *some])
+            yield [memoryview(self._held), *some]
 
     @property
     def leaves(self) -> int:

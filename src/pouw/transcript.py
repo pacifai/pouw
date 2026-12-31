@@ -22,8 +22,10 @@ OPEN = "open"
 TIMESTAMP = "timestamp"
 
 
-def append(file: TextIO, method: str, params: dict) -> None:
-    file.write(json.dumps({"method": method, "params": params}) + "\n")
+def append(file: TextIO, method: str, params: dict | str) -> None:
+    """Adds a call. A string is taken as params that are JSON already."""
+    params = params if isinstance(params, str) else json.dumps(params)
+    file.write(f'{{"method": {json.dumps(method)}, "params": {params}}}\n')
 
 
 def records(path: Path) -> Iterator[tuple[object, object]]:

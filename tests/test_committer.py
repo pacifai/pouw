@@ -5,6 +5,8 @@ The CPU computes what a GPU would leave, and ordinary memory stands in for the G
 
 import json
 import queue
+import threading
+import time
 from collections import Counter
 from concurrent.futures import Future
 from dataclasses import replace
@@ -91,6 +93,10 @@ def test_ring_frees_the_oldest_pieces_first():
     ring.give_back(0)
     assert [ring.take(50), ring.take(11), ring.take(10)] == [0, None, 50]
     assert ring.take(1) is None and Ring(10).take(11) is None
+    later = Ring(10, first=100)
+    assert [later.take(6), later.take(4)] == [100, 106]
+    later.give_back(100)
+    assert later.take(5) == 100 and later.used == 9
 
 
 @pytest.fixture
@@ -172,7 +178,7 @@ class _Commitments:
         self.claims.append([(claim.m, claim.n) for claim in prover.commitment.claims])
         return {}
 
-    def open(self, openings):
+    def open(self, digest, openings):
         return len(openings)
 
 
@@ -232,7 +238,7 @@ def test_key_is_committed_once_the_next_one_has_been_out_for_a_while(committer):
 
     def passes():
         """One pass, and then only moments in which none comes."""
-        yield committer.one_pass((O_PROJ, keys.weights_keys[0]))
+        yield from committer.it._take_in([committer.one_pass((O_PROJ, keys.weights_keys[0]))])
         for committer.now[0] in (10_005.0, 10_007.0, 10_007.5):
             yield queue.Empty
             committed_by[committer.now[0]] = len(committer.claims)
@@ -245,7 +251,7 @@ def test_key_is_committed_once_the_next_one_has_been_out_for_a_while(committer):
             raise queue.Empty
         return one
 
-    committer.it._commit_all(SimpleNamespace(get=get, qsize=lambda: 0))
+    committer.it._commit_all(SimpleNamespace(get=get, qsize=lambda: 0), lambda: 0)
     # The next key comes at 5 seconds, and the deadline at 15.
     assert committed_by == {10_005.0: 0, 10_007.0: 0, 10_007.5: 1} and committer.claims == [[(4, N)]]
 
@@ -261,10 +267,59 @@ def test_what_cannot_be_claimed_is_left_out(committer):
     raw = keys.activations_key.raw
     unknown = raw[:40] + bytes([raw[40] ^ 1]) + raw[41:]
     committer.it.run(_lines(committer.one_pass((O_PROJ, new), activations_key=unknown.hex())))
+    committer.now[0] = 10_005
+    committer.watcher.ask()
     late = committer.one_pass((O_PROJ, new), seed=1)
     committer.now[0] += 100
     committer.it.run(_lines(late))
-    assert len(committer.claims) == 1 and [line["claims"] for line in committer.told if "claims" in line] == [1, 0, 0]
+    told = [(line["claims"], line["launches"], line["left_out"]) for line in committer.told if "claims" in line]
+    assert len(committer.claims) == 1 and told == [(1, 3, 0), (0, 0, 1), (0, 0, 1)]
+
+
+@pytest.mark.parametrize("copy_all", [False, True])
+def test_a_key_is_committed_once_and_later_passes_give_their_room_back(committer, copy_all):
+    keys = committer.issuer.issue(10_000)
+    committer.watcher.ask()
+    if copy_all:
+        committer.it._copy_everything, committer.it._activations = True, GpuMemory(committer.host.tensor)
+    committer.it.run(_lines(committer.one_pass((O_PROJ, keys.weights_keys[0]))))
+    committer.it.run(_lines(committer.one_pass((O_PROJ, keys.weights_keys[0]), seed=1)))
+    told = [(line["claims"], line["left_out"], line["late"]) for line in committer.told if "claims" in line]
+    assert len(committer.claims) == 1 and told == [(1, 0, 0), (0, 1, 1)]
+    assert committer.released == [0, 0] and committer.host.used == 0
+
+
+def test_openings_that_take_long_keep_no_room_from_passes(committer):
+    keys, slow, tasks = committer.issuer.issue(10_000), Future(), []
+    committer.watcher.ask()
+    committer.it._openers = SimpleNamespace(open=lambda *task: tasks.append(task) or slow)
+
+    def lines():
+        yield from _lines(committer.one_pass((O_PROJ, keys.weights_keys[0])))
+
+    running = threading.Thread(target=committer.it.run, args=[lines()])
+    running.start()
+    for _ in range(1000):
+        if committer.released and not committer.host.passes.used:
+            break
+        time.sleep(0.01)
+    # The opener has the picked activations, and hasn't answered yet.
+    assert committer.released == [0] and committer.host.passes.used == 0 < committer.host.picks.used
+    slow.set_result(["{}"])
+    running.join(timeout=60)
+    assert tasks and not running.is_alive() and committer.host.used == 0
+
+
+def test_an_error_while_passes_are_copied_ends_the_committer(committer, monkeypatch):
+    keys = committer.issuer.issue(10_000)
+    committer.watcher.ask()
+
+    def broken(*_):
+        raise RuntimeError("CUDA error: out of memory")
+
+    monkeypatch.setattr(committer.it._gpu, "copy", broken)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        committer.it.run(_lines(committer.one_pass((O_PROJ, keys.weights_keys[0]))))
 
 
 def test_many_multiplications_take_several_commitments_and_none_counts_twice(committer, monkeypatch):

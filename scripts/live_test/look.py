@@ -10,6 +10,9 @@ from pathlib import Path
 
 from tally import number, read
 
+WAITING = ["passes_waiting", "host_gb", "keys_to_copy", "picks_gb", "steps_to_send"]
+BUSY = ["copying_s", "committing_s", "hashing_s"]
+
 
 def spread(values):
     values = sorted(values)
@@ -36,6 +39,13 @@ for (since, name), (until, _) in zip([(0, "warm-up"), *loads], [*loads, (float("
     print("  keys without a commitment:", sum(not line["commitments"] for line in keys if line["launches"]))
     print("  answers and errors:", dict(Counter(one.get("error", one.get("commitment")) for one in made)))
     print("  opening errors:", dict(Counter(one["error"] for one in after if "error" in one)))
+    print("  of those left out, came after their key's commitment:", sum(line.get("late", 0) for line in keys))
+    during = [line for line in lines if "load" in line and since <= line["time"] < until]
+    if during:
+        most = {one: max(line.get(one, 0) for line in during) for one in WAITING}
+        busy = {one: sum(line.get(one, 0) for line in during) / sum(line["load"] for line in during) for one in BUSY}
+        print("  most that waited:", most)
+        print("  share of the time:", {one: f"{share:.0%}" for one, share in busy.items()})
     held = [line["held_ms"] / line["passes"] for line in keys if line["passes"]]
     print("  a pass was held, ms:", round(statistics.mean(held), 2) if held else "")
 kinds = Counter(("opening" if "tile" in one else "commitment", one["accepted"], one["reason"][:90]) for one in verdicts)

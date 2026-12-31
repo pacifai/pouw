@@ -44,15 +44,19 @@ class RpcClient:
     def call(self, method: str, params: dict | None = None):
         return self.call_each(method, [params or {}])[0]
 
-    def call_each(self, method: str, params: list[dict]) -> list:
-        """One call for each params, a few sent ahead of their answers, and the results in the order given."""
+    def call_each(self, method: str, params: list[dict | str]) -> list:
+        """One call for each params, a few sent ahead of their answers, and the results in the order given.
+
+        A string is taken as params that are JSON already.
+        """
         results = []
         for start in range(0, len(params), MAX_PARALLEL_CALLS):
             sent = []
             for one in params[start : start + MAX_PARALLEL_CALLS]:
                 self._id += 1
                 sent.append(self._id)
-                self._w.write(json.dumps({"jsonrpc": "2.0", "method": method, "id": self._id, "params": one}) + "\n")
+                call = json.dumps({"jsonrpc": "2.0", "method": method, "id": self._id})
+                self._w.write(f'{call[:-1]}, "params": {one if isinstance(one, str) else json.dumps(one)}}}\n')
             self._w.flush()
             by_id = {}
             for _ in sent:

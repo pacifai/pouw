@@ -6,6 +6,7 @@ shares with the committer, and builds their Merkle trees on one thread.
 
 from __future__ import annotations
 
+import json
 import mmap
 import os
 import time
@@ -48,10 +49,11 @@ def _keys(activations_key: str, weights_keys: tuple[str, ...]) -> Keys:
     return Keys.read({"incomplete_header_bytes": activations_key, "ancestor_headers": weights_keys})
 
 
-def open_picked(message: dict, gpu_type: str, commitment: str, picked: list[Picked]) -> list[dict]:
-    """The openings of the picked tiles, as the verifier takes them."""
+def open_picked(message: dict, gpu_type: str, commitment: str, picked: list[Picked]) -> list[str]:
+    """The openings of the picked tiles, as the verifier takes them. Each is JSON already, since at 100 kB apiece,
+    writing them would keep the committer's only interpreter from committing."""
     keys = _keys(message["incomplete_header_bytes"], tuple(message["ancestor_headers"]))
-    return [opening for one in picked for opening in _open(keys, gpu_type, commitment, one)]
+    return [json.dumps(opening) for one in picked for opening in _open(keys, gpu_type, commitment, one)]
 
 
 def _open(keys: Keys, gpu_type: str, commitment: str, one: Picked) -> list[dict]:
@@ -86,7 +88,7 @@ class Openers:
         for started in [self._pool.submit(_wait_a_little) for _ in range(processes)]:
             started.result()
 
-    def open(self, *arguments: object) -> Future[list[dict]]:
+    def open(self, *arguments: object) -> Future[list[str]]:
         return self._pool.submit(open_picked, *arguments)
 
     def close(self) -> None:

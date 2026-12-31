@@ -25,6 +25,8 @@ lists=(
 )
 ORDER=(0 4 5 1 2 3)
 [ -z "${COMPARE:-}" ] && [ "$(left)" -gt $(( 5 * SERVER_S )) ] || ORDER=(0 1 2 3 6 7)
+# QUICK=1 only asks how the committer does, and what it costs beside the same server without it.
+[ -z "${QUICK:-}" ] || { lists=("commit hashes" "hashes commit"); ORDER=(0 1); }
 echo "$(date +%T) starts on ${#gpus[@]} GPUs with $(( $(left) / 60 )) minutes, lists ${ORDER[*]}"
 cores() { python -c "import os; c = sorted(os.sched_getaffinity(0)); n = len(c) // $2; print(','.join(map(str, c[$1 * n:($1 + 1) * n])))"; }
 work() {
@@ -45,7 +47,7 @@ work() {
   done; round=$((round + 1)); done
 }
 PORT0=$((20000 + RANDOM % 300 * 100))
-export HOST_GB="${HOST_GB:-60}" OPENERS="${OPENERS:-12}" CHECK_LATER=1 KEEP_ONE_IN="${KEEP_ONE_IN:-10}" KV_GB="${KV_GB:-40}" GPU_GB="${GPU_GB:-180}"
+export HOST_GB="${HOST_GB:-60}" OPENERS="${OPENERS:-16}" CHECK_LATER=1 KEEP_ONE_IN="${KEEP_ONE_IN:-10}" KV_GB="${KV_GB:-40}" GPU_GB="${GPU_GB:-180}"
 count=$(( ${#gpus[@]} < ${#ORDER[@]} ? ${#gpus[@]} : ${#ORDER[@]} ))
 { date; nvidia-smi conf-compute -f; nvidia-smi --query-gpu=index,name,driver_version,clocks.max.sm,power.limit --format=csv
   nproc; free -g | sed -n 2p; } > "$RUN/node.txt" 2>&1
