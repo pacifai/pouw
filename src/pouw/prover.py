@@ -118,29 +118,32 @@ class Transcript:
 
     def __init__(self, client: RpcClient, path: Path, keep_one_in: int = 1):
         self._client = client
-        self._path = path
+        # It stays open: on a cluster's shared disk, opening it for each line takes far longer than the line.
+        self._file = path.open("a")
         self._keep_one_in = keep_one_in
         self._writing = threading.Lock()
 
     def commit(self, prover: Prover) -> dict:
         commitment, digest = prover.commit(), prover.commitment.digest.hex()
         commitment[TIMESTAMP] = self._client.call(TIMESTAMP_CALL, {"commitment": digest})
-        self._append(COMMIT, commitment)
+        with self._writing:
+            append(self._file, COMMIT, commitment)
+            self._file.flush()
         return {"commitment": "stamped"}
 
     def open(self, openings: Iterable[dict]) -> int:
-        opened = 0
+        lines, opened = io.StringIO(), 0
         for opening in openings:
+            start = lines.tell()
+            append(lines, OPEN, opening)
             if int(opening["commitment"][:8], 16) % self._keep_one_in:
-                append(io.StringIO(), OPEN, opening)
-            else:
-                self._append(OPEN, opening)
+                lines.seek(start)
+                lines.truncate()
             opened += 1
+        with self._writing:
+            self._file.write(lines.getvalue())
+            self._file.flush()
         return opened
-
-    def _append(self, method: str, params: dict) -> None:
-        with self._writing, self._path.open("a") as file:
-            append(file, method, params)
 
 
 def random_activations(m: int, k: int, seed: int | None = None) -> QuantizedMatrix:
