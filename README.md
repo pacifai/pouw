@@ -76,8 +76,10 @@ checks it later ([record 0011](docs/decisions/0011-transcripts.md)).
   [tests](docs/testing.md) run every row of the table above against it.
 - **On a GPU:** patches to the plugin write every tile's hash, at small batch
   sizes too, and a committer beside the server commits to them and opens the
-  picks. The results below come from an earlier version of both. The plugin has
-  since moved to a newer upstream version, which hasn't run on a GPU here.
+  picks. The patched plugin passed [a short test](scripts/gpu_test.py) on H100s
+  on 2026-12-30, at the upstream version that the code uses now. The committer
+  hasn't passed a test beside a GPU server yet. The results below come from an
+  earlier version of both.
 
 ## Coverage and limits
 
@@ -86,8 +88,8 @@ four of each transformer layer (`qkv_proj`, `o_proj`, `gate_up_proj`, and
 `down_proj`), and the output layer (`lm_head`), which turns the last layer's
 output into a score for each token. Upstream's plugin leaves the output layer
 out, and a patch adds it
-([record 0013](docs/decisions/0013-cover-the-output-layer.md)). It hasn't run
-on a GPU at this upstream version. These run without noise and earn no credit:
+([record 0013](docs/decisions/0013-cover-the-output-layer.md)). That patch was
+part of the H100 test. These run without noise and earn no credit:
 
 - Attention, which multiplies activations by each other and uses no weights.
 - An output layer that shares its weights with the embeddings, or whose
@@ -221,7 +223,7 @@ It added no noise below 1,024 rows by itself, so that point is one that
 pouw's settings asked for. Recording the kernels in a CUDA graph and replaying
 them took 3.5 times as long as plain. At 8,192 rows the two took 1.4 and 1.3
 times as long. Upstream's plugin now records them in vLLM's graphs itself, and
-its overhead hasn't been measured here.
+the chart doesn't show its overhead.
 
 ![Verifier cost by proven share](docs/figures/verifier-cost.png)
 
