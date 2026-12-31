@@ -26,6 +26,10 @@ stop() {  # As Ctrl-C does, and harder if it is still there a minute and a half 
 }
 trap stop EXIT
 
+# A pass waits about ten seconds for its key's commitment and its picks, and generation alone fills 7 GB a second. That is
+# more than an H200 has left over, so there everything goes to the host at once, which can pin its memory.
+[ -z "${COMPARE:-}" ] || export COPY_ALL=1 HOST_GB=120
+
 type=$(python -c "import torch; print({9: 'H100', 10: 'B200'}[torch.cuda.get_device_capability()[0]])")
 printf 'gpu_type = "%s"\na_interval_s = %s\nw_interval_s = %s\nmax_key_age_s = %s\n' "$type" "${A_INTERVAL_S:-5.0}" \
   "${W_INTERVAL_S:-300}" "${MAX_KEY_AGE_S:-15.0}" > "$OUT/settings.toml"
