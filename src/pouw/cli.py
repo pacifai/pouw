@@ -158,7 +158,7 @@ def _log_line(file: TextIO, line: dict) -> None:
 def _recipient(args: argparse.Namespace, client: RpcClient) -> prover.LiveVerifier | prover.Transcript:
     """Where the prover's commitments go. Openings take a connection of their own."""
     if args.transcript:
-        return prover.Transcript(client, _ready(args.transcript))
+        return prover.Transcript(client, _ready(args.transcript), args.keep_openings_of_one_in)
     return prover.LiveVerifier(client, RpcClient(args.socket, args.tcp))
 
 
@@ -212,6 +212,12 @@ def _add_allow_remote(p: argparse.ArgumentParser) -> None:
 def _add_transcript(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--transcript", type=Path, help="append to this file instead, with a beacon at the socket and no verifier"
+    )
+    p.add_argument(
+        "--keep-openings-of-one-in",
+        type=int,
+        default=1,
+        help="keep every commitment in the transcript, and the openings of about one in this many",
     )
 
 

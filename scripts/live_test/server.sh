@@ -7,6 +7,7 @@
 #   hashes   the same, and every tile's hash written
 #   commit   the same, and a committer beside it that commits under every key and opens the picks
 # GPU_GB is the committer's buffer on the GPU, KV_GB the room for requests, HOST_GB and OPENERS the committer's on the host.
+# KEEP_ONE_IN=10 keeps the openings of one commitment in ten, and CHECK_LATER=1 leaves the check of them to check.sh.
 # COPY_ALL=1 has it copy every activation at once, and not only those of picked multiplications.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; source "$HERE/paths.sh"
@@ -42,7 +43,7 @@ case $CONFIG in
   commit) export MINER_WRITE_TILE_HASHES=1 MINER_FEED_LAUNCHES=pouw.gpu_feed:start POUW_COMMIT_GPU_GB="${GPU_GB:-20}"
     POUW_COMMIT="$(printf '%q ' --weights "$MODEL"/*.safetensors --settings "$OUT/settings.toml" --socket "$SOCKET" \
       --host-memory-gb "${HOST_GB:-40}" --openers "${OPENERS:-8}" --wait-s "${WAIT_S:-1.5}" ${COPY_ALL:+--copy-all} \
-      --transcript "$OUT/transcript.jsonl" --log "$OUT/commitments.jsonl")"
+      --transcript "$OUT/transcript.jsonl" --keep-openings-of-one-in "${KEEP_ONE_IN:-1}" --log "$OUT/commitments.jsonl")"
     export POUW_COMMIT ;;
   *) echo "unknown configuration $CONFIG" >&2; exit 2 ;;
 esac
@@ -113,6 +114,7 @@ stop; trap - EXIT
 [ "$CONFIG" = commit ] || exit 0
 for _ in $(seq 60); do pgrep -f "$SOCKET" > /dev/null || break; sleep 1; done
 [ -s "$OUT/transcript.jsonl" ] || fail "there is no transcript"
+[ -z "${CHECK_LATER:-}" ] || { python "$HERE/tally.py" "$OUT" > "$OUT/tables.txt"; exit 0; }
 key=$(sed -n 's/^public key: //p' "$OUT/beacon.log")
 date +%s.%N > "$OUT/check-since"
 python -m pouw check-transcripts "$OUT/transcript.jsonl" --weights "$MODEL"/*.safetensors --settings "$OUT/settings.toml" \

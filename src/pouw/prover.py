@@ -7,6 +7,7 @@ and so can a local run of the verifier. committer.py is the GPU's.
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 from collections.abc import Buffer, Iterable, Iterator
@@ -109,11 +110,16 @@ class LiveVerifier:
 
 
 class Transcript:
-    """A file for a verifier to check later. The client's other side is a beacon, which stamps each commitment."""
+    """A file for a verifier to check later. The client's other side is a beacon, which stamps each commitment.
 
-    def __init__(self, client: RpcClient, path: Path):
+    With keep_one_in, it keeps every commitment and the openings of about one in that many, for a run whose
+    openings would fill the disk. It writes the others out too, and drops them, so that a prover's speed stays.
+    """
+
+    def __init__(self, client: RpcClient, path: Path, keep_one_in: int = 1):
         self._client = client
         self._path = path
+        self._keep_one_in = keep_one_in
         self._writing = threading.Lock()
 
     def commit(self, prover: Prover) -> dict:
@@ -125,7 +131,10 @@ class Transcript:
     def open(self, openings: Iterable[dict]) -> int:
         opened = 0
         for opening in openings:
-            self._append(OPEN, opening)
+            if int(opening["commitment"][:8], 16) % self._keep_one_in:
+                append(io.StringIO(), OPEN, opening)
+            else:
+                self._append(OPEN, opening)
             opened += 1
         return opened
 
